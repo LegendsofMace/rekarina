@@ -945,10 +945,13 @@ static struct {
     uint8_t *cur;      // the table the game holds now: a set's, or the keyboard set's with the bound keys on its buttons
     uint8_t *next;     // the table being written (live_main)
     uint64_t at;       // where the game's table was found; 0 not yet
-    unsigned seen;
+    unsigned seen;     // the settings version (cfg_version) the last change was made for; ~0u: none yet
     uint64_t retry_at; // plat_now_ns after which a failed change is tried again (the font was not loaded yet); 0 none
     int tries;
-} LV = {.applied = -1, .want = -1, .asked = -1};
+} LV = {.applied = -1, .want = -1, .asked = -1, .seen = ~0u};
+// .seen starts as no version: cfg_version is 0 until a setting changes, so with seen 0 the first present took a fixed
+// set (prompts = pc, not auto) as already applied, and keys bound in rekarina.ini never reached the font's table or
+// the action hint's and song screen's images until a setting changed in the menu.
 
 // The keyboard prompts follow the bindings (prompts-keys.bin, tools/make_oot_prompts.py write_keys): "RKPK", u32
 // version 1, u32 buttons, u32 keys, u32 cell; per button a 16-byte action name, u32 code point and u32 offset of its
@@ -1178,20 +1181,114 @@ static uint64_t live_find(const uint8_t *pat, uint32_t n) {
 // hint shown after the change has the new images.
 // The song screen's six note buttons (OcarinaButtonA/B/X/Y/L/R_00, ASTC images of the same archive) change the same
 // way, from prompts-ocarina.bin (tools/make_oot_prompts.py write_hint): one table of each kind, the same code.
+// The game reads that archive at its title, seconds after its fonts. Under prompts = auto the start's set is a guess
+// and the first change comes as soon as the device is known, often before the archive is in memory: the search found
+// nothing and the images stayed the start's set's until another change, so a keyboard player's song screen and hint
+// kept the console's letters while every text showed keys (player logs of 2026-11-20 and 21: "not found in memory" at
+// the first change, found at a later one). A change that finds nothing now stays pending (hint_due): it is tried again
+// once the game has read the archive (romfs_read notes when), and up to HINT_TRIES times, further apart each time.
+// The keyboard set's images show the keys bound now (hint_compose, prompts-keyimages.bin), as its font's glyphs do.
 #define HINT_SETS 10
 #define HINT_IMAGES_MAX 6
 #define HINT_PLACES 4
+#define HINT_TRIES 5
+// The kinds of picture of prompts-keyimages.bin (tools/make_oot_prompts.py KEY_IMAGE_KINDS, in that order)
+enum { KEYIMG_HINT, KEYIMG_DISC, KEYIMG_L, KEYIMG_R, KEYIMG_KINDS };
 typedef struct {
     const char *file, *what;                         // prompts-hint.bin, "the action hint"
     int tried, n, cur, nimg;                         // cur: the set whose images are in memory, -1 unknown
     uint32_t size;                                   // bytes of one image
     char name[HINT_SETS][32];
     uint8_t *img[HINT_SETS];                         // nimg * size bytes per set
+    uint8_t *shown;                                  // the nimg images in memory now (cur's, the bound keys drawn in)
     uint64_t at[HINT_IMAGES_MAX][HINT_PLACES];       // where each image of the set shown was found
     int nat[HINT_IMAGES_MAX];
+    int action[HINT_IMAGES_MAX], kind[HINT_IMAGES_MAX];   // each image's button (input_map.h B_*), its KEYIMG_ kind
+    int pending, pend, tries;                        // a change to set pend that found nothing, tried `tries` times
+    uint64_t retry_at, failed_at;                    // plat_now_ns of its next try and of its last failure
 } HintTable;
-static HintTable HT = {.file = "prompts-hint.bin", .what = "the action hint", .cur = -1},
-                 OT = {.file = "prompts-ocarina.bin", .what = "the song screen", .cur = -1};
+static HintTable HT = {.file = "prompts-hint.bin", .what = "the action hint", .cur = -1, .pend = -1,
+                       .action = {B_A, B_B, B_X, B_Y}, .kind = {KEYIMG_HINT, KEYIMG_HINT, KEYIMG_HINT, KEYIMG_HINT}},
+                 OT = {.file = "prompts-ocarina.bin", .what = "the song screen", .cur = -1, .pend = -1,
+                       .action = {B_A, B_B, B_X, B_Y, B_L, B_R},
+                       .kind = {KEYIMG_DISC, KEYIMG_DISC, KEYIMG_DISC, KEYIMG_DISC, KEYIMG_L, KEYIMG_R}};
+
+// The archive those images come from, as its RomFS row (overlay_init), and plat_now_ns when a read of the game's
+// reached its end (read_end); UINT64_MAX / 0 when unknown / not yet.
+#ifdef GAME_OOT
+#define LAYOUT_IMAGES "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"
+#endif
+static uint64_t layout_row = UINT64_MAX;
+static uint64_t layout_read_ns;
+
+// ---- The keyboard set's picture of every key (prompts-keyimages.bin, tools/make_oot_prompts.py write_key_images):
+// "RKPI", u32 version 1, u32 keys, u32 kinds, per kind u32 bytes of one image; then per key a 16-byte name, u32 mask of
+// the kinds it has (bit k: KEYIMG_ k) and those images in that order, as the game holds them. Without the file (prompt
+// files made before it) the keyboard set's images show the default keys, as they did.
+static struct {
+    int tried, n;
+    uint32_t size[KEYIMG_KINDS];
+    struct { int key; uint8_t *img[KEYIMG_KINDS]; } k[KEYS_MAX];
+} KI;
+
+static void keyimg_load(void) {
+    KI.tried = 1;
+    char path[2200];
+    snprintf(path, sizeof path, "%s/prompts-keyimages.bin", index_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) {   // prompt files made before it
+        rt_log("RomFS overlay: no prompts-keyimages.bin next to the game: the keyboard set's action hint and song screen "
+               "show the default keys (run the setup again)");
+        return;
+    }
+    uint32_t h[4];
+    int ok = fread(h, 4, 4, f) == 4 && h[0] == 0x49504b52u && h[1] == 1 && h[2] && h[2] <= KEYS_MAX &&
+             h[3] == KEYIMG_KINDS && fread(KI.size, 4, KEYIMG_KINDS, f) == KEYIMG_KINDS;
+    for (int k = 0; ok && k < KEYIMG_KINDS; k++) ok = KI.size[k] && KI.size[k] <= (1u << 20);
+    for (uint32_t i = 0; ok && i < h[2]; i++) {
+        char name[17] = {0};
+        uint32_t mask;
+        if (fread(name, 1, 16, f) != 16 || fread(&mask, 4, 1, f) != 1) break;
+        int key = KEY_NONE;
+        for (int c = KEY_NONE + 1; c < KEY_COUNT; c++)
+            if (input_key_name(c) && !strcmp(input_key_name(c), name)) key = c;
+        uint8_t *img[KEYIMG_KINDS] = {0};
+        for (int k = 0; ok && k < KEYIMG_KINDS; k++)
+            if (mask >> k & 1) ok = (img[k] = malloc(KI.size[k])) && fread(img[k], 1, KI.size[k], f) == KI.size[k];
+        if (!ok) {
+            for (int k = 0; k < KEYIMG_KINDS; k++) free(img[k]);
+            break;
+        }
+        KI.k[KI.n].key = key;
+        memcpy(KI.k[KI.n].img, img, sizeof img);
+        KI.n++;
+    }
+    fclose(f);
+    if (KI.n) rt_log("RomFS overlay: prompts-keyimages.bin: the keyboard set's pictures of %d keys (the action hint and "
+                     "the song screen show the keys bound)", KI.n);
+}
+
+// The images set t shows with the settings in effect now, into out (nimg images): the set's own, and for the keyboard
+// set each button's bound key's picture (input_prompt_key, the key its glyph in the font shows too) where
+// prompts-keyimages.bin has one of the image's kind; a key without one keeps the default key's picture. A picture
+// equal to another image of out is not taken: the images are found in memory by their bytes, and two alike could not
+// be told apart at the next change (two buttons bound to one key); that button keeps its default key's picture.
+static void hint_compose(HintTable *T, int t, uint8_t *out) {
+    uint32_t n = T->size;
+    memcpy(out, T->img[t], (size_t)T->nimg * n);
+    if (strcmp(T->name[t], "pc")) return;
+    if (!KI.tried) keyimg_load();
+    for (int k = 0; k < T->nimg; k++) {
+        int key = input_prompt_key(T->action[k]), kind = T->kind[k];
+        const uint8_t *pic = NULL;
+        for (int i = 0; i < KI.n && !pic && key != KEY_NONE; i++)
+            if (KI.k[i].key == key) pic = KI.k[i].img[kind];
+        if (!pic || KI.size[kind] != n) continue;
+        int alike = 0;
+        for (int j = 0; j < T->nimg && !alike; j++) alike = j != k && !memcmp(out + (size_t)j * n, pic, n);
+        if (!alike) memcpy(out + (size_t)k * n, pic, n);
+    }
+}
 
 static void hint_load(HintTable *T) {
     T->tried = 1;
@@ -1220,6 +1317,8 @@ static void hint_load(HintTable *T) {
     const char *start = live_name(prompts_loaded);
     for (int i = 0; i < T->n; i++)
         if (!strcmp(T->name[i], start)) T->cur = i;
+    if (T->cur >= 0 && (T->shown = malloc((size_t)T->nimg * T->size)))   // the folder's images: the default keys
+        memcpy(T->shown, T->img[T->cur], (size_t)T->nimg * T->size);
     if (T->n) rt_log("RomFS overlay: %s: %s's images of %d sets (%s shown)", T->file, T->what, T->n,
                      T->cur >= 0 ? T->name[T->cur] : "none known");
 }
@@ -1273,7 +1372,7 @@ static void hint_scan(HintTable *T, HintScan *S, uint64_t lo, uint64_t hi) {
     }
 }
 
-// Where the shown set's images lie (up to HINT_PLACES each); returns how many of them were found. The game keeps
+// Where the shown images lie (T->shown, up to HINT_PLACES each); returns how many of them were found. The game keeps
 // them in the graphics heap the font table is in (200 MiB apart in a run of 2026-11-15), so the 1 GiB around `near`
 // goes first, and the rest of the address space only when an image is still missing: a pass over all of it took
 // seconds.
@@ -1282,7 +1381,7 @@ static int hint_find(HintTable *T, uint64_t near) {
     HintScan S;
     uint32_t n = T->size;
     for (int k = 0; k < T->nimg; k++) {
-        S.img[k] = T->img[T->cur] + (size_t)k * n;
+        S.img[k] = T->shown + (size_t)k * n;
         S.ko[k] = hint_key_at(S.img[k], n);
         memcpy(&S.key[k], S.img[k] + S.ko[k], 4);
         T->nat[k] = 0;
@@ -1307,37 +1406,89 @@ static int hint_find(HintTable *T, uint64_t near) {
     return found;
 }
 
-// The set `to`'s images (a prompts-live.bin name) where the shown set's are; near: the font table's address, where the
-// search starts. Runs on the prompts' worker thread.
+#define HINT_SECOND 1000000000ull
+#define HINT_WAIT_READ (60 * HINT_SECOND)   // how long a pending change waits for the game to read the archive
+
+// A change that found nothing (or not every image) is tried again (hint_due): 2, 4, 8, 16 and 32 s after each failure,
+// then not before the next change of set. A failure before the game has read the archive counts no try.
+static const char *hint_pend(HintTable *T, uint64_t now, int counts) {
+    if (!T->pending) T->failed_at = now;
+    if (counts && ++T->tries > HINT_TRIES) {
+        T->pending = 0;
+        return "they stay until the next change of set";
+    }
+    T->pending = 1;
+    T->retry_at = now + (2 * HINT_SECOND << (T->tries ? T->tries - 1 : 0));
+    return counts ? "searched again in a few seconds" : "searched once the game has read its layout images";
+}
+
+// 1 when a pending change of T is to be tried now: 2 s after the game has read the archive (it unpacks it then), or,
+// when it has not read it (or the archive is not known), a minute after the change first failed.
+static int hint_due(const HintTable *T, uint64_t now) {
+    if (!T->pending || now < T->retry_at) return 0;
+    uint64_t read = __atomic_load_n(&layout_read_ns, __ATOMIC_ACQUIRE);
+    if (read) return now >= read + 2 * HINT_SECOND;
+    return layout_row == UINT64_MAX || now >= T->failed_at + HINT_WAIT_READ;
+}
+
+// The set `to`'s images (a prompts-live.bin name; the keyboard set's with the keys bound now, hint_compose) where the
+// shown ones are; near: the font table's address, where the search starts. Runs on the prompts' worker thread
+// (live_main, images_main), one at a time.
 static void hint_apply(HintTable *T, const char *to, uint64_t near) {
     if (!T->tried) hint_load(T);
     int t = -1;
     for (int i = 0; i < T->n; i++)
         if (!strcmp(T->name[i], to)) t = i;
-    if (t < 0 || T->cur < 0 || t == T->cur) return;
+    if (t < 0 || !T->shown) return;
+    if (t != T->pend) T->pend = t, T->tries = 0, T->pending = 0;   // a change of its own: its own tries
     uint64_t t0 = plat_now_ns();
     uint32_t n = T->size;
-    if (!memcmp(T->img[t], T->img[T->cur], (size_t)T->nimg * n)) {   // the same pictures: nothing to write
-        T->cur = t;
+    size_t all = (size_t)T->nimg * n;
+    uint8_t *want = malloc(all), *mem = malloc(n);
+    if (!want || !mem) {
+        free(want), free(mem);
+        return;
+    }
+    hint_compose(T, t, want);
+    const char *was = T->cur >= 0 ? T->name[T->cur] : "the start's set";
+    const char *keys = memcmp(want, T->img[t], all) ? " with the keys bound now" : "";
+    if (!memcmp(want, T->shown, all)) {   // the same pictures: nothing to write
+        T->cur = t, T->pending = 0, T->tries = 0;
+        free(want), free(mem);
         return;
     }
     int ok = 1;   // the kept places still hold the shown images
-    uint8_t *mem = malloc(n);
     for (int k = 0; k < T->nimg && ok; k++) {
         ok = T->nat[k] > 0;
         for (int j = 0; j < T->nat[k] && ok; j++)
-            ok = mem && plat_mem_read(T->at[k][j], mem, n) && !memcmp(mem, T->img[T->cur] + (size_t)k * n, n);
+            ok = plat_mem_read(T->at[k][j], mem, n) && !memcmp(mem, T->shown + (size_t)k * n, n);
     }
     free(mem);
+    // Before the game has read the archive the images are not in memory: no search (a pass over the address space
+    // costs seconds of a core), the change waits for the read (hint_due), at most HINT_WAIT_READ
+    if (!ok && layout_row != UINT64_MAX && !__atomic_load_n(&layout_read_ns, __ATOMIC_ACQUIRE) &&
+        (!T->pending || t0 < T->failed_at + HINT_WAIT_READ)) {
+        int first = !T->pending;
+        const char *then = hint_pend(T, t0, 0);
+        if (first) rt_log("RomFS overlay: %s's images go from %s to %s%s when the game has read its layout images: %s",
+                          T->what, was, T->name[t], keys, then);
+        free(want);
+        return;
+    }
     int found = ok ? T->nimg : hint_find(T, near);
-    if (!found) {
-        rt_log("RomFS overlay: %s's images of %s were not found in memory (%.0f ms): they stay until the next start",
-               T->what, T->name[T->cur], (plat_now_ns() - t0) / 1e6);
+    // Some found and not all: nothing is written while tries are left. A set by position trades A with B, so a new
+    // image written alone can equal another letter's old one, and two alike in memory could not be told apart again.
+    if (!found || (found < T->nimg && T->tries < HINT_TRIES)) {
+        rt_log("RomFS overlay: %s's images of %s were not found in memory (%d of %d, %.0f ms, %s%s): %s", T->what, was,
+               found, T->nimg, (plat_now_ns() - t0) / 1e6, __atomic_load_n(&layout_read_ns, __ATOMIC_ACQUIRE) ?
+               "the game has read" : "before the game read", " its layout images", hint_pend(T, plat_now_ns(), 1));
+        free(want);
         return;
     }
     // mem_thaw makes a region our write tracking froze writable again; a place in memory that is read-only for another
-    // reason (a copy the game mapped read-only) is left as it is and dropped from the kept places, as a write would fault
-    int places = 0, skipped = 0;
+    // reason (a copy the game mapped read-only) is left as it is and dropped from the kept places, as a write would fault.
+    // An image found nowhere writable keeps its old picture in T->shown, and the change stays pending for it.
+    int places = 0, skipped = 0, missing = 0;
     for (int k = 0; k < T->nimg; k++) {
         int kept = 0;
         for (int j = 0; j < T->nat[k]; j++) {
@@ -1350,17 +1501,32 @@ static void hint_apply(HintTable *T, const char *to, uint64_t near) {
                 skipped++;
                 continue;
             }
-            memcpy((void *)(uintptr_t)a, T->img[t] + (size_t)k * n, n);
+            memcpy((void *)(uintptr_t)a, want + (size_t)k * n, n);
             T->at[k][kept++] = a;
             places++;
         }
         T->nat[k] = kept;
+        if (kept) memcpy(T->shown + (size_t)k * n, want + (size_t)k * n, n);
+        else missing++;
     }
-    rt_log("RomFS overlay: %s's images changed from %s to %s (%d of %d images found, %d places, %d read-only "
-           "left, first at %#llx, %.0f ms)",
-           T->what, T->name[T->cur], T->name[t], found, T->nimg, places, skipped,
-           (unsigned long long)(T->nat[0] ? T->at[0][0] : 0), (plat_now_ns() - t0) / 1e6);
-    T->cur = t;
+    const char *then = missing ? hint_pend(T, plat_now_ns(), 1) : "";
+    rt_log("RomFS overlay: %s's images changed from %s to %s%s (%d of %d images found, %d places, %d read-only "
+           "left, first at %#llx, %.0f ms)%s%s",
+           T->what, was, T->name[t], keys, found, T->nimg, places, skipped,
+           (unsigned long long)(T->nat[0] ? T->at[0][0] : 0), (plat_now_ns() - t0) / 1e6, missing ? ": the rest " : "",
+           then);
+    if (!missing) T->cur = t, T->pending = 0, T->tries = 0;
+    free(want);
+}
+
+// A pending change of the images (hint_due) tried again, on the prompts' worker thread as live_main runs.
+static void images_main(void *arg) {
+    (void)arg;
+    int to = __atomic_load_n(&LV.want, __ATOMIC_ACQUIRE);
+    uint64_t now = plat_now_ns();
+    if (hint_due(&HT, now)) hint_apply(&HT, LV.name[to], LV.at);
+    if (hint_due(&OT, now)) hint_apply(&OT, LV.name[to], LV.at);
+    __atomic_store_n(&LV.busy, 0, __ATOMIC_RELEASE);
 }
 
 static void live_main(void *arg) {
@@ -1499,7 +1665,17 @@ int romfs_prompts_live(void) {
     }
     unsigned v = cfg_version();
     if (__atomic_load_n(&LV.busy, __ATOMIC_ACQUIRE)) return 1;
-    int again = LV.retry_at && plat_now_ns() >= LV.retry_at;
+    uint64_t now = plat_now_ns();
+    if (hint_due(&HT, now) || hint_due(&OT, now)) {   // a change of the images that found nothing, tried again
+        __atomic_store_n(&LV.want, LV.applied, __ATOMIC_RELEASE);
+        __atomic_store_n(&LV.busy, 1, __ATOMIC_RELEASE);
+        if (!plat_thread_spawn(images_main, NULL, "prompts images", 0)) {
+            HT.pending = OT.pending = 0;   // no thread to run it: not again until the next change
+            __atomic_store_n(&LV.busy, 0, __ATOMIC_RELEASE);
+        }
+        return 1;   // a settings change waits for the next present
+    }
+    int again = LV.retry_at && now >= LV.retry_at;
     // Under auto the set changes without a settings change: the device the player used last chose another
     // (input.c prompt_dev, which waits until a new device has kept the newest press for 0.4 s).
     if (v == LV.seen && !again && !input_prompts_auto()) return 1;
@@ -1733,6 +1909,9 @@ static void overlay_init(void) {
         if (overlays[k].index == overlays[k - 1].index)
             rt_fatal("RomFS overlay: %s and %s replace the same file %s", overlays[k - 1].path, overlays[k].path,
                      overlays[k].name);
+#ifdef LAYOUT_IMAGES
+    layout_row = file_index(LAYOUT_IMAGES);   // romfs_read notes when the game has read it (hint_due)
+#endif
 }
 
 // ---- start
@@ -2039,6 +2218,13 @@ static void fs_stat(uint64_t t0, uint64_t bytes, int inflated) {
     plat_mutex_unlock(&lock);
 }
 
+// After a read that reached end (fsize: the file's size) of handle h: when it is the archive the prompt sets' images
+// come from (layout_row), the game has its bytes now (hint_due).
+static void read_end(uint64_t h, uint64_t end, uint64_t fsize) {
+    if (layout_row == UINT64_MAX || end < fsize || __atomic_load_n(&layout_read_ns, __ATOMIC_RELAXED)) return;
+    if (handles[h - ROMFS_HANDLE_BASE] - 1 == layout_row) __atomic_store_n(&layout_read_ns, plat_now_ns(), __ATOMIC_RELEASE);
+}
+
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
     PlatFile *f;
     uint64_t base, fsize;
@@ -2053,6 +2239,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
             memcpy(buffer, nup_inflated(image, row, base, fsize) + offset, (size_t)n);
             *out = n;
             fs_stat(fs_t0, n, 1);
+            read_end(h, (uint64_t)offset + n, fsize);
             return 0;
         }
     }
@@ -2068,6 +2255,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
     }
     *out = done;
     fs_stat(fs_t0, done, 0);
+    read_end(h, (uint64_t)offset + done, fsize);
     return 0;
 }
 

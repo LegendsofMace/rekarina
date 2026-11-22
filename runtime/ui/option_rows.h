@@ -45,6 +45,9 @@ const char *opt_focus_row(void);
 // The next row is greyed out like one the environment fixes, with note under its label and in its description.
 void opt_disable_next(UiTextId note);
 void opt_disable_next_text(const char *note);   // note must outlive the frame
+// The next choice row (opt_choice, opt_choice_list) marks value as its default in place of the table's: a default that
+// depends on the device (the Upscaler row: NVIDIA DLSS where it runs, AMD FSR elsewhere). value must outlive the frame.
+void opt_default_next(const char *value);
 
 // Page text that is not a row: a group heading in the accent colour, a wrapped paragraph (warn: the warning colour).
 void opt_group(UiTextId title);

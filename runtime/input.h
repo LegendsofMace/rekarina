@@ -10,6 +10,10 @@ void input_poll(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_
 // 1 when keyboard and mouse are the device the player used last, 0 when the gamepad is: what is shown for pointing
 // (menu_cursor.c shows the pointer in the game's menus only for the keyboard and mouse)
 int input_kbm_last(void);
+// OoT, patch set dash: 1 while the dash on an input of its own (REKARINA_STICK_DASH: the left stick's press, the dash
+// key) wants the hero to dash; runtime/oot_dash.c gives the hero the game's dash input then (input.c dash_apply).
+// Any thread.
+int input_dash_wanted(void);
 // Direct mouse input is consumed by the game's camera-input update, after its stick response. While that update
 // accepts camera input, the HID right stick contains only the controller and keyboard. Selectors route mouse input
 // separately: a persistent radial cursor for the ability wheel, discrete steps for horizontal quick lists.
@@ -111,6 +115,17 @@ void input_hd_rumble_encode(const InputVibration *v, uint8_t out[4]);
 uint16_t rumble_motor(float a, float curve, float strength);
 // REKARINA_RUMBLE_TRIGGERS=1: input_rumble also drives the impulse triggers (Xbox) with the high motor's value.
 int input_rumble_triggers_enabled(void);
+// REKARINA_VIBRATION (the menu's Vibration row, live): auto plays the game's vibration through RenHDrum where it can
+// (renhdrum.dll beside the game, rumble_rh.c: a DualSense's voice coils, an Xbox pad's four motors, a Switch
+// controller's HD rumble), else as before (a Switch pad its own HD rumble, every other pad its two motors); basic:
+// every pad's two motors; off: nothing. Any thread.
+enum { VIB_AUTO, VIB_BASIC, VIB_OFF };
+int input_vibration_mode(void);
+// One side (0 left, 1 right) of the game's vibration as the game sent it, no curve or strength applied, for RenHDrum's
+// backends (rumble_rh.c rh_feed). Any thread.
+void input_vibration_feed(int side, const InputVibration *v);
+// The gamepad the game reads is a DualSense (the menu's DualSense extras row). Any thread.
+int input_pad_dualsense(void);
 
 // Motion (REKARINA_MOTION=0 turns it off, live). input_motion_start starts the sensor thread once: every 4 ms it reads the
 // gamepad's gyro and accelerometer (when it has them) and feeds motion_global(). Callable from any thread.

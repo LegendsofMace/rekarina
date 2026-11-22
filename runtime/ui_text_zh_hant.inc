@@ -43,6 +43,7 @@
     [UI_MENU_ASPECT_FIT] = "黑邊", [UI_MENU_ASPECT_STRETCH] = "拉伸",
     [UI_MENU_FOV] = "視野",
     [UI_MENU_FOV_DESC] = "鏡頭顯示的範圍，以遊戲原本視野的百分比表示。僅限遊戲版本 1.4.3。",
+    [UI_MENU_FOV_DESC_OOT] = "鏡頭顯示的範圍，以遊戲原本視野的百分比表示。",
     [UI_MENU_SHADOW_RES] = "陰影貼圖尺寸",
     [UI_MENU_SHADOW_RES_DESC] = "太陽陰影貼圖的尺寸。遊戲原本的尺寸會隨視角改變，貼近地面時降到約 400，"
                                 "因此樹葉的陰影呈塊狀且會跳動；固定尺寸可讓陰影穩定且更銳利。"
@@ -72,6 +73,10 @@
     [UI_MENU_HDR] = "HDR 輸出",
     [UI_MENU_HDR_DESC] = "在 HDR 顯示器上呈現明亮的高光。需要在 Windows 中開啟 HDR（「使用 HDR」），"
                          "或使用支援色彩管理的 Wayland 合成器；否則畫面維持 SDR。重新啟動後生效。",
+    [UI_MENU_HDR_TONEMAP] = "色調映射",
+    [UI_MENU_HDR_TONEMAP_DESC] = "場景光線如何適配到顯示器。遊戲：遊戲本身的 HDR。PsychoV (RenoDX)：RenoDX 中 ShortFuse 的色調映射，中間調與遊戲一致，強光下顏色更飽滿。立即生效。",
+    [UI_MENU_HDR_TONEMAP_GAME] = "遊戲",
+    [UI_MENU_HDR_HUE_PSYCHOV] = "僅限 PsychoV",
     [UI_MENU_HDR_PEAK] = "峰值亮度",
     [UI_MENU_HDR_PEAK_DESC] = "顯示器的峰值亮度（尼特）；最亮的高光以此為上限。",
     [UI_MENU_HDR_GAME] = "遊戲亮度",
@@ -131,6 +136,21 @@
                           "這些模式會取代「3D 渲染比例」。立即生效。",
     [UI_MENU_DLSS_DLAA] = "DLAA（原生）", [UI_MENU_DLSS_QUALITY] = "品質", [UI_MENU_DLSS_BALANCED] = "平衡",
     [UI_MENU_DLSS_PERFORMANCE] = "效能", [UI_MENU_DLSS_ULTRA] = "超高效能",
+    [UI_MENU_DLAA_FSR] = "AMD FSR / Native AA",
+    [UI_MENU_DLAA_DESC_FSR] = "對 3D 場景使用 AMD FSR（任何顯示卡；種類由下方「升頻器」一列選擇）：邊緣更平滑、閃爍更少。不影響 HUD。下方的模式決定它運算時的來源解析度。重新啟動後生效。",
+    [UI_MENU_TAA_DESC_FSR] = "AMD FSR / Native AA 一列使用哪個升頻器：AMD FSR（時域）或 AMD FSR 1（空間：最輕量，適合舊顯示卡與掌機）。此處不提供 NVIDIA DLSS：它需要 NVIDIA RTX 顯示卡，並將 " DLSS_FILE " 放在 " EXE_FILE " 旁邊。重新啟動後生效。",
+    [UI_MENU_TAA_FSR_FOR_FG] = "為幀生成使用 AMD FSR",
+    [UI_MENU_DLSS_FSR] = "FSR 模式",
+    [UI_MENU_DLSS_DESC_FSR] = "Native AA 以完整解析度繪製 3D 場景。「品質」、「平衡」、「效能」與「超高效能」分別以 67%、58%、50% 與 33% 繪製，再由 FSR 放大，可節省 GPU 時間；這些模式會取代「3D 渲染比例」。立即生效。",
+    [UI_MENU_DLSS_NATIVE_AA] = "Native AA（原生）",
+    [UI_MENU_FRAMEGEN_DESC_FSR] = "在遊戲繪製的每兩幀之間插入一幀生成的畫面，HUD 不參與生成：AMD FSR 適用於任何顯示卡，NVIDIA DLSS 適用於 RTX 40 與 50 系列。會同時開啟時間性升頻（AMD FSR / Native AA），並使用其動態向量；負載由 FSR 模式決定：Native AA（原生）最重，品質與平衡較輕。重新啟動後生效。",
+    [UI_MENU_NEEDS_DLAA_ON] = "需要開啟 DLSS / DLAA",
+    [UI_MENU_NEEDS_FSR_ON] = "需要開啟 AMD FSR / Native AA",
+    [UI_MENU_FSR1_NATIVE] = "對 AMD FSR 1 無效",
+    [UI_MENU_ONLY_DLSS] = "僅適用於 NVIDIA DLSS",
+    [UI_MENU_ONLY_FSR] = "僅適用於 AMD FSR",
+    [UI_MENU_FSR4_NOT_HERE] = "此顯示卡或其驅動程式缺少 FSR 4.1 所需的功能：執行的是 FSR 3.1。",
+    [UI_MENU_FSR4_OLD_LIB] = "遊戲旁的 AMD FSR 程式庫版本過舊，沒有 FSR 4.1（請重新執行安裝程式）：執行的是 FSR 3.1。",
     [UI_MENU_FXAA] = "遊戲反鋸齒（FXAA）",
     [UI_MENU_FXAA_DESC] = "遊戲內建的 FXAA 邊緣平滑。會讓細節略為模糊；開啟 DLAA 時不需要。",
 
@@ -197,6 +217,12 @@
     [UI_MENU_CHANNELS_AUTO] = "自動", [UI_MENU_CHANNELS_STEREO] = "立體聲", [UI_MENU_CHANNELS_51] = "5.1 環繞聲",
 
     [UI_MENU_MOTION] = "體感操作", [UI_MENU_MOTION_DESC] = "用手把的陀螺儀瞄準。",
+    [UI_MENU_VIBRATION] = "震動",
+    [UI_MENU_VIBRATION_AUTO] = "自動", [UI_MENU_VIBRATION_BASIC] = "基本", [UI_MENU_VIBRATION_OFF] = "關閉",
+    [UI_MENU_VIBRATION_DESC] = "自動：在控制器支援時呈現遊戲的細膩震動（DualSense 的觸覺回饋、Xbox 控制器的四個馬達、Switch "
+                               "控制器的 HD 震動）。基本：只用兩個震動馬達。關閉：不震動。",
+    [UI_MENU_DS_EXTRAS] = "DualSense 附加效果", [UI_MENU_DS_EXTRAS_NOTE] = "僅限 DualSense",
+    [UI_MENU_DS_EXTRAS_DESC] = "隨震動一起，扳機產生反衝，控制器喇叭發出輕微的敲擊聲。適用於震動設為「自動」的 DualSense。",
     [UI_MENU_RUMBLE_STRENGTH] = "震動強度",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "手把震動的強度。",
     [UI_MENU_RUMBLE_CURVE] = "震動曲線",

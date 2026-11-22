@@ -63,6 +63,7 @@ GAME_EXE = 'Rekarina' + EXE
 INI = 'rekarina.ini'      # the settings file beside the game
 OLD_INI = 'totk.ini'      # its name in a folder made before 1.0.0: the game and package_oot.py rename it
 SHIM = 'rekarina_dlssg.dll'   # our library between the game and Streamline, as the game folder and a release name it
+RENHDRUM = 'renhdrum.dll'     # RenHDrum's controller haptics library (tools/build_renhdrum.py, runtime/rumble_rh.c)
 STYLES = (('switch', 'switch'), ('xbox', 'xbox'), ('xbox-label', 'xbox-label'))   # shared-fonts-<folder>, --style
 # Libraries the game loads when they lie beside it (DLSS, FSR 3.1, frame generation). They are not ours to ship: the
 # components step downloads them from their vendors; --dlls names a folder with the player's own copies, which then
@@ -191,6 +192,19 @@ def is_single_launcher(path):
 NINJA_LINE = re.compile(r'^\[(\d+)/(\d+)\] ')
 TRANSLATED = re.compile(r'gfx_shader: prepare: (\d+) of (\d+) pairs')   # totk.exe --prepare-shaders
 LIBRARIES = re.compile(r'prebuild preparation (?:progress|done): (\d+) of (\d+) variants')   # its driver cache phase
+PACK_FILES = re.compile(r'^pack_shader_cache: (\d+) of (\d+) files')   # tools/pack_shader_cache.py Say
+
+
+def pack_counter(rep, step):
+    """run_tool's parse for tools/pack_shader_cache.py: its count of files as the counter of the phase 'pack', so the
+    time left follows it (40 minutes and more on a hard disk, where the clock alone showed a figure that only grew)."""
+    def parse(line):
+        m = PACK_FILES.match(line)
+        if m:
+            rep.progress(step, 'pack', int(m.group(1)), int(m.group(2)), 'files')
+    return parse
+
+
 RUN_SCRIPT = ('import os, runpy, sys; p = sys.argv[1]; sys.path.insert(0, os.path.dirname(p)); sys.argv = sys.argv[1:]; '
               "runpy.run_path(p, run_name='__main__')")
 
@@ -440,6 +454,12 @@ class OotLayout:
         """Our own library between the game and Streamline (runtime/dlssg): a release carries it in bin/ as
         rekarina_dlssg.dll, a checkout has it where its build put it, as totk_dlssg.dll."""
         return self.root / 'build' / 'oot' / 'totk_dlssg.dll' if self.dev else self.root / 'bin' / SHIM
+
+    @property
+    def renhdrum(self):
+        """RenHDrum's library (tools/build_renhdrum.py), which the game's Vibration setting plays controllers through:
+        a release carries it in bin/, a checkout has it where that build put it."""
+        return self.root / 'build' / 'oot' / RENHDRUM if self.dev else self.root / 'bin' / RENHDRUM
 
     @property
     def patches(self):
@@ -847,6 +867,9 @@ class Components(Step):
         # releases 1.2.0 to 1.2.3 carried none, and a folder they set up gets it at its next update)
         gpu, shim = host_gpu(ctx), ctx.layout.shim
         ours = [(SHIM, shim)] if shim.is_file() and 'dlssg' in components.groups_for(gpu) else []
+        # (RenHDrum's library for any card, when the release carries it: 1.2.9 and older carried none, and a folder
+        # they set up gets it at its next update)
+        ours += [(RENHDRUM, ctx.layout.renhdrum)] if ctx.layout.renhdrum.is_file() else []
         return fingerprint('oot-components-1', components.pins_digest(), components.gpu_key(gpu), *ours)
 
     def current(self, ctx, record):
@@ -863,6 +886,9 @@ class Components(Step):
             if shim.is_file() and 'dlssg' in components.groups_for(gpu):
                 shutil.copy2(shim, ctx.dest / SHIM)
                 ours = [SHIM]   # in the record's files: the step runs again when it is gone (current)
+            if ctx.layout.renhdrum.is_file():   # ours too, bundled: the Vibration setting plays pads through it
+                shutil.copy2(ctx.layout.renhdrum, ctx.dest / RENHDRUM)
+                ours.append(RENHDRUM)
             result = components.install(ctx.dest, gpu, ctx.temp / 'components', log=rep.log,
                                         progress=lambda group, done, total: rep.progress(self.id, group, done, total, 'bytes'))
             failed = result['failed']
@@ -1087,7 +1113,8 @@ class Prepare(Step):
         # pipeline keys and 53 s reading their use masks, where a packed cache takes a fraction of a second; the
         # package step then copies one file instead of all of them.
         rep.progress(self.id, 'pack', force=True)
-        code, log = run_tool(ctx, self.id, layout.tools / 'pack_shader_cache.py', [build / 'shader-cache'])
+        code, log = run_tool(ctx, self.id, layout.tools / 'pack_shader_cache.py', [build / 'shader-cache'],
+                             pack_counter(rep, self.id))
         if code:
             raise InstallError('oot.shaders_failed', code=code, log=str(log))
         (build / self.PREPARING).unlink(missing_ok=True)
@@ -1185,7 +1212,8 @@ class Package(Step):
         # it, and a folder that skipped the preparation holds the pack of the release before).
         if (build / 'shader-cache').is_dir():
             rep.progress(self.id, 'pack', force=True)
-            code, log = run_tool(ctx, self.id, layout.tools / 'pack_shader_cache.py', [build / 'shader-cache'])
+            code, log = run_tool(ctx, self.id, layout.tools / 'pack_shader_cache.py', [build / 'shader-cache'],
+                                 pack_counter(rep, self.id))
             if code:
                 raise InstallError('oot.package_failed', code=code, log=str(log))
         rep.progress(self.id, 'copy', force=True)
@@ -1220,7 +1248,8 @@ class Package(Step):
         # a minute of its entry step). Folded into the pack here, once; a folder without loose files is not touched.
         if has_loose_shader_files(ctx.dest / 'shader-cache'):
             rep.progress(self.id, 'pack', force=True)
-            code, log = run_tool(ctx, self.id, layout.tools / 'pack_shader_cache.py', [ctx.dest / 'shader-cache'])
+            code, log = run_tool(ctx, self.id, layout.tools / 'pack_shader_cache.py', [ctx.dest / 'shader-cache'],
+                                 pack_counter(rep, self.id))
             if code:
                 raise InstallError('oot.package_failed', code=code, log=str(log))
         # What the package step did after the copy until 1.2.7, the driver's build of every prepared variant in the

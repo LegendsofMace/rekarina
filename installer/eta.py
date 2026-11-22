@@ -14,12 +14,14 @@ Where an estimate comes from, in rising order of trust:
         {"format": 1, "cores": 16, "steps": {"oot_compile": {"first": 702.4, "rerun": 163.0}, ...}}
 
  3. While a step runs, the phase it is in by its own measured pace: a phase with a counter (objects compiled, shaders
-    translated, bytes downloaded) takes what its counter has left at the rate the counter moved over the last
-    RATE_WINDOW seconds (Rate; up to now, so a counter that stops makes the figure grow), once it has moved for
-    RATE_SPAN seconds; the phases after it take their shares of the step's estimate (PHASES). Until then, and in a
-    phase without a counter, the clock: the phase's share of the estimate minus the time it has taken, and past that a
-    share of the time taken (OVERRUN), so a phase that takes longer than estimated shows a figure that grows instead of
-    one that stands still. The shown remaining time moves towards that figure at a bounded speed (SMOOTH).
+    translated, bytes downloaded, files packed) takes what its counter has left at the rate the counter moved over
+    the last half of its time (Rate: at least RATE_WINDOW seconds; up to now, so a counter that stops makes the figure
+    grow), never more than RATE_CAP times what its pace over the whole phase gives, once it has moved for RATE_SPAN
+    seconds, and early in the phase mixed with this PC's own time for the step (HISTORY_WEIGHT); the phases after it
+    take their shares of the step's estimate (PHASES). Until then, and in a phase without a counter, the clock: the
+    phase's share of the estimate minus the time it has taken, and past that a share of the time taken (OVERRUN), so a
+    phase that takes longer than estimated shows a figure that grows instead of one that stands still. The shown
+    remaining time moves towards that figure at a bounded speed (SMOOTH).
     Until 1.2.7 the whole step was put at its time so far divided by the share done by the phase table: a translation
     that ran at a steady 8.9 shaders a second for 48 minutes more (a slow disk) was shown as 3.7 to 4.3 hours, rising,
     because the table gave it 15 % of the step and the driver's phase 78 %.
@@ -87,8 +89,19 @@ PHASES = {
     'update_unpack': (('unpack', 1.0),),
 }
 SHARED_COUNTER = {'oot_components': ('fsr', 'dlss', 'dlssg')}   # phases that continue one counter
-RATE_WINDOW = 120.0    # seconds of a counter's history its rate is taken over
+# A counter's pace is taken over the last half of the time it has counted, and at least over RATE_WINDOW seconds: a
+# long phase answers a slow stretch of a few minutes with a few per cent, and forgets a fast start (shaders the cache
+# already held) by the time it is half way. Until 1.2.9 the window stood at two minutes, and a player's translation at
+# 48,301 of 72,621 after 100 minutes (about 50 minutes left at its pace) showed "about 5.9 h" after a slow stretch.
+RATE_WINDOW = 120.0
+RATE_HALF = 0.5
 RATE_SPAN = 20.0       # a counter's rate counts once it has moved over this many seconds
+RATE_CAP = 2.0         # and the time left it gives is at most this many times what the phase's whole pace gives
+# This PC's own time for the step (timings.json), as the share of it the counter has left, is mixed into the pace's
+# figure early in a phase: half and half at its start, nothing once HISTORY_FADE of the counter is behind it; and only
+# while the two agree within a factor of two (a step that did other work the time before is not a guide).
+HISTORY_WEIGHT = 0.5
+HISTORY_FADE = 0.5
 # Per second of clock the shown remaining time falls at most 4 s and rises at most 2 s, or 2 % and 1 % of itself when
 # that is more (half an hour may lose 36 s a second: a wrong first guess is gone within a minute, never in one jump).
 SMOOTH = ((4.0, 0.02), (2.0, 0.01))
@@ -197,37 +210,52 @@ def step_fraction(step, phase, done, total, seen):
 
 
 class Rate:
-    """A counter's pace: units per second over its last RATE_WINDOW seconds, measured to now (a counter that stops
-    slows it down); None until the counter has moved over RATE_SPAN seconds. A counter that goes back (a phase that
-    counts again from zero) starts a new history."""
+    """A counter's pace: units per second over the last half of the time it has counted (at least RATE_WINDOW
+    seconds), measured to now (a counter that stops slows it down); overall(): over all of it. None until the counter
+    has moved over RATE_SPAN seconds. A counter that goes back (a phase that counts again from zero) starts a new
+    history."""
 
     def __init__(self):
         self.samples = collections.deque()
+        self.first = None
 
     def reset(self):
         self.samples.clear()
+        self.first = None
+
+    def window(self, now):
+        return max(RATE_WINDOW, RATE_HALF * (now - self.first[0])) if self.first else RATE_WINDOW
 
     def feed(self, now, done):
         if done is None:
             return
         if self.samples and done < self.samples[-1][1]:
-            self.samples.clear()
+            self.reset()
+        if self.first is None:
+            self.first = (now, done)
         self.samples.append((now, done))
-        while len(self.samples) > 2 and self.samples[1][0] <= now - RATE_WINDOW:
+        start = now - self.window(now)   # (never earlier than at the feed before: the window's start only moves on)
+        while len(self.samples) > 2 and self.samples[1][0] <= start:
             self.samples.popleft()
 
-    def rate(self, now):
-        if len(self.samples) < 2:
-            return None
-        (t0, d0), (t1, d1) = self.samples[0], self.samples[-1]
+    @staticmethod
+    def pace(a, b, now):
+        (t0, d0), (t1, d1) = a, b
         if t1 - t0 < RATE_SPAN or d1 <= d0:
             return None
         return (d1 - d0) / max(now - t0, t1 - t0)
 
+    def rate(self, now):
+        return self.pace(self.samples[0], self.samples[-1], now) if len(self.samples) >= 2 else None
 
-def phase_left(step, phase, done, total, rate, estimate, phase_elapsed):
+    def overall(self, now):
+        return self.pace(self.first, self.samples[-1], now) if self.first and self.samples else None
+
+
+def phase_left(step, phase, done, total, rate, estimate, phase_elapsed, overall=None, history=False):
     """Seconds left of the phase a step is in (the module text, 3) and of the phases after it: (this phase, after it).
-    None for this phase when the step has a phase table that does not know the phase."""
+    None for this phase when the step has a phase table that does not know the phase. rate: the counter's recent pace,
+    overall: its pace over the whole phase (Rate); history: the estimate is this PC's own time for the step."""
     table = PHASES.get(step) or ((phase, 1.0),)
     names = [n for n, _ in table]
     if phase not in names:
@@ -238,9 +266,15 @@ def phase_left(step, phase, done, total, rate, estimate, phase_elapsed):
     mine = estimate * table[at][1]
     if total and done is not None:
         left = max(0, total - done)
-        if rate:
-            return left / rate, estimate * after
         by_share = mine * left / total
+        if rate:
+            by_rate = left / rate
+            if overall:
+                by_rate = min(by_rate, RATE_CAP * left / overall)
+            if history and by_rate > 0 and 0.5 <= by_share / by_rate <= 2.0:
+                w = HISTORY_WEIGHT * max(0.0, 1.0 - min(done, total) / total / HISTORY_FADE)
+                by_rate = w * by_share + (1.0 - w) * by_rate
+            return by_rate, estimate * after
     else:
         by_share = mine - phase_elapsed
     return max(by_share, OVERRUN * phase_elapsed, 0.0), estimate * after
@@ -262,7 +296,8 @@ class Tracker:
         self.cores = None
 
     def blank(self, step):
-        return {'state': 'pending', 'estimate': estimate(step, 'first', self.cores)[0], 'started': None, 'taken': None,
+        return {'state': 'pending', 'estimate': estimate(step, 'first', self.cores)[0], 'source': 'default',
+                'started': None, 'taken': None,
                 'phase': None, 'phase_at': None, 'done': None, 'total': None, 'unit': None, 'seen': [], 'shown': None,
                 'shown_at': None, 'rate': Rate()}
 
@@ -284,7 +319,7 @@ class Tracker:
             self.cores = event.get('cores') or self.cores
             for s, e in (event.get('steps') or {}).items():
                 if isinstance(e, dict) and isinstance(e.get('seconds'), (int, float)):
-                    self.step(s)['estimate'] = float(e['seconds'])
+                    self.step(s).update(estimate=float(e['seconds']), source=e.get('source') or 'default')
         elif kind == 'plan':
             for s in event.get('skip') or {}:
                 if self.step(s)['state'] == 'pending':
@@ -331,7 +366,8 @@ class Tracker:
         mine, after = (None, 0.0)
         if i['phase'] is not None and elapsed >= 3:
             phase_elapsed = max(0.0, now - (i['phase_at'] if i['phase_at'] is not None else i['started']))
-            mine, after = phase_left(step, i['phase'], i['done'], i['total'], i['rate'].rate(now), est, phase_elapsed)
+            mine, after = phase_left(step, i['phase'], i['done'], i['total'], i['rate'].rate(now), est, phase_elapsed,
+                                     i['rate'].overall(now), i['source'] == 'measured')
         if mine is None:   # no phase yet, or one the table does not know: the step's clock
             target = max(est - elapsed, OVERRUN * elapsed)
         else:

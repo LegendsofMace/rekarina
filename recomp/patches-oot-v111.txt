@@ -397,3 +397,34 @@ set promptglyphs REKARINA_PROMPT_GLYPHS 0
 # (or, drawn by character, a size the cache has no picture for), once per text after each change and at each new build
 # of its quads, and asks this draw to build the text's quads again.
 site promptglyphs main e4e100 f9407409 f9407409 95014b0c   # ldr x9, [x0, #0xe8] -> the same; bl page+0xd30
+
+set dash REKARINA_DASH_PATCH 1
+
+# The dash on an input of its own (runtime/input.c dash_apply, the host halves in runtime/oot_dash.c). The hero dashes
+# while his input flags, the 64-bit word at *(hero +0x50), hold bit 4. The game's own dash is its A button held, and
+# the press that begins the hold is also the button's action, a roll while the hero runs: a dash made by holding A for
+# the player began with a roll. The hero's movement update (main+0x4aaa80, the hero in x19) loads the flags at
+# main+0x4ae798 into x10 (after ldr x10, [x19, #0x50] and ldr w9, [x19, #0x2c]); right after, bit 20 of w9, a dash
+# under way, sends it to the keep test at main+0x4afa90, which reads bit 4 of x10 again, and otherwise bit 4 of x10
+# starts a dash at main+0x4aed50 when the hero's state id ([[[[hero +0x18] +0x270] +0x188] +0x1c0] +0x28, or +0x4c
+# when that reads 0x11a) is 1, the walk. The stance and camera update (main+0xc025d0, the hero in x19) loads the flags'
+# low byte at main+0xc07f3c into w8 and tests bit 4 in the next instruction. Each site keeps its load and calls the
+# patch page after it (+0xd70, +0xd60), where the host ORs bit 4 into the loaded register while the player's dash
+# input wants a dash, for the hero the player controls: the game's own dash runs and no press of a button reaches
+# the game. Nothing is written to memory, so every other reader of the flags sees the game's own. Both functions saved
+# x30 in their prologue and call others before and after the sites. REKARINA_DASH_PATCH=0 holds A as before.
+site dash main 4ae798 f940014a f940014a 9527c976   # ldr x10, [x10] -> the same; bl page+0xd70
+site dash main c07f3c 39400108 39400108 950a6389   # ldrb w8, [x8] -> the same; bl page+0xd60
+
+set fov REKARINA_FOV_PATCH 0
+
+# Field of view (runtime/resolution.c res_fov_live, REKARINA_FOV in percent, the Screen tab's Field of view row). The
+# camera update (main+0x4c52d0) copies the active camera's lens into the projection the renderer and the culling read:
+# the near and far planes, then the vertical angle in radians (ldr s0, [x19, #0x13c] at main+0x4c52f8), which it stores
+# at +0xa0 and from half of which it takes the sine, cosine and tangent that the matrix and the frustum culling use. The
+# site keeps its load and multiplies s0 by the factor on page +60 (0x3c), so the projection, its matrix and the culling
+# take the other angle together while the camera's own angle stays the game's: nothing compounds from frame to frame.
+# The same instruction is TotK 1.4.3's fov site and gets the same words: x10 saved around the page's address, s8 as the
+# factor (dead here: the next instruction writes s8). 100 % switches the set off. Which load to scale in this game is
+# from the ReLink project's notes (nx2/oot_fov.py, GPL-3.0, read for what the game does).
+site fov main 4c52f8 bd413e60 f81f0fea @page:x10 bd413e60 bd403d48 1e280800 f84107ea   # ldr s0, [x19, #0x13c] (camera update)

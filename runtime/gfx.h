@@ -104,7 +104,16 @@ const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const cha
 // vk_hdr.c: with REKARINA_HDR=1, replaces a fragment shader's SPIR-V (malloc'd, *words long) by the HDR tonemap when it is
 // the game's tonemap; gfx_shader.c calls it for every fragment shader entering the cache.
 void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words);
-uint64_t gfx_shader_failures(void);                         // failed translations; feeds GfxStats.shader_failures
+// vk_hdr.c, the game's own HDR (OoT): vk_hdr_game is 1 when the game is told the display is HDR10 (decided at its first
+// call, ns2_host.c vi_hdr_status); vk_hdr_game_nits(0) the peak and (1) the picture's white it is told, in nits.
+int vk_hdr_game(void);
+int vk_hdr_game_nits(int white);
+// gfx_present.c: 1 when the window's surface offers HDR10 (ST 2084, 10-bit), 0 when not, -1 before the surface exists.
+int gfx_surface_hdr10(void);
+// gfx_window_win.c: 1 when Windows' HDR ("Use HDR") is on for the window's display (the primary one before the window
+// exists), 0 when off, -1 unknown (any other system: gfx_present.c's weak default).
+int gfx_display_hdr(void);
+uint64_t gfx_shader_failures(void);                        // failed translations; feeds GfxStats.shader_failures
 // Reflection: parsed once per shader from the translator's .res.json and the SPIR-V before it enters the cache.
 enum { GFX_RES_UBO, GFX_RES_SSBO, GFX_RES_TEX, GFX_RES_IMG, GFX_RES_KINDS };
 typedef struct {

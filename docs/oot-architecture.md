@@ -67,7 +67,7 @@ What depends on Nintendo, and how each dependency is handled:
   records than uniform blocks and mirrors).
 - Ampere machine code with tensor-core ops (the agl upscaler network's HMMA.16816) -> on the tensor cores through
   VK_NV_cooperative_matrix since patch 0033 (the upscaler 0.62 -> 0.38 ms), emulated in shared memory elsewhere.
-- Frame pacing: the game's 30/60 Hz assumptions -> `realtime=1` steps the game by the clock down to 30 fps, so an
+- Frame pacing: the game's 30/60 Hz assumptions -> `realtime=1` steps the game by the clock down to 15 fps, so an
   unlocked rate does not change game speed.
 
 ## Order of work toward 80-100 fps

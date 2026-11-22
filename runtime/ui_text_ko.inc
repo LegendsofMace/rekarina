@@ -44,6 +44,7 @@
     [UI_MENU_ASPECT_FIT] = "검은 띠", [UI_MENU_ASPECT_STRETCH] = "늘리기",
     [UI_MENU_FOV] = "시야각",
     [UI_MENU_FOV_DESC] = "카메라가 보여 주는 범위입니다. 게임 기본값 대비 퍼센트로 나타냅니다. 게임 버전 1.4.3 전용입니다.",
+    [UI_MENU_FOV_DESC_OOT] = "카메라가 보여 주는 범위입니다. 게임 기본값 대비 퍼센트로 나타냅니다.",
     [UI_MENU_SHADOW_RES] = "그림자 맵 크기",
     [UI_MENU_SHADOW_RES_DESC] = "태양 그림자 맵의 크기입니다. 게임 기본 크기는 시점에 따라 변하며 지면 가까이에서는 약 "
                                 "400까지 줄어들어 나뭇잎 그림자가 각지고 튑니다. 크기를 고정하면 그림자가 안정되고 "
@@ -75,6 +76,10 @@
     [UI_MENU_HDR_DESC] = "HDR 디스플레이에서 밝은 하이라이트를 표시합니다. Windows에서 HDR을 켜거나(\"HDR 사용\") 색 관리를 "
                          "지원하는 Wayland 컴포지터에서 HDR을 켜야 하며, 그렇지 않으면 영상은 SDR로 유지됩니다. 재시작 "
                          "후 적용됩니다.",
+    [UI_MENU_HDR_TONEMAP] = "톤 매핑",
+    [UI_MENU_HDR_TONEMAP_DESC] = "장면의 빛을 디스플레이에 맞추는 방식입니다. 게임: 게임 자체의 HDR. PsychoV (RenoDX): RenoDX의 ShortFuse 톤 매퍼로, 중간 톤은 게임 그대로 두고 밝은 빛에서도 색을 더 풍부하게 남깁니다. 바로 적용됩니다.",
+    [UI_MENU_HDR_TONEMAP_GAME] = "게임",
+    [UI_MENU_HDR_HUE_PSYCHOV] = "PsychoV에서만",
     [UI_MENU_HDR_PEAK] = "최대 밝기",
     [UI_MENU_HDR_PEAK_DESC] = "디스플레이의 최대 밝기(니트)입니다. 가장 밝은 하이라이트가 이 값에서 멈춥니다.",
     [UI_MENU_HDR_GAME] = "게임 밝기",
@@ -135,6 +140,21 @@
                           "즉시 적용됩니다.",
     [UI_MENU_DLSS_DLAA] = "DLAA (네이티브)", [UI_MENU_DLSS_QUALITY] = "품질", [UI_MENU_DLSS_BALANCED] = "균형",
     [UI_MENU_DLSS_PERFORMANCE] = "성능", [UI_MENU_DLSS_ULTRA] = "울트라 성능",
+    [UI_MENU_DLAA_FSR] = "AMD FSR / Native AA",
+    [UI_MENU_DLAA_DESC_FSR] = "3D 장면에 AMD FSR을 적용합니다(모든 GPU, 종류는 아래 업스케일러 항목에서 선택). 윤곽이 매끄러워지고 자글거림이 줄어듭니다. HUD에는 영향이 없습니다. 아래의 모드가 기준 해상도를 정합니다. 재시작 후 적용됩니다.",
+    [UI_MENU_TAA_DESC_FSR] = "AMD FSR / Native AA 항목이 사용할 업스케일러입니다: AMD FSR(템포럴) 또는 AMD FSR 1(공간: 가장 가벼움, 구형 그래픽카드와 휴대용 게이밍 PC용). NVIDIA DLSS는 여기서 제공되지 않습니다: NVIDIA RTX GPU와 " EXE_FILE " 옆의 " DLSS_FILE " 파일이 필요합니다. 재시작 후 적용됩니다.",
+    [UI_MENU_TAA_FSR_FOR_FG] = "프레임 생성용 AMD FSR",
+    [UI_MENU_DLSS_FSR] = "FSR 모드",
+    [UI_MENU_DLSS_DESC_FSR] = "Native AA는 3D 장면을 전체 해상도로 그립니다. 품질, 균형, 성능, 울트라 성능은 각각 67, 58, 50, 33%로 그린 뒤 FSR로 확대하여 GPU 시간을 절약하며, 3D 렌더 스케일을 대신합니다. 즉시 적용됩니다.",
+    [UI_MENU_DLSS_NATIVE_AA] = "Native AA (네이티브)",
+    [UI_MENU_FRAMEGEN_DESC_FSR] = "게임이 그리는 두 프레임 사이마다 생성된 프레임을 하나씩 넣으며, HUD는 생성에서 제외됩니다. AMD FSR은 모든 GPU, NVIDIA DLSS는 RTX 40 및 50 시리즈에서 사용할 수 있습니다. 시간적 업스케일러(AMD FSR / Native AA)를 켜고 그 모션 벡터를 사용합니다. 부하는 FSR 모드에 따라 달라지며 Native AA (네이티브)가 가장 무겁고 품질과 균형은 더 가볍습니다. 재시작 후 적용됩니다.",
+    [UI_MENU_NEEDS_DLAA_ON] = "DLSS / DLAA를 켜야 합니다",
+    [UI_MENU_NEEDS_FSR_ON] = "AMD FSR / Native AA를 켜야 합니다",
+    [UI_MENU_FSR1_NATIVE] = "AMD FSR 1에서는 효과 없음",
+    [UI_MENU_ONLY_DLSS] = "NVIDIA DLSS 전용",
+    [UI_MENU_ONLY_FSR] = "AMD FSR 전용",
+    [UI_MENU_FSR4_NOT_HERE] = "이 그래픽 카드나 드라이버에는 FSR 4.1에 필요한 기능이 없습니다. FSR 3.1이 실행됩니다.",
+    [UI_MENU_FSR4_OLD_LIB] = "게임 옆의 AMD FSR 라이브러리가 오래되어 FSR 4.1이 없습니다(설치 프로그램을 다시 실행하세요). FSR 3.1이 실행됩니다.",
     [UI_MENU_FXAA] = "게임 안티에일리어싱 (FXAA)",
     [UI_MENU_FXAA_DESC] = "게임 자체의 FXAA 윤곽 보정입니다. 세밀한 디테일이 조금 흐려지며, DLAA를 켜면 필요하지 않습니다.",
 
@@ -202,6 +222,13 @@
     [UI_MENU_CHANNELS_AUTO] = "자동", [UI_MENU_CHANNELS_STEREO] = "스테레오", [UI_MENU_CHANNELS_51] = "5.1 서라운드",
 
     [UI_MENU_MOTION] = "자이로 조작", [UI_MENU_MOTION_DESC] = "컨트롤러의 자이로 센서로 조준합니다.",
+    [UI_MENU_VIBRATION] = "진동",
+    [UI_MENU_VIBRATION_AUTO] = "자동", [UI_MENU_VIBRATION_BASIC] = "기본", [UI_MENU_VIBRATION_OFF] = "끄기",
+    [UI_MENU_VIBRATION_DESC] = "자동: 컨트롤러가 지원하면 게임의 섬세한 진동을 재현합니다 (DualSense 햅틱, Xbox 컨트롤러의 "
+                               "모터 4개, Switch 컨트롤러의 HD 진동). 기본: 진동 모터 2개만 사용합니다. 끄기: 진동 없음.",
+    [UI_MENU_DS_EXTRAS] = "DualSense 추가 효과", [UI_MENU_DS_EXTRAS_NOTE] = "DualSense 전용",
+    [UI_MENU_DS_EXTRAS_DESC] = "진동과 함께 트리거에 반동이 생기고 컨트롤러 스피커에서 작은 두드림 소리가 납니다. 진동이 '자동'인 "
+                              "DualSense용입니다.",
     [UI_MENU_RUMBLE_STRENGTH] = "진동 세기",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "컨트롤러가 진동하는 세기입니다.",
     [UI_MENU_RUMBLE_CURVE] = "진동 커브",

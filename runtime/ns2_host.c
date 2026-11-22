@@ -13,6 +13,7 @@
 
 #include "cfg.h"
 #include "fs.h"
+#include "gfx.h"
 #include "host.h"
 #include "ov.h"
 #include "platform/platform.h"
@@ -30,20 +31,22 @@ static uint64_t bound_event(Cpu *c, int signalled) {   // a SystemEvent the host
     return ev;
 }
 
-// ---- vi: HDR, VRR, refresh rate. The host presents SDR at the display's rate.
-// Result QueryDisplayHdrStatus(bool *on, HdrOutputFormat *fmt, u16 *peak, const Display *)
+// ---- vi: HDR, VRR, refresh rate. The host presents at the display's rate; HDR as vk_hdr.c vk_hdr_game decides.
+// Result QueryDisplayHdrStatus(bool *on, HdrOutputFormat *fmt, u16 *peak, const Display *). Format 1 is HDR10: the game
+// then renders its own HDR picture and PQ-encodes it into a 10-bit window texture (vk_hdr.c, "the game's own HDR").
 static void vi_hdr_status(Cpu *c) {
     uint8_t *on = arg_p(c, 0);
     uint32_t *fmt = arg_p(c, 1);
     uint16_t *peak = arg_p(c, 2);
-    if (on) *on = 0;
-    if (fmt) *fmt = 0;
-    if (peak) *peak = 0;
+    int hdr = vk_hdr_game();
+    if (on) *on = (uint8_t)hdr;
+    if (fmt) *fmt = hdr ? 1 : 0;
+    if (peak) *peak = hdr ? (uint16_t)vk_hdr_game_nits(0) : 0;
     ret_x(c, 0);
 }
-static void vi_paper_white(Cpu *c) {   // Result QueryDisplayHdrPaperWhite(u16 *nits, const Display *): BT.2408's 203
+static void vi_paper_white(Cpu *c) {   // Result QueryDisplayHdrPaperWhite(u16 *nits, const Display *): BT.2408's 203 in SDR
     uint16_t *nits = arg_p(c, 0);
-    if (nits) *nits = 203;
+    if (nits) *nits = vk_hdr_game() ? (uint16_t)vk_hdr_game_nits(1) : 203;
     ret_x(c, 0);
 }
 static void vi_vrr_supported(Cpu *c) {   // Result QueryDisplayVrrSupported(bool *, const Display *)

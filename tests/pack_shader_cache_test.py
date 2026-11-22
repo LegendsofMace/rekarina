@@ -83,6 +83,32 @@ class PackTest(unittest.TestCase):
         left = sorted(p.name for p in self.cache.iterdir())
         self.assertEqual(left, sorted([psc.PACK, 'notes.txt', f'{keys[0]}.code']))   # in/ removed when empty
 
+    def test_it_counts_its_files_for_the_setups_time_left(self):
+        """The "N of M files" lines (Say), which installer/oot.py pack_counter turns into the counter of the phase
+        'pack': the files packed, then the loose ones removed, the last line at the total."""
+        import contextlib
+        import io
+        sys.path.insert(0, str(ROOT))
+        from installer import oot
+        for i in range(300):
+            self.shader(str(i))
+        saved, psc.SAY_EVERY = psc.SAY_EVERY, 0.0   # a line for every batch
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                psc.pack(self.cache)
+        finally:
+            psc.SAY_EVERY = saved
+        seen = []
+        rep = type('Rep', (), {'progress': lambda self, *a: seen.append(a)})()
+        parse = oot.pack_counter(rep, 'oot_prepare')
+        for line in out.getvalue().splitlines():
+            parse(line)
+        self.assertEqual(seen[-1], ('oot_prepare', 'pack', 2400, 2400, 'files'))   # 1,200 packed and 1,200 removed
+        counts = [s[2] for s in seen]
+        self.assertEqual(counts, sorted(counts))
+        self.assertGreater(len(counts), 3)
+
     def test_second_run_merges_new_loose_files_and_loose_wins(self):
         a = self.shader('a')
         psc.pack(self.cache)

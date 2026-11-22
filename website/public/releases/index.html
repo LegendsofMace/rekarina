@@ -37,9 +37,62 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v1.2.9">
-          <div class="head"><h2>Rekarina 1.2.9</h2><span class="meta">21 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v1.2.10">
+          <div class="head"><h2>Rekarina 1.2.10</h2><span class="meta">22 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 1.2.10: vibration, the dash without the roll, real HDR, and fixes for Radeon and smaller PCs</h3>
+            <p>Controls</p>
+            <ul>
+              <li>Controller vibration through RenHDrum: a DualSense plays the game's rumble on its voice coils, with trigger effects and speaker taps (DualSense extras, on by default), an Xbox pad uses all four of its motors, and Switch controllers get HD rumble. Controls tab, Vibration: Auto, Basic (the two motors as before) or Off.</li>
+              <li>The dash on the left stick's press or the dash key starts at once, without the roll before it (thanks Valentyn_L, and NX2navi for showing how).</li>
+              <li>The song notes follow your buttons: with the keyboard they show the keys you bound, and they switch with the prompt set while the game runs, like the action hint. Before, they could stay on the console's letters for the whole session (thanks zekrah).</li>
+              <li>Keys you bound in rekarina.ini show in the keyboard prompts right from the start.</li>
+            </ul>
+            <p>Graphics</p>
+            <ul>
+              <li>The settings menu offers only what runs on your card: on a Radeon or another card without DLSS the rows say AMD FSR and Native AA instead of DLSS, the FSR version shows the one that really runs, and rows that do nothing on your setup are greyed with a note (thanks Vireca and emilly).</li>
+              <li>FSR frame generation on Radeon no longer drags a ghost of the HUD: the picture without the HUD now has the size of the game's picture when the upscaler runs at a lower scene size (thanks jordan_yoong_1).</li>
+              <li>Weaker PCs: under 30 fps the game no longer goes into slow motion; game time follows the clock down to 15 fps (thanks Alejandro Sanz II). A frame rate limit of 30 runs at normal speed too (thanks i12bp8).</li>
+              <li>Field of view: a slider on the Screen tab, 70 to 140 % of the game's own (thanks thebigevan.).</li>
+              <li>HDR is real HDR now: with HDR on and an HDR10 display the game renders its own HDR picture instead of an SDR one shown brighter, and a Tone mapper row picks the game's own mapping or RenoDX's PsychoV by ShortFuse (thanks Dario and GunArt).</li>
+            </ul>
+            <p>Crashes</p>
+            <ul>
+              <li>RX 6000 cards: the crash when new effects come up, such as enemies dying, is fixed (thanks the_artspear and emilly). Another driver crash on these cards is still being looked at.</li>
+              <li>Older Radeons without mesh shaders (RX 400, 500, 5000): the device loss at the first frames with grass and plants is fixed (thanks AHMEDII).</li>
+              <li>On PCs where Windows' memory is full, the game no longer closes the moment a small upload is refused: it frees what finished uploads held and tries again (thanks Иoʞi?).</li>
+              <li>When the graphics device is lost with pass marks on, the problem report now says what the stopped work was drawing, which makes Radeon reports much easier to read (thanks BatzZie, JadsterNZ1, k4k4shi, Parrons and matthieugo for all the testing).</li>
+            </ul>
+            <p>Setup and launcher</p>
+            <ul>
+              <li>The setup's first download tries again and then goes through Windows' own connection when the connection is cut (WinError 10054), not only on a certificate error (thanks Pedro).</li>
+              <li>The shader step's time left stays steady instead of jumping to hours, and the shader cache packing shows a count (thanks Rufus and seif).</li>
+              <li>The update from 1.2.9 builds the game's code again (new code patches for the dash and the field of view): about ten minutes on a fast PC, up to an hour on a laptop with 16 GB. No shader translation.</li>
+            </ul>
+            <p>Not ready yet</p>
+            <ul>
+              <li>Shadows of trees and bushes that seem to boil in the field: still being looked at (thanks nightshade51s).</li>
+              <li>Radeon RX 7000/9000: the sunlight flicker in the forest, the empty far shadows past a line in front of the hero, and crashes that take the whole PC down are still being worked on.</li>
+              <li>Memory on 16 GB PCs: the game still reserves a lot; closing other programs helps.</li>
+              <li>RX 6000 and some other cards: a crash right after the screen is cleared, for example in the village after the graveyard. 1.2.10 writes what the GPU was drawing into the log: please send it if it happens (thanks the_artspear and Max Ningen).</li>
+              <li>The green ghost portraits and block tops (thanks DALiPOR and Sable).</li>
+              <li>Intel Arc: plants flashing white (thanks ben12345 for testing), and a very low frame rate on an A380 (thanks Meow!).</li>
+              <li>Black rings around leaves against a bright sky with 1.2.9's HDR on and a picture larger than the window (thanks kaiiboraka): the new HDR may not have them, not checked yet.</li>
+              <li>The right stick moving the hero on some DualShock 4 setups (fuo).</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/1.2.10/Rekarina.exe">Rekarina.exe <small>156 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/1.2.10/Rekarina-Setup-1.2.10-windows.zip">Setup as a .zip <small>156 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/1.2.10/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 1.2.10</b><code>4d2475306dc0c8b58e5272a75b3266eb3436e619958f272f0e38e2a88866a118</code></div>
+        </article>
+        <article class="rel panel rv" id="v1.2.9">
+          <div class="head"><h2>Rekarina 1.2.9</h2><span class="meta">21 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 1.2.9: buttons that follow your controller, and fixes for Radeon</h3>
             <p>Controls and buttons</p>

@@ -5,8 +5,9 @@ urllib only. Every request carries one header that says what is asking, `User-Ag
 cookie, no query string.
 
     open_url(url, timeout)                 the response, with the header above
-    fetch_bytes(url, timeout, log)         a small file's bytes; when Python's certificate check fails, through
-                                           Windows' own TLS (windows_fetch): the caller checks what arrives
+    fetch_bytes(url, timeout, log)         a small file's bytes, retried; when Python's certificate check fails or
+                                           every try fails, through Windows' own TLS (windows_fetch): the caller
+                                           checks what arrives
     fetch_file(url, path, size, sha256)    a file, retried with a growing pause, checked before it gets its name
     RemoteZip(url, size)                   single members of a zip on a server that answers range requests, so a 9 MiB
                                            library does not cost the 276 MiB archive around it
@@ -105,21 +106,36 @@ def windows_fetch(url, timeout=60):
             pass
 
 
-def fetch_bytes(url, timeout=30, log=None, context=None, windows=windows_fetch):
+def fetch_bytes(url, timeout=30, log=None, context=None, windows=windows_fetch, tries=3):
     """(the bytes at url, 'python' or 'windows'). Python's urllib first; when its certificate check fails, Windows'
-    own TLS (windows_fetch), and log(text) says so. Only for what the caller checks itself (a checksum it trusts), as
-    it does for anything it downloads. context: urllib's SSL context (a test's)."""
+    own TLS (windows_fetch) at once, and log(text) says so. Any other failure but an answer that will not change (a
+    404) is tried again after 1, 2... seconds, tries times in all, and then once through Windows' own TLS: a player's
+    first download stopped on a connection the far side cut (WinError 10054) and went through on a second try. When
+    that fails too, the last error of Python's tries is raised. Only for what the caller checks itself (a checksum it
+    trusts), as it does for anything it downloads. context: urllib's SSL context (a test's)."""
     request = urllib.request.Request(url, headers={'User-Agent': user_agent()})
+    last = None
+    for attempt in range(max(1, tries)):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout, context=context) as r:
+                return r.read(), 'python'
+        except NET_ERRORS as e:
+            if cert_failure(e):
+                if log:
+                    log(f'{url}: Python\'s certificate check failed ({getattr(e, "reason", e)}): fetched through '
+                        f'Windows\' own TLS instead')
+                return windows(url, timeout * 2), 'windows'
+            if permanent(e):
+                raise
+            last = e
+            if attempt + 1 < tries:
+                pause(1 << attempt)
+    if log:
+        log(f'{url}: {tries} tries through Python failed ({getattr(last, "reason", last)}): trying Windows\' own TLS')
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=context) as r:
-            return r.read(), 'python'
-    except NET_ERRORS as e:
-        if not cert_failure(e):
-            raise
-        if log:
-            log(f'{url}: Python\'s certificate check failed ({getattr(e, "reason", e)}): fetched through Windows\' own '
-                f'TLS instead')
         return windows(url, timeout * 2), 'windows'
+    except OSError:
+        raise last from None
 
 
 def permanent(error):

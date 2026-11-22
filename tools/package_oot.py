@@ -38,7 +38,7 @@ EXE = '.exe' if WIN else ''
 # NVIDIA's and AMD's are copied when the build folder has them (a developer's own copies, the setup's --dlls); the
 # setup itself downloads them straight into the game folder (installer/components.py), no release carries them.
 DLLS = ('SDL3.dll', 'libopus-0.dll', 'libiconv-2.dll', 'nvngx_dlss.dll', 'amd_fidelityfx_vk.dll', 'totk_dlssg.dll',
-        'rekarina_dlssg.dll',
+        'rekarina_dlssg.dll', 'renhdrum.dll',
         'amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll', 'amd_fidelityfx_framegeneration_vk.dll',
         'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll', 'nvngx_dlssg.dll', 'NvLowLatencyVk.dll')
 SEED_KEYS = ROOT / 'tools' / 'data' / 'pipeline-keys-oot.bin.gz'   # tools/make_seed_keys.py writes it
@@ -60,6 +60,9 @@ FOLDERS = ('romfs-patches', 'romfs-patches-xbox', 'romfs-patches-xbox-label', 'r
            'shared-fonts-xbox-label')
 PROMPT_FILES = ('prompts-live.bin', 'prompt-previews.bin', 'prompts-keys.bin', 'prompts-hint.bin',
                 'prompts-ocarina.bin')   # the action hint's and the song screen's button images of every set
+# Prompt files a build made by an older tools/make_oot_prompts.py lacks, copied when there: every key's picture for the
+# keyboard set's action hint and song screen (prompts-keyimages.bin; without it those show the default keys)
+OPTIONAL_PROMPT_FILES = ('prompts-keyimages.bin',)
 # Overlay folders that are there only when the game's files were the ones their tool knows: the action hint's layout for a
 # pad mapped by label (make_oot_prompts.py hint_by_label)
 OPTIONAL_FOLDERS = ('romfs-patches-hint-label',)
@@ -175,8 +178,8 @@ fullscreen = 1
 # monitor's rate, or a handheld's own limit (the Steam Deck's profile: 40, Windows handhelds: 60), which a line here
 # would override.
 # fps_limit = display
-# Real-time frame step: game speed follows the clock down to 30 fps (steps of at most 1/30 s, as the console's own
-# 30 fps mode); below 30 fps the game slows down.
+# Real-time frame step: game speed follows the clock down to 15 fps (steps of at most 1/15 s); below 15 fps the
+# game slows down.
 realtime = 1
 
 [performance]
@@ -245,7 +248,7 @@ def main():
     for f in STATE:
         if (build / f).exists() and newer(build / f, out / f):
             copy(build / f, out / f)
-    for f in PROMPT_FILES:
+    for f in PROMPT_FILES + tuple(f for f in OPTIONAL_PROMPT_FILES if (build / f).is_file()):
         copy(build / f, out / f)
     # The pipelines the release's makers met in play (runtime/vk_pipeline.c keys_seed): hashes and render state only.
     # The game builds them at its start, so a first run does not build each at its first draw.

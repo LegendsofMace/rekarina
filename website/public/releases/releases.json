@@ -219,6 +219,28 @@
      "sha256": "bab0021d2c62fec0ea596a9061471613e27434aeebaaf172b37217ed381ccdfc"
     }
    ]
+  },
+  {
+   "version": "1.2.10",
+   "date": "2026-11-22",
+   "notes": "## Rekarina 1.2.10: vibration, the dash without the roll, real HDR, and fixes for Radeon and smaller PCs\n\nControls\n- Controller vibration through RenHDrum: a DualSense plays the game's rumble on its voice coils, with trigger effects and speaker taps (DualSense extras, on by default), an Xbox pad uses all four of its motors, and Switch controllers get HD rumble. Controls tab, Vibration: Auto, Basic (the two motors as before) or Off.\n- The dash on the left stick's press or the dash key starts at once, without the roll before it (thanks Valentyn_L, and NX2navi for showing how).\n- The song notes follow your buttons: with the keyboard they show the keys you bound, and they switch with the prompt set while the game runs, like the action hint. Before, they could stay on the console's letters for the whole session (thanks zekrah).\n- Keys you bound in rekarina.ini show in the keyboard prompts right from the start.\n\nGraphics\n- The settings menu offers only what runs on your card: on a Radeon or another card without DLSS the rows say AMD FSR and Native AA instead of DLSS, the FSR version shows the one that really runs, and rows that do nothing on your setup are greyed with a note (thanks Vireca and emilly).\n- FSR frame generation on Radeon no longer drags a ghost of the HUD: the picture without the HUD now has the size of the game's picture when the upscaler runs at a lower scene size (thanks jordan_yoong_1).\n- Weaker PCs: under 30 fps the game no longer goes into slow motion; game time follows the clock down to 15 fps (thanks Alejandro Sanz II). A frame rate limit of 30 runs at normal speed too (thanks i12bp8).\n- Field of view: a slider on the Screen tab, 70 to 140 % of the game's own (thanks thebigevan.).\n- HDR is real HDR now: with HDR on and an HDR10 display the game renders its own HDR picture instead of an SDR one shown brighter, and a Tone mapper row picks the game's own mapping or RenoDX's PsychoV by ShortFuse (thanks Dario and GunArt).\n\nCrashes\n- RX 6000 cards: the crash when new effects come up, such as enemies dying, is fixed (thanks the_artspear and emilly). Another driver crash on these cards is still being looked at.\n- Older Radeons without mesh shaders (RX 400, 500, 5000): the device loss at the first frames with grass and plants is fixed (thanks AHMEDII).\n- On PCs where Windows' memory is full, the game no longer closes the moment a small upload is refused: it frees what finished uploads held and tries again (thanks Иoʞi?).\n- When the graphics device is lost with pass marks on, the problem report now says what the stopped work was drawing, which makes Radeon reports much easier to read (thanks BatzZie, JadsterNZ1, k4k4shi, Parrons and matthieugo for all the testing).\n\nSetup and launcher\n- The setup's first download tries again and then goes through Windows' own connection when the connection is cut (WinError 10054), not only on a certificate error (thanks Pedro).\n- The shader step's time left stays steady instead of jumping to hours, and the shader cache packing shows a count (thanks Rufus and seif).\n- The update from 1.2.9 builds the game's code again (new code patches for the dash and the field of view): about ten minutes on a fast PC, up to an hour on a laptop with 16 GB. No shader translation.\n\nNot ready yet\n- Shadows of trees and bushes that seem to boil in the field: still being looked at (thanks nightshade51s).\n- Radeon RX 7000/9000: the sunlight flicker in the forest, the empty far shadows past a line in front of the hero, and crashes that take the whole PC down are still being worked on.\n- Memory on 16 GB PCs: the game still reserves a lot; closing other programs helps.\n- RX 6000 and some other cards: a crash right after the screen is cleared, for example in the village after the graveyard. 1.2.10 writes what the GPU was drawing into the log: please send it if it happens (thanks the_artspear and Max Ningen).\n- The green ghost portraits and block tops (thanks DALiPOR and Sable).\n- Intel Arc: plants flashing white (thanks ben12345 for testing), and a very low frame rate on an A380 (thanks Meow!).\n- Black rings around leaves against a bright sky with 1.2.9's HDR on and a picture larger than the window (thanks kaiiboraka): the new HDR may not have them, not checked yet.\n- The right stick moving the hero on some DualShock 4 setups (fuo).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156022571,
+     "sha256": "4d2475306dc0c8b58e5272a75b3266eb3436e619958f272f0e38e2a88866a118"
+    },
+    {
+     "name": "Rekarina-Setup-1.2.10-windows.zip",
+     "size": 155571847,
+     "sha256": "997e65d85a080439264c51c69fbf6eddd98a7d0e46fddf0985655ca71e4c8f48"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 179,
+     "sha256": "3024e6e24e35d63a0f8ea63103d8a4fd91caa3818d1856963724a3e049f40323"
+    }
+   ]
   }
  ]
 }

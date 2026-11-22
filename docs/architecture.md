@@ -129,6 +129,16 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   swapchain, which FSR 1 or the blit then scale; the in-game menu is drawn into an RGBA8 image and blended on at the
   HUD's white. Without an HDR10 surface format (Windows with "Use HDR" off, a compositor without colour management)
   the swapchain stays SDR. `REKARINA_SHOTS` reads the window texture, so its pictures clip highlights in HDR.
+  OoT's tonemap is another (ACES), and told the display is SDR the game's curve clamps its scene to 0..1, so the swap
+  above has nothing to keep. With HDR on and an HDR10 surface OoT is told the display is HDR10 (`ns2_host.c`
+  `vi_hdr_status`, `vk_hdr.c` `vk_hdr_game`, at the game's first question; the peak and the picture's white of the
+  settings): it then takes its own HDR permutations, which expand the luminance above a knee towards the peak, compose
+  the picture in R11G11B10F with 1.0 at the picture's white, and PQ-encode it in a last draw into a 10-bit window
+  texture. The present takes the float picture as above (the game's encode is not used). Its scene mapping shaders
+  (with and without its local exposure; recognised by ACES's constants and the expansion's BT.601 weights) run as
+  `shaders/hdr_scene_*.frag`, which keep the game's mapping and add RenoDX's PsychoV beside it (`hdr_scene.glsl`); the
+  tone mapper setting (`hdr_tonemap`, live) picks one. `REKARINA_SDR_TONEMAP=psychov` (a test) puts PsychoV, fitted to
+  SDR, in the SDR permutation too.
 - DLAA (`vk_dlaa.c`, `dlaa`, off by default). NVIDIA DLSS at the scene's own size, through the driver's NGX core loaded
   at run time (no SDK code compiled in). It runs on the R11G11B10F light target right before the bloom chain's first
   pass, so post effects and the HUD read the anti-aliased picture. The scene's draws get a sub-pixel Halton viewport

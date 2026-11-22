@@ -41,6 +41,7 @@ static bool g_held;                      // the last row's left / right has been
 static float g_bottom;                   // opt_reserve_bottom: kept free under the panes
 static bool g_disable_next;              // opt_disable_next: the next row is greyed out with g_disable_note
 static const char *g_disable_note;
+static const char *g_default_next;       // opt_default_next: the next choice row's default value, NULL the table's
 
 // The description pane: this frame's hovered and selected rows, the page's first row, and the last one shown.
 struct Desc { char text[UI_DESC_BYTES]; char label[160]; char key[64]; };
@@ -77,6 +78,8 @@ void opt_disable_next_text(const char *note) {
     g_disable_next = true;
     g_disable_note = note;
 }
+
+void opt_default_next(const char *value) { g_default_next = value; }
 
 void opt_begin(const char *id, float scale) {
     g_scale = scale;
@@ -468,9 +471,11 @@ bool opt_choice_list(const char *key, UiTextId label, const char *const *values,
     if (cur < 0)
         for (int i = 0; i < n; i++)
             if (!strcmp(values[i], now)) cur = i;
+    const char *def_value = g_default_next ? g_default_next : m ? m->def : NULL;
+    g_default_next = NULL;
     int def = -1;
-    for (int i = 0; m && i < n; i++)
-        if (!strcmp(values[i], m->def)) def = i;
+    for (int i = 0; def_value && i < n; i++)
+        if (!strcmp(values[i], def_value)) def = i;
     RowView v = {cur >= 0 ? names[cur] : now, cur == def, true, note, ROW_STEP, m != NULL};
     int step = row(key, label, desc, v);
     if (!step || n <= 0) return false;

@@ -147,6 +147,8 @@ of the 1.1.1 modules.
 - Slow motion: realtime on with steps capped at 1/30 s for OoT (frame_rate.c STEP_MAX_DEFAULT, REKARINA_STEP_MAX_FPS): game
   time follows the clock down to 30 fps, slower below, as the console's 30 fps mode. Without the cap 11 of 13 realtime
   runs crashed at main+0xc938d0; with it 0 of 3. The game's own controller still never changes its present interval.
+  (1.2.10: the cap is 1/15 s again, as in TotK: patch set resguard fixed that crash the same evening, and players under
+  30 fps had the game in slow motion.)
 - Report ring 256 -> 16384 (unshaded moving frames), same-submission samples-passed conditions on the GPU
   (VK_EXT_conditional_rendering), real GPU timestamps (vk_exec_xfer.c).
 - Floor grass and shadow flicker: gmem writes into VRAM mirrors went back over by stale CPU copies; they are written back
@@ -4393,3 +4395,107 @@ is an input of the setup's prompts step: an update draws the button pictures aga
 Checked in the game: the setup's own prompts tool drew the button pictures with the change, and the item list opened
 under the keyboard prompts at 1440p and 1080p shows Back with the arrow key in place of the tiny SHIFT, the key as
 large as the other keys; Sort (the mouse) and Select (A D) are the same pictures as before.
+
+## 2026-11-21: NonUniform marking off by default on AMD (1.2.9.1)
+
+1.2.9 decorated texture array accesses NonUniform by default on every GPU but NVIDIA's (the section above). On an
+RX 6600 (AMD's Windows driver, RDNA 2) the game then stopped now and then in the first dungeon as new effects came up
+(enemy deaths): an access violation inside amdvlk64.dll while a pipeline worker linked a pipeline from its four stage
+libraries (`vk_pipeline.c` `gpl_link` from `pipe_worker`), right after a stage library was built in play. With
+`REKARINA_NONUNIFORM=0` the same fights, and the dungeon's boss, ran without a crash. On RDNA 3 / 4 the decoration did not
+change the flicker it was meant for. So it is off by default on AMD now (every AMD driver), as on NVIDIA; other GPUs keep
+it, and `REKARINA_NONUNIFORM=1` turns it on anywhere. The libraries are kept for the life of the process and the link
+takes four of them under stage-independent set layouts, whether their modules were decorated or not; nothing points at
+our side of the link, so the driver's handling of the decorated modules is the likely fault.
+
+## 2026-11-21: the mesh emulation's buffer address from push constants (translator patch 0045)
+
+On a GPU without mesh shaders (an RX 5700 XT; the integrated Radeon with `REKARINA_MESH_EMULATE=1`) the device was lost
+at the first emulated frame with task draws on: the mesh kernel's first read of a task's launch count went to the
+emulation buffer + 0x1000 with the address's high word all ones. The kernels held the buffer's address as two
+32-bit constants the runtime patched into the module (`vk_pipeline.c` `meshc_module`), and AMD's driver for RDNA 1
+and 2 lost the high word on the way to the 64-bit address.
+
+Translator patch 0045 makes the kernels read the address from push constants (8 bytes at offset 0) instead:
+`MeshStageWrapper.GenerateAsCompute` declares a push-constant block with a `uvec2` and bit casts it to the 64-bit base.
+Only the emulation kernels change (`GFX_STAGE_MSC`), so `tools/build_xlate.py` keeps the translator identity
+(`SAME_AS`) and `gfx_shader.c` `MESHC_REVISION` 4 gives the kernels new keys. The runtime gives such kernels' layouts
+the push-constant range (`Bindings.emu`, `layout_get`) and `mesh_emulate` pushes the address before each task and
+mesh dispatch (`emu_push_address`); a module without the marker constants is used as it is. With it: a direct draw of
+more workgroups than the buffer holds meshlets runs in pieces, the crash record names the emulation step a thread
+was in, and `REKARINA_MESH_EMU_LOG=first` logs the first 64 emulated draws.
+
+Proof: the integrated Radeon with the emulation forced and task draws on, 220 s through the forest into the field: no
+device loss, 27 kernels translated in play, none refused, no emulated draw skipped; the ground's grass the same as
+with the Radeon's own mesh shaders at the same frames. The identity: 70 s on the RTX 5070 into empty shader caches with
+1.2.8's translator and with this one: every module both wrote is byte for byte the same (3,863 files; the differences
+are stored inputs and the provisional keys in .res.json, which follow the run's constants). `tools/update_cost.py` from
+1.2.8: only the compile step runs again; no shader is translated again.
+
+## 2026-11-21: Radeon RDNA 3 / 4 reports (the newer AMD Windows driver): what was shown, what was not
+
+Reports from players with RX 7900, RX 9060 / 9070 cards and an Ally X: the far sunlight in the forest flickers, the
+GPU stops (some PCs go down with it), a material shows wrong colours shortly before. No such card here; what follows
+rests on their logs and recordings, the open LLPC source and runs on the RTX 5070 and the integrated Radeon (RDNA 2).
+
+**What differs for those cards in the runtime.** `requiredSubgroupSizeStages` is 0xf0 there (0x20 on the RDNA 1 / 2
+driver), so fragment, task and mesh stages are pinned to 32 lanes; every translated module declares the subgroup
+capabilities, so `vk_pipeline.c uses_subgroup_ops` is true for every fragment shader. Float atomic adds are native.
+The discrete cards run the mirror memory mode (the integrated ones import).
+
+**A colour image sized above its storage no longer goes into pool memory on AMD's Windows driver**
+(`vk_texture.c color_tail_refused`, `REKARINA_COLOR_TAIL_BIND`). The depth rule beside it came from RDNA 2 (the
+metadata behind the depth texels lay over the game's next texture). Colour images had kept their place although the
+RX 9070 sizes some above their storage. Two players' GPUs stopped in the same pass (128x128 RGBA8, no depth, one draw,
+vs 03e103a6371bbcf3, fs 383d28d061a67a36: both shaders loop-free and plain) right after a full-screen clear pass
+without draws, seconds after a map arrival; nothing in those shaders can stop a GPU, so the pass's images are the
+suspects, and an image whose excess overlaps another texture is one. Not proven to be their loss. On the integrated
+Radeon the rule moves about 54 small targets (24x16, format 0x11, 262,144 bytes for 131,072) in 1,570 frames, with the
+same picture and the same video memory (4,522 against 4,513 MiB); NVIDIA and Mesa never enter it.
+
+**Ruled out for the losses:** a loop in the stopped draw's shaders; the leaf shadows' coarse shading, their one-sided
+cull and the feedback layout (one player's PC still went down with all three off). "MapPhysicalMemory ... failed
+0x10801" stands a few lines before these losses, but it is in 74 of 164 player logs of every vendor: it marks a map
+arrival. "occlusion query slot N not available after its fence" stands one line before every loss on every vendor: a
+consequence.
+
+**The flicker, measured in a player's flight recordings** (RX 7900 XTX, two windows of 300 thumbnails): the far part of
+the picture (the tree house, a rock, strips of far ground) flips as one unit between two levels, lit in 39 % of the
+frames, in runs of one or two frames; the near ground never moves. It is not locked to the game's 8-frame cycle (the
+recording's `draws_seen` repeats every 8 frames) and not correlated with frame interval or fence wait. One value that
+the far shadows depend on is right or wrong per frame. The measure: 16x9 cells of each thumbnail, a cell "steps" when
+its mean luma moves by 6 or more against the frame before: 7.2 % of cells a frame there, 0.6-0.8 % on the RTX 5070 at
+the same place.
+
+**Ruled out for the flicker:** the uniform snapshot's stage masks and live blocks, forced occlusion counts, the leaf
+shadows' coarse shading and cull, the feedback layout (players' runs), and fragment shuffles reading 0 from helper
+pixels (next paragraph).
+
+**Fragment shuffles and helper pixels** (`gfx_shader.c patch_quad_shuffles`, `REKARINA_QUAD_SHUFFLE`, off). The lit
+shaders take derivatives the console's way: SHFL from lanes 0, 1, 2 of the pixel's quad, translated as
+`OpGroupNonUniformShuffle` with a computed index; 13 % of the fragment shaders do it, none uses `OpDPdx`. Read in
+LLPC's source (lgc `SubgroupBuilder.cpp`): on a 32-lane wave such a shuffle is `ds_bpermute`, which reads 0 from a
+lane that is not active, and only the quad swaps ask for whole-quad mode. `=1` rewrites each scalar shuffle of a
+fragment module into the three quad swaps and a select; `=sim` does the opposite on any GPU (the value is 0 in helper
+invocations before the shuffle). On the RTX 5070 the forest looks the same with `=sim`: zeros from helper neighbours
+do not take the sunlight away, so this is not the flicker. The switch stays as a test; both forms are accepted by
+NVIDIA's and AMD's compilers.
+
+## 2026-11-21: the dash without the roll (set `dash`)
+
+A player reported that the dash on the left stick's press still rolled first. The dash on its own input held the
+game's A button (`runtime/input.c` dash_apply), and the game's own dash is A held: the press that begins the hold is
+also A's action, a roll while the hero runs, so every such dash began with a roll. The hero dashes while his input
+flags (the 64-bit word at `*(hero +0x50)`) hold bit 4. Two places read it (checked in the lifted C and in main's
+words): the hero's movement update (`main+0x4aaa80`) loads the flags at `main+0x4ae798` and tests bit 20 of `+0x2c`
+(a dash under way: the keep test at `main+0x4afa90`, bit 4 again) and then bit 4 (the start at `main+0x4aed50`, only
+from state id 1, the walk); the stance and camera update (`main+0xc025d0`) loads their low byte at `main+0xc07f3c`
+and tests bit 4 next. The set `dash` (REKARINA_DASH_PATCH, on) keeps both loads and calls `runtime/oot_dash.c` after
+them, which ORs bit 4 into the loaded register while dash_apply wants a dash (`input_dash_wanted`), for the hero the
+player controls (the class's vtable `main+0x4b4dfc0`, and the actor manager's player object at `+0x470` names the same
+actor). No button is held and no memory is written: the dash starts from the walk at once, and A stays the game's.
+The host functions are on the patch page at `+0xd70` and `+0xd60`; the set is the last in the file, so the existing
+sets keep their numbers and only the two functions' chunks change. A new set changes the patch file's code, so an
+update with it makes the setup translate the game code again (the lift step). `REKARINA_DASH_LOG=1` logs the hero's
+flags, dash, state id and the given input at each change (`DASHLOG`), for a run with A held beside one with the
+stick's press.

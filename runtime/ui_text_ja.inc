@@ -43,6 +43,7 @@
     [UI_MENU_ASPECT_FIT] = "黒帯", [UI_MENU_ASPECT_STRETCH] = "引き伸ばし",
     [UI_MENU_FOV] = "視野角",
     [UI_MENU_FOV_DESC] = "カメラに映る範囲の広さです。ゲーム本来の値に対するパーセントで指定します。ゲームバージョン1.4.3のみ。",
+    [UI_MENU_FOV_DESC_OOT] = "カメラに映る範囲の広さです。ゲーム本来の値に対するパーセントで指定します。",
     [UI_MENU_SHADOW_RES] = "シャドウマップサイズ",
     [UI_MENU_SHADOW_RES_DESC] = "太陽の影のシャドウマップの大きさです。ゲーム標準のサイズは視点によって変わり、地面の近くでは"
                                 "約400まで下がるため、木の葉の影が粗く見えたり、ちらついたりします。固定サイズにすると影が"
@@ -74,6 +75,10 @@
     [UI_MENU_HDR_DESC] = "HDRディスプレイで明るいハイライトを表示します。Windowsの設定（「HDRを使用する」）、またはカラー"
                          "マネジメント対応のWaylandコンポジターでHDRをオンにしておく必要があります。オフの場合、映像はSDRの"
                          "ままです。再起動後に反映されます。",
+    [UI_MENU_HDR_TONEMAP] = "トーンマッピング",
+    [UI_MENU_HDR_TONEMAP_DESC] = "シーンの光をディスプレイに合わせる方法です。ゲーム：ゲーム本来のHDR。PsychoV (RenoDX)：RenoDXのShortFuseによるトーンマッパー。中間調はゲームのまま、明るい光の中でも色がより豊かに残ります。すぐに反映されます。",
+    [UI_MENU_HDR_TONEMAP_GAME] = "ゲーム",
+    [UI_MENU_HDR_HUE_PSYCHOV] = "PsychoV のときのみ",
     [UI_MENU_HDR_PEAK] = "ピーク輝度",
     [UI_MENU_HDR_PEAK_DESC] = "ディスプレイのピーク輝度（nit）です。最も明るいハイライトはこの値までになります。",
     [UI_MENU_HDR_GAME] = "ゲームの明るさ",
@@ -134,6 +139,21 @@
                           "これらは「3D描画スケール」の代わりになります。すぐに反映されます。",
     [UI_MENU_DLSS_DLAA] = "DLAA (ネイティブ)", [UI_MENU_DLSS_QUALITY] = "クオリティ", [UI_MENU_DLSS_BALANCED] = "バランス",
     [UI_MENU_DLSS_PERFORMANCE] = "パフォーマンス", [UI_MENU_DLSS_ULTRA] = "ウルトラパフォーマンス",
+    [UI_MENU_DLAA_FSR] = "AMD FSR / Native AA",
+    [UI_MENU_DLAA_DESC_FSR] = "3Dシーン用のAMD FSRです（すべてのGPUで動作。種類は下の「アップスケーラー」の行で選びます）。輪郭がなめらかになり、ちらつきが減ります。HUDには影響しません。下のモードで、処理のもとになる解像度を決めます。再起動後に反映されます。",
+    [UI_MENU_TAA_DESC_FSR] = "「AMD FSR / Native AA」の行で使うアップスケーラーです。AMD FSR（テンポラル）、またはAMD FSR 1（空間：最も軽く、古いGPUや携帯ゲーミングPC向け）から選びます。NVIDIA DLSSはここでは選べません。NVIDIA RTX GPUと、" EXE_FILE " と同じフォルダーにある " DLSS_FILE " が必要です。再起動後に反映されます。",
+    [UI_MENU_TAA_FSR_FOR_FG] = "フレーム生成用にAMD FSRを使用",
+    [UI_MENU_DLSS_FSR] = "FSRモード",
+    [UI_MENU_DLSS_DESC_FSR] = "Native AAは3Dシーンをフル解像度で描きます。「クオリティ」「バランス」「パフォーマンス」「ウルトラパフォーマンス」は、それぞれ67、58、50、33%で描いてFSRで拡大するため、GPU時間を節約できます。これらは「3D描画スケール」の代わりになります。すぐに反映されます。",
+    [UI_MENU_DLSS_NATIVE_AA] = "Native AA (ネイティブ)",
+    [UI_MENU_FRAMEGEN_DESC_FSR] = "ゲームが描くフレームとフレームの間に、生成したフレームを1枚ずつ挿入します。HUDは生成の対象外です。AMD FSRはすべてのGPUで、NVIDIA DLSSはRTX 40/50シリーズで使えます。時間的アップスケーラー（AMD FSR / Native AA）がオンになり、その動きベクトルを使います。負荷はFSRモードで決まり、Native AA (ネイティブ) が最も重く、クオリティとバランスは軽めです。再起動後に反映されます。",
+    [UI_MENU_NEEDS_DLAA_ON] = "DLSS / DLAAをオンにする必要があります",
+    [UI_MENU_NEEDS_FSR_ON] = "AMD FSR / Native AAをオンにする必要があります",
+    [UI_MENU_FSR1_NATIVE] = "AMD FSR 1では効果なし",
+    [UI_MENU_ONLY_DLSS] = "NVIDIA DLSS専用",
+    [UI_MENU_ONLY_FSR] = "AMD FSR専用",
+    [UI_MENU_FSR4_NOT_HERE] = "このGPUまたはドライバーには、FSR 4.1に必要な機能がありません。FSR 3.1が動作します。",
+    [UI_MENU_FSR4_OLD_LIB] = "ゲームと同じフォルダーにあるAMD FSRライブラリが古く、FSR 4.1がありません（セットアップを再実行してください）。FSR 3.1が動作します。",
     [UI_MENU_FXAA] = "ゲームのアンチエイリアス (FXAA)",
     [UI_MENU_FXAA_DESC] = "ゲーム標準のFXAAによる輪郭のスムージングです。細部が少しぼやけます。DLAAがオンのときは不要です。",
 
@@ -197,6 +217,14 @@
     [UI_MENU_CHANNELS_AUTO] = "自動", [UI_MENU_CHANNELS_STEREO] = "ステレオ", [UI_MENU_CHANNELS_51] = "5.1chサラウンド",
 
     [UI_MENU_MOTION] = "ジャイロ操作", [UI_MENU_MOTION_DESC] = "コントローラーのジャイロセンサーで狙いをつけます。",
+    [UI_MENU_VIBRATION] = "振動",
+    [UI_MENU_VIBRATION_AUTO] = "自動", [UI_MENU_VIBRATION_BASIC] = "ベーシック", [UI_MENU_VIBRATION_OFF] = "オフ",
+    [UI_MENU_VIBRATION_DESC] = "自動：コントローラーが対応していれば、ゲームの細かな振動を再現します（DualSense のハプティクス、Xbox "
+                               "コントローラーの4つのモーター、Switch コントローラーの HD "
+                               "振動）。ベーシック：2つの振動モーターのみ。オフ：振動なし。",
+    [UI_MENU_DS_EXTRAS] = "DualSense 追加効果", [UI_MENU_DS_EXTRAS_NOTE] = "DualSense のみ",
+    [UI_MENU_DS_EXTRAS_DESC] = "振動に合わせて、トリガーに反発が加わり、コントローラーのスピーカーから小さなタップ音が鳴ります。振動が「自動」の "
+                              "DualSense 用です。",
     [UI_MENU_RUMBLE_STRENGTH] = "振動の強さ",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "コントローラーの振動の強さです。",
     [UI_MENU_RUMBLE_CURVE] = "振動カーブ",

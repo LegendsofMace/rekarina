@@ -22,6 +22,7 @@ double res_fixed_scene_share(void);
 int vk_dlaa_available(void);
 int vk_dlaa_fsr1(void);
 int vk_dlaa_fsr3(void);
+int vk_dlaa_dlss_offered(void);
 double gfx_output_fps(void);
 double frame_step_limit_hz(void);
 }
@@ -63,8 +64,9 @@ static const char *const kPipePicture[] = {"REKARINA_GAME_RES", "REKARINA_GAME_A
 static const char *const kPipeWindow[] = {"REKARINA_UPSCALER", "REKARINA_SHARPNESS", "REKARINA_ASPECT",
                                           "REKARINA_WINDOW_SIZE", "REKARINA_FULLSCREEN", nullptr};
 static const char *const kPad[] = {"REKARINA_PAD_LAYOUT", "REKARINA_PAD_FOLLOW", "REKARINA_PAD_DRIVER", "REKARINA_MOTION",
-                                   "REKARINA_RUMBLE_STRENGTH", "REKARINA_RUMBLE_CURVE", "REKARINA_RUMBLE_TRIGGERS",
-                                   "REKARINA_LSTICK_DEADZONE", "REKARINA_RSTICK_DEADZONE", nullptr};
+                                   "REKARINA_VIBRATION", "REKARINA_DUALSENSE_EXTRAS", "REKARINA_RUMBLE_STRENGTH",
+                                   "REKARINA_RUMBLE_CURVE", "REKARINA_RUMBLE_TRIGGERS", "REKARINA_LSTICK_DEADZONE",
+                                   "REKARINA_RSTICK_DEADZONE", nullptr};
 static const char *const kKeys[] = {"REKARINA_MOUSE_SENS", "REKARINA_MOUSE_SENS_Y", "REKARINA_MOUSE_INVERT_Y",
                                     "REKARINA_MOUSE_RAW", "REKARINA_WALK_KEY", "REKARINA_WALK_SCALE",
                                     "REKARINA_CURSOR_HIDE", nullptr};
@@ -117,8 +119,11 @@ static float draw_pipeline(const char *key, ImDrawList *dl, float x, float y, fl
             {"dlaa", UI_MENU_DLSS_DLAA}, {"quality", UI_MENU_DLSS_QUALITY}, {"balanced", UI_MENU_DLSS_BALANCED},
             {"performance", UI_MENU_DLSS_PERFORMANCE}, {"ultra_performance", UI_MENU_DLSS_ULTRA}};
         const char *m = cfg_value("REKARINA_DLSS");
-        for (const auto &e : modes)
-            if (!strcmp(m, e.mode)) snprintf(s[1], 64, "%s", menu_text(e.name));
+        for (const auto &e : modes)   // the full-size mode by the menu's name for this card (menu.cpp rows_upscale)
+            if (!strcmp(m, e.mode)) {
+                UiTextId name = e.name == UI_MENU_DLSS_DLAA && !vk_dlaa_dlss_offered() ? UI_MENU_DLSS_NATIVE_AA : e.name;
+                snprintf(s[1], 64, "%s", menu_text(name));
+            }
     } else {
         snprintf(v[1], 64, "%s", menu_text(UI_MENU_OFF));
     }

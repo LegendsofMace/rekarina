@@ -48,6 +48,7 @@
     [UI_MENU_ASPECT_FIT] = "Zwarte balken", [UI_MENU_ASPECT_STRETCH] = "Uitrekken",
     [UI_MENU_FOV] = "Gezichtsveld",
     [UI_MENU_FOV_DESC] = "Hoeveel van de wereld de camera toont, in procenten van de waarde van het spel. Alleen spelversie 1.4.3.",
+    [UI_MENU_FOV_DESC_OOT] = "Hoeveel van de wereld de camera toont, in procenten van de waarde van het spel.",
     [UI_MENU_SHADOW_RES] = "Grootte shadow map",
     [UI_MENU_SHADOW_RES_DESC] = "Grootte van de shadow map van de zon. De eigen grootte van het spel verandert met het "
                                 "beeld, tot ongeveer 400 dicht bij de grond, waardoor bladschaduwen blokkerig worden en "
@@ -80,6 +81,10 @@
     [UI_MENU_HDR_DESC] = "Felle hooglichten op een HDR-scherm. HDR moet aanstaan in Windows (\"HDR gebruiken\") of in een "
                          "Wayland-compositor met kleurbeheer; anders blijft het beeld SDR. Wordt toegepast na een "
                          "herstart.",
+    [UI_MENU_HDR_TONEMAP] = "Tonemapping",
+    [UI_MENU_HDR_TONEMAP_DESC] = "Hoe het licht van de scène op je scherm wordt afgestemd. Spel: de eigen HDR van het spel. PsychoV (RenoDX): de tonemapper van ShortFuse uit RenoDX, met de middentonen van het spel en vollere kleur in fel licht. Werkt meteen.",
+    [UI_MENU_HDR_TONEMAP_GAME] = "Spel",
+    [UI_MENU_HDR_HUE_PSYCHOV] = "Alleen met PsychoV",
     [UI_MENU_HDR_PEAK] = "Piekhelderheid",
     [UI_MENU_HDR_PEAK_DESC] = "De piekhelderheid van je scherm in nits; de felste hooglichten stoppen daar.",
     [UI_MENU_HDR_GAME] = "Helderheid spel",
@@ -141,6 +146,21 @@
                           "GPU-tijd bespaart; ze vervangen de 3D-renderschaal. Werkt meteen.",
     [UI_MENU_DLSS_DLAA] = "DLAA (native)", [UI_MENU_DLSS_QUALITY] = "Kwaliteit", [UI_MENU_DLSS_BALANCED] = "Gebalanceerd",
     [UI_MENU_DLSS_PERFORMANCE] = "Prestaties", [UI_MENU_DLSS_ULTRA] = "Ultraprestaties",
+    [UI_MENU_DLAA_FSR] = "AMD FSR / Native AA",
+    [UI_MENU_DLAA_DESC_FSR] = "AMD FSR voor de 3D-scène (elke GPU; de rij Upscaler hieronder kiest de soort): gladdere randen en minder flikkering. De HUD blijft onaangeroerd. De modus hieronder bepaalt vanaf welke resolutie het werkt. Wordt actief na een herstart.",
+    [UI_MENU_TAA_DESC_FSR] = "Welke upscaler de rij AMD FSR / Native AA gebruikt: AMD FSR (temporeel) of AMD FSR 1 (ruimtelijk: de lichtste, voor oudere kaarten en handhelds). NVIDIA DLSS wordt hier niet aangeboden: het vereist een NVIDIA RTX-kaart en " DLSS_FILE " naast " EXE_FILE ". Na een herstart.",
+    [UI_MENU_TAA_FSR_FOR_FG] = "AMD FSR voor framegeneratie",
+    [UI_MENU_DLSS_FSR] = "FSR-modus",
+    [UI_MENU_DLSS_DESC_FSR] = "Native AA tekent de 3D-scène op volle resolutie. Kwaliteit, Gebalanceerd, Prestaties en Ultraprestaties tekenen de scène op 67, 58, 50 en 33 % en laten FSR die opschalen, wat GPU-tijd bespaart; ze vervangen de 3D-renderschaal. Werkt meteen.",
+    [UI_MENU_DLSS_NATIVE_AA] = "Native AA",
+    [UI_MENU_FRAMEGEN_DESC_FSR] = "Eén gegenereerd frame tussen elke twee frames die het spel tekent, zonder de HUD erin: AMD FSR op elke GPU, NVIDIA DLSS op de RTX 40- en 50-serie. Het zet de temporele upscaler (AMD FSR / Native AA) aan, waarvan het de bewegingsvectoren gebruikt; de FSR-modus bepaalt de belasting: Native AA is het zwaarst, Kwaliteit en Gebalanceerd zijn lichter. Na een herstart.",
+    [UI_MENU_NEEDS_DLAA_ON] = "Vereist DLSS / DLAA aan",
+    [UI_MENU_NEEDS_FSR_ON] = "Vereist AMD FSR / Native AA aan",
+    [UI_MENU_FSR1_NATIVE] = "Geen effect met AMD FSR 1",
+    [UI_MENU_ONLY_DLSS] = "Alleen voor NVIDIA DLSS",
+    [UI_MENU_ONLY_FSR] = "Alleen voor AMD FSR",
+    [UI_MENU_FSR4_NOT_HERE] = "Deze kaart of de driver ervan mist wat FSR 4.1 nodig heeft: FSR 3.1 draait.",
+    [UI_MENU_FSR4_OLD_LIB] = "De AMD FSR-bibliotheek naast het spel is te oud voor FSR 4.1 (voer de installatie opnieuw uit): FSR 3.1 draait.",
     [UI_MENU_FXAA] = "Spel-anti-aliasing (FXAA)",
     [UI_MENU_FXAA_DESC] = "De eigen FXAA-randverzachting van het spel. Die vervaagt fijne details een beetje; met DLAA aan is die niet nodig.",
 
@@ -207,6 +227,17 @@
     [UI_MENU_CHANNELS_AUTO] = "Automatisch", [UI_MENU_CHANNELS_STEREO] = "Stereo", [UI_MENU_CHANNELS_51] = "5.1 surround",
 
     [UI_MENU_MOTION] = "Bewegingsbesturing", [UI_MENU_MOTION_DESC] = "Richten met de gyroscoop van de controller.",
+    [UI_MENU_VIBRATION] = "Trillen",
+    [UI_MENU_VIBRATION_AUTO] = "Automatisch", [UI_MENU_VIBRATION_BASIC] = "Eenvoudig", [UI_MENU_VIBRATION_OFF] = "Uit",
+    [UI_MENU_VIBRATION_DESC] = "Automatisch: de fijne trillingen van het spel waar de "
+                               "controller ze kan weergeven (haptiek van de DualSense, de "
+                               "vier motoren van een Xbox-controller, HD-trillingen van "
+                               "Switch-controllers). Eenvoudig: alleen de twee trilmotoren. "
+                               "Uit: geen trillingen.",
+    [UI_MENU_DS_EXTRAS] = "DualSense-extra's", [UI_MENU_DS_EXTRAS_NOTE] = "Alleen DualSense",
+    [UI_MENU_DS_EXTRAS_DESC] = "Naast de trillingen geven de triggers terugslag en voegt de "
+                              "luidspreker van de controller kleine tikjes toe. Voor een "
+                              "DualSense met Trillen op Automatisch.",
     [UI_MENU_RUMBLE_STRENGTH] = "Trilsterkte",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "Hoe sterk de controller trilt.",
     [UI_MENU_RUMBLE_CURVE] = "Trilcurve",

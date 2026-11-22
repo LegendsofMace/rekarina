@@ -239,6 +239,19 @@ extern "C" const char *vk_ffx_versions(void) {
 
 extern "C" const char *vk_ffx_running(void) { return V.running; }
 
+// The menu's FSR version row: 0 where FSR 4.1 cannot run here, FSR 3.1 running in its place for auto and 4 alike
+// (fsr_version), with *why: 1 the device was made without what FSR 4 needs (vk_device.c fsr4_ready: an AMD card and
+// driver with VK_KHR_cooperative_matrix and VK_EXT_shader_float8 and their features) or the library lists no FSR 4 for
+// this card; 2 the library beside the game is SDK 1's, which has FSR 3.1 alone. 1 where it can, or where the library has
+// not been loaded to say.
+extern "C" int vk_ffx_fsr4_offered(int *why) {
+    const VkCtx *c = vk_ctx();
+    if (c && !c->fsr4_ready) return *why = 1, 0;
+    if (A.ok && !A.v2) return *why = 2, 0;
+    if (V.n && !listed("4")) return *why = 1, 0;
+    return 1;
+}
+
 extern "C" int vk_ffx_load(void) {
     if (A.tried) return A.ok;
     A.tried = 1;

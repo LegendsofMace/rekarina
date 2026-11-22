@@ -230,6 +230,7 @@ static void tex_init(void *p) {
     return;
 }
 static uint32_t image_serial;   // vk_texture_image_serial
+uint32_t vk_texture_image_serial_now(void) { return __atomic_load_n(&image_serial, __ATOMIC_RELAXED); }   // the last one handed out
 uint32_t vk_texture_image_serial(void) {
     uint32_t s = __atomic_add_fetch(&image_serial, 1, __ATOMIC_RELAXED);
     return s ? s : __atomic_add_fetch(&image_serial, 1, __ATOMIC_RELAXED);
@@ -677,6 +678,17 @@ static int bind_pool_memory(VkCtx *c, Tex *e, VkImage img, uint64_t guest_size) 
     ic_end(ICS_BIND, SEC_IC_BIND_ALIAS_T + sec_mk, sec1);
     if (bound != VK_SUCCESS) return 0;
     e->bound_to = sp.alloc;
+    {   // DEBUG-BINDLOG: REKARINA_BIND_LOG=1: each image bound into pool memory (the first 600): its shape, what the driver
+        // asks for it and what the game's storage holds, and where it lies
+        static int on = -1;
+        static volatile int32_t n;
+        if (on < 0) on = cfg_env("REKARINA_BIND_LOG") != NULL;
+        if (on && plat_inc32(&n) <= 600)
+            rt_log("BINDLOG %ux%u format %#x levels %u: %llu bytes for %llu (alignment %llu) at %#llx, frame %llu",
+                   e->t.d.width, e->t.d.height, (unsigned)e->t.d.format, (unsigned)e->t.d.levels, (unsigned long long)req.size,
+                   (unsigned long long)guest_size, (unsigned long long)req.alignment, (unsigned long long)e->pub.addr,
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+    }
     return 1;
 }
 

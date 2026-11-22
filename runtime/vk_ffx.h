@@ -14,6 +14,7 @@ int vk_ffx_load(void);   // 1 when the library is there with its entry points (l
 int vk_ffx_sdk2(void);   // 1 when it is the SDK 2 loader (versions to choose from, version descriptors)
 const char *vk_ffx_versions(void);   // the upscaler versions this card offers, for the menu ("" when not known)
 const char *vk_ffx_running(void);    // the version of the newest upscaling context ("" before the first)
+int vk_ffx_fsr4_offered(int *why);   // FSR 4.1 can run here; 0 with *why 1 (card or driver), 2 (SDK 1's library)
 // Records FSR into cb: color (the scene light, render size), depth (D32F), mv (R16G16F, render pixels, current to
 // previous), out (the output size, RGBA16F, storage). jx, jy: the jitter the scene took, render pixels. fov_y in
 // radians (0: unknown). 0 on failure (the caller falls back as it does when DLSS fails).

@@ -26,6 +26,7 @@ import re
 import shutil
 import struct
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -45,6 +46,20 @@ LEVEL = 3         # 400 MB/s a thread; level 19 gains a tenth for forty times th
 SMALL = 256       # a file under this many bytes is stored as it is
 BATCH = 512       # files read and compressed at a time, on THREADS threads
 THREADS = max(1, min(8, (os.cpu_count() or 2) - 1))
+SAY_EVERY = 2.0   # seconds between the "N of M files" lines the setup's time left follows (installer/oot.py PACK_FILES)
+
+
+class Say:
+    """The count of files done, every SAY_EVERY seconds: the files packed, then the loose ones removed (on a hard disk
+    each is minutes for an install's 250,000)."""
+
+    def __init__(self, total):
+        self.total, self.at = total, time.monotonic()
+
+    def __call__(self, done, last=False):
+        if last or time.monotonic() - self.at >= SAY_EVERY:
+            self.at = time.monotonic()
+            print(f'pack_shader_cache: {done} of {self.total} files', flush=True)
 
 
 def loose_files(cache):
@@ -149,6 +164,7 @@ def pack(cache, keep=False):
         # installer runs this after every prepare. A pack of the layout before is written anew once, compressed.
         return len(packed), 0, 0, out.stat().st_size if out.is_file() else 0
     keys = sorted(set(packed) | set(loose))
+    say = Say(len(keys) + (0 if keep else len(loose)))
     tmp = out.with_name(PACK + '.tmp')
     index, written, skipped, offset = [], [], 0, 16 + 48 * len(keys)
     old = open(out, 'rb') if packed else None
@@ -192,6 +208,7 @@ def pack(cache, keep=False):
                     f.write(data)
                     index.append(struct.pack('<32sIIQ', key[1], kind, len(data), offset))
                     offset += len(data)
+                say(at + len(batch))
             f.seek(0)
             f.write(MAGIC + struct.pack('<II', len(index), 0) + b''.join(index))
             f.flush()
@@ -201,8 +218,10 @@ def pack(cache, keep=False):
             old.close()
     os.replace(tmp, out)
     if not keep:
-        for p in written:
+        for n, p in enumerate(written, 1):
             p.unlink(missing_ok=True)
+            say(len(keys) + n)
+        say(say.total, last=True)
         try:
             (cache / 'in').rmdir()   # only when empty
         except OSError:

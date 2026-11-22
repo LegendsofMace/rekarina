@@ -130,7 +130,9 @@ int vk_dlaa_wanted(void) {
 
 // The temporal upscaler behind dlaa (REKARINA_TAA, read once: like dlaa it applies after a restart): NVIDIA DLSS through
 // NGX, or AMD FSR 3.1 through amd_fidelityfx_vk.dll (vk_ffx.cpp), which takes the same inputs and needs no device
-// extensions. The DLSS mode setting (REKARINA_DLSS) is the render scale for both.
+// extensions. The DLSS mode setting (REKARINA_DLSS) is the render scale for both. taa unset (the table has no fixed
+// default: it is the device's own), dlss and any other value take DLSS where it runs and AMD FSR in its place on every
+// other card (vk_dlaa_init); the menu names that one (vk_dlaa_dlss_offered).
 static int fsr3_on = -1;   // REKARINA_TAA = fsr3, or DLSS cannot run on this card (vk_dlaa_init)
 static int fsr3(void) {
     if (fsr3_on < 0) {
@@ -271,7 +273,8 @@ static void dlss_init(void);
 // taa = dlss on a card where DLSS cannot run (AMD, Intel, a GeForce GTX, an NVIDIA driver without NGX, a missing model
 // file): AMD FSR, which runs on any card, takes its place. Until 2026-11-15 the DLSS / DLAA switch then did nothing, and
 // the DLSS mode still made the scene smaller (frame_rate.c scene_share): a soft picture. The launcher writes
-// taa = fsr3 for such cards, but "Reset all settings" and an ini older than its presets put dlss back.
+// taa = fsr3 for such cards, but "Reset all settings" (taa unset) and an ini older than its presets ask for DLSS.
+static int dlss_answer = -1;   // NGX's answer here (dlss_init ran: dlaa on at start, taa not fsr3 / fsr1); -1 none
 void vk_dlaa_init(void) {
     if (vk_dlaa_wanted() && fsr1()) {   // nothing to load: the shaders are the runtime's own
         N.available = 1;
@@ -284,6 +287,7 @@ void vk_dlaa_init(void) {
         return;
     }
     dlss_init();
+    if (vk_dlaa_wanted()) dlss_answer = N.available;   // before FSR may take its place below
     if (vk_dlaa_wanted() && !N.available && vk_ffx_load()) {
         fsr3_on = 1, N.available = 1;
         rt_log("dlaa: DLSS cannot run here: AMD FSR takes its place");
@@ -329,6 +333,23 @@ static void dlss_init(void) {
 }
 
 int vk_dlaa_available(void) { return vk_dlaa_wanted() && N.available; }
+
+// The menu's upscaler rows (ui/menu.cpp rows_upscale): whether NVIDIA DLSS can run on this device. NGX's own answer
+// where vk_dlaa_init asked it; else, NGX not brought up at start, an NVIDIA RTX card with the DLSS model beside the
+// game (resolution.c res_dlss_model_present): the cards DLSS runs on and the file NGX loads it from. 1 before the
+// device exists.
+int vk_dlaa_dlss_offered(void) {
+    if (dlss_answer >= 0) return dlss_answer;
+    static int guess = -1;   // the card and the files do not change while the game runs
+    if (guess < 0) {
+        const VkCtx *c = vk_ctx();
+        if (!c) return 1;
+        guess = c->props.vendorID == 0x10de && strstr(c->props.deviceName, "RTX") && res_dlss_model_present();
+        rt_log("dlaa: NVIDIA DLSS %s on %s (NGX not asked at this start: by the card and %s)",
+               guess ? "offered" : "not offered", c->props.deviceName, DLSS_MODEL);
+    }
+    return guess;
+}
 
 // ---------------------------------------------------------------- where DLAA runs in the game's frame
 // Measured (REKARINA_DUMP, frame 2100 at the first town, 2560x1440 scene): the G-buffer passes draw into five targets with
@@ -438,7 +459,8 @@ static struct {
     const VkTexImage *hl_pic;    // the output-sized colour image a dispatch wrote last since the evaluation, NULL: none yet
     VkImage hl_pic_image;
     uint64_t hl_pic_addr;        // its storage: the HUD's pass may draw into it through another entry of that storage
-    uint32_t hl_ow, hl_oh;       // the output's size
+    uint32_t hl_ow, hl_oh;       // the output's size: the picture's where the upscaler's output is smaller
+    uint32_t hl_eval_w, hl_eval_h;   // the upscaler's output size at the evaluation this copy waits after
     uint64_t hl_taken, hl_window, hl_early, hl_missed;   // copies at the HUD's pass, at the window copy, at DLSS, none
     // presents (the present thread) that found a later frame's HUD-less copy or depth and motion already recorded by the
     // replay: hl_fresh and fg_fresh count the frames recorded since the present before
@@ -1874,10 +1896,18 @@ evaluated:
         // drawn into the same pass, so the copy is DLSS's output now.
         static int at_dlss = -1;
         if (at_dlss < 0) at_dlss = rt_knob("FG_HUDLESS_AT_DLSS", "0");   // REKARINA_FG_HUDLESS_AT_DLSS=1: the old copy point (test)
-        if (D.hl_later && !at_dlss) {
-            D.hl_wait = 1, D.hl_ow = ow, D.hl_oh = oh;
-            D.hl_pic = dst != t ? dst->img : NULL, D.hl_pic_image = dst != t ? dst->image : VK_NULL_HANDLE;
+        // The present takes a HUD-less picture of the game picture's size only (gfx_present.c hudless_record, which
+        // says that size here). Where the upscaler's output is smaller (its scene at the render scale with the game's
+        // own scaler after it: a Radeon with FSR 3.1 at 67 %, 1707x960 under a 2560x1440 picture), a copy of it was
+        // refused at every present and frame generation drew the HUD into its frames. Then the copy waits for the
+        // game's picture of that size, as after the scaling dispatch.
+        uint32_t ww = __atomic_load_n(&vk_dlaa_hl_want_w, __ATOMIC_RELAXED), wh = __atomic_load_n(&vk_dlaa_hl_want_h, __ATOMIC_RELAXED);
+        int smaller = ww && wh && ow < ww && oh < wh;
+        if ((D.hl_later || smaller) && !at_dlss) {
+            D.hl_wait = 1, D.hl_ow = smaller ? ww : ow, D.hl_oh = smaller ? wh : oh;
+            D.hl_pic = dst != t && !smaller ? dst->img : NULL, D.hl_pic_image = dst != t && !smaller ? dst->image : VK_NULL_HANDLE;
             D.hl_pic_addr = D.hl_pic ? D.hl_pic->addr : 0;
+            D.hl_eval_w = ow, D.hl_eval_h = oh;
         } else {
             hudless(cb, e->out, ow, oh);
             D.hl_early++, D.hl_ow = ow, D.hl_oh = oh;
@@ -1910,6 +1940,7 @@ evaluated:
 // linear up to the present, which encodes it to PQ (vk_hdr_encode): the copy is kept as RGBA16F for the same encode.
 // The game's own HDR (native) encodes inside the game, which this cannot follow: no HUD-less picture there.
 int vk_dlaa_hudless_wanted;
+uint32_t vk_dlaa_hl_want_w, vk_dlaa_hl_want_h;   // the game picture's size the present takes the copy at (gfx_present.c)
 static void hudless(VkCommandBuffer cb, VkImage src, uint32_t w, uint32_t h) {
     const VkCtx *c = vk_ctx();
     int hdr = vk_hdr_wanted() && !vk_hdr_native();
@@ -2055,7 +2086,9 @@ static void hudless_at_pass(VkExec *ex) {
                  c->height == D.hl_oh;
     if (!pic && !window) return;
     D.hl_wait = 0;
-    VkImage src = pic ? c->image : D.hl_pic ? D.hl_pic_image : D.last ? D.last->out : VK_NULL_HANDLE;
+    // without the picture found, the upscaler's own output, only where it has the size the copy is taken at
+    VkImage src = pic ? c->image : D.hl_pic ? D.hl_pic_image
+                : D.last && D.hl_eval_w == D.hl_ow && D.hl_eval_h == D.hl_oh ? D.last->out : VK_NULL_HANDLE;
     if (!src) return;
     vk_exec_par_join();
     vk_exec_barrier(ex);   // the dispatches that wrote the picture are done (no pass is open here)

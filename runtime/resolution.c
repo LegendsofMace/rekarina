@@ -89,6 +89,8 @@ static int dlss_dll(void) {
 #endif
 }
 
+int res_dlss_model_present(void) { return dlss_dll(); }
+
 // The scene size for a share k of the output, within SCENE_MAX per side.
 static void scene_for(double k, unsigned *w, unsigned *h) {
     double sw = R.ow * k, sh = R.oh * k;

@@ -469,6 +469,22 @@ static void free_capture(void) {
     g_cap_valid = 0;
 }
 
+int gfx_surface_hdr10(void) {
+    VkCtx *c = vk_ctx();
+    VkSurfaceKHR s = g_surface;
+    if (!s || !c->phys) return -1;
+    VkSurfaceFormatKHR f[64];
+    uint32_t n = 64;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(c->phys, s, &n, f) < 0) return 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (f[i].colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+            (f[i].format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f[i].format == VK_FORMAT_A2R10G10B10_UNORM_PACK32))
+            return 1;
+    return 0;
+}
+
+__attribute__((weak)) int gfx_display_hdr(void) { return -1; }   // gfx_window_win.c asks Windows
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 static int create_swapchain(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
@@ -1100,8 +1116,10 @@ static VkImage hudless_record(VkCommandBuffer cb, unsigned slot, int w, int h, c
     VkImageView pv;
     uint32_t pw, ph;
     VkFormat pf;
-    if ((!vk_fg_active() && !vk_dlssg_active()) || !vk_dlaa_fg_hudless(&pic, &pv, &pw, &ph, &pf) || (int)pw != w || (int)ph != h)
-        return VK_NULL_HANDLE;
+    if (!vk_fg_active() && !vk_dlssg_active()) return VK_NULL_HANDLE;
+    __atomic_store_n(&vk_dlaa_hl_want_w, (uint32_t)w, __ATOMIC_RELAXED);   // the size the replay's copy must have
+    __atomic_store_n(&vk_dlaa_hl_want_h, (uint32_t)h, __ATOMIC_RELAXED);
+    if (!vk_dlaa_fg_hudless(&pic, &pv, &pw, &ph, &pf) || (int)pw != w || (int)ph != h) return VK_NULL_HANDLE;
     VkCtx *c = vk_ctx();
     if (g_hl && (g_hl_w != g_sc_ext.width || g_hl_h != g_sc_ext.height || g_hl_fmt != g_sc_fmt)) {
         vk_queue_lock(), vkDeviceWaitIdle(c->device), vk_queue_unlock();

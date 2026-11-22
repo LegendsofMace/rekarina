@@ -31,7 +31,8 @@ in the Switch 2's block-linear layout (button_icons.bntx_redraw with ns2), so th
 that file once, at start, so a set changed in the running game reaches the hint through prompts-hint.bin (write_hint):
 every set's four images as the game holds them, which runtime/romfs.c hint_apply writes over the shown set's in memory.
 A hint shown after the change has the new images; one already on screen keeps its look until it changes, as the game
-draws it once. The keyboard set's hint shows the default keys, not the bindings of the player's rekarina.ini.
+draws it once. The keyboard set's images show the default keys in the folder; in the running game they follow the
+bindings of the player's rekarina.ini from prompts-keyimages.bin (pc_key_images), as the font's glyphs follow them.
 
 The hint's places: the hint is a diamond of the four face buttons where the console has them (A on the right). A pad
 mapped by label does the game's A with its bottom button, so romfs-patches-hint-label holds the common layout archive
@@ -67,6 +68,7 @@ import argparse
 import codecs
 import hashlib
 import json
+import re
 import struct
 import sys
 import zlib
@@ -201,11 +203,82 @@ def ocarina_textures(data, style, glyphs, adv):
     return True
 
 
-def key_textures(fs, style, glyphs, adv, hint_images=None, ocarina_images=None):
+# The keyboard set's images follow the bindings of rekarina.ini in the running game, as its font's glyphs do
+# (runtime/romfs.c hint_compose). prompts-keyimages.bin holds, for every key the runtime can bind (button_icons.PC_KEYS),
+# the pictures a button bound to it shows, drawn as the keyboard set's own default ones are: the action hint's image
+# (KEY_TEXTURES, BC4), the song screen's disc (the four discs are one image outside their letter's box, so one picture
+# serves A, B, X and Y) and its two shoulder keys (L and R differ outside the box: one each). A shoulder carries the
+# key's name in the game's text font, as the default Q and R and the other sets' LB and L1 do, where the name is at most
+# three letters or digits (Q, F5, M4, TAB); every other key (space, shift, ctrl, the arrows, the mouse buttons, the
+# number pad, punctuation) gets the key cap the discs show, centred on the shoulder (SHOULDER_CAP_FIT: as high as on a
+# disc, a word's wider key as wide as the shoulder's box allows). So every bindable key has all four pictures.
+KEY_IMAGE_KINDS = ('hint', 'disc', 'L', 'R')
+SHOULDER_LABEL = re.compile('[A-Z0-9]{1,3}')
+SHOULDER_CAP_FIT = (44, OCARINA_FIT['pc'])   # pixels: width, height (rasterize)
+
+
+def pc_key_images(data, glyphs, adv, hint_own, notes_own):
+    """key name -> {kind: image bytes} (KEY_IMAGE_KINDS) for every key of button_icons.PC_KEYS. data: the keyboard
+    set's common layout images (a bytearray), drawn over in place, so it is called after their overlay is made.
+    hint_own, notes_own: the keyboard set's own images (KEY_TEXTURES', OCARINA_TEXTURES' order); where a key's
+    picture is not byte for byte the one the set shows for the button whose default it is, the set's own stands for it,
+    so the default keys look exactly as before."""
+    images = icons.bntx_images(data, 0)
+
+    def grab(name):
+        _, start, size = images[name][:3]
+        return bytes(data[start:start + size])
+    caps = icons.pc_key_icons(glyphs, adv, adv[0xE040])
+    out = {}
+    for key in icons.PC_KEYS:
+        draw = {0: caps[key]}
+        icons.bntx_redraw(data, 0, {'KeyTexFontA_00': 0}, draw, ns2=True, fit=KEY_FIT['pc'])
+        icons.bntx_redraw_box(data, 0, {'OcarinaButtonA_00': 0}, draw, OCARINA_DISC_BOX, OCARINA_FIT['pc'])
+        imgs = {'hint': grab('KeyTexFontA_00'), 'disc': grab('OcarinaButtonA_00')}
+        label = icons.PC_LABELS.get(key, key.upper())
+        shoulders = {'OcarinaButtonL_00': 0, 'OcarinaButtonR_00': 0}
+        if key not in icons.PC_MOUSE and SHOULDER_LABEL.fullmatch(label):   # the name, as the default Q and R
+            icons.bntx_redraw_box(data, 0, shoulders, icons.label_icons(glyphs, {0: label}), OCARINA_KEY_BOX,
+                                  OCARINA_FIT['key'])
+        else:   # the disc's key cap (or mouse) on the shoulder
+            icons.bntx_redraw_box(data, 0, shoulders, draw, OCARINA_KEY_BOX, SHOULDER_CAP_FIT)
+        imgs['L'], imgs['R'] = grab('OcarinaButtonL_00'), grab('OcarinaButtonR_00')
+        out[key] = imgs
+    own = [('hint', b, img) for b, img in zip('ABXY', hint_own)] + \
+          [('disc' if b in 'ABXY' else b, b, img) for b, img in zip('ABXYLR', notes_own)]
+    for kind, button, img in own:
+        key = icons.PC_BINDS[button]
+        if kind in out[key] and out[key][kind] != img:
+            print(f'keyboard key images: {key} drawn for {button} ({kind}) differs from the set\'s own: the own stands',
+                  file=sys.stderr)
+            out[key][kind] = img
+    return out
+
+
+def write_key_images(out, key_images):
+    """prompts-keyimages.bin (pc_key_images): "RKPI", u32 version 1, u32 keys, u32 kinds, per kind u32 bytes of one
+    image; then per key a 16-byte name (a key name of rekarina.ini), u32 mask of the kinds it has (bit k:
+    KEY_IMAGE_KINDS[k]) and those images in that order, each exactly the bytes the game holds in memory."""
+    sizes = []
+    for kind in KEY_IMAGE_KINDS:
+        s = {len(imgs[kind]) for imgs in key_images.values() if kind in imgs}
+        assert len(s) == 1, f'the {kind} images differ in size: {s}'
+        sizes.append(s.pop())
+    data = b'RKPI' + struct.pack('<III', 1, len(key_images), len(KEY_IMAGE_KINDS)) + struct.pack(f'<{len(sizes)}I', *sizes)
+    for key, imgs in key_images.items():
+        mask = sum(1 << k for k, kind in enumerate(KEY_IMAGE_KINDS) if kind in imgs)
+        data += key.encode().ljust(16, b'\0') + struct.pack('<I', mask) + \
+            b''.join(imgs[kind] for kind in KEY_IMAGE_KINDS if kind in imgs)
+    (Path(out) / 'prompts-keyimages.bin').write_bytes(data)
+    return dict(keys=len(key_images), shoulders=sum('L' in imgs for imgs in key_images.values()))
+
+
+def key_textures(fs, style, glyphs, adv, hint_images=None, ocarina_images=None, key_images=None):
     """(path, overlay bytes, original raw bytes) of the common layout images with the action hint's four buttons and
     the song screen's six as style shows them, None for the Switch prompts, which keep the game's.
     hint_images, ocarina_images: dicts that get style -> those images' bytes (KEY_TEXTURES', OCARINA_TEXTURES' order)
-    as the game holds them in memory, for every style, for prompts-hint.bin and prompts-ocarina.bin."""
+    as the game holds them in memory, for every style, for prompts-hint.bin and prompts-ocarina.bin. key_images: a
+    dict that gets the keyboard set's pictures of every key (pc_key_images) when style is the keyboard set's."""
     raw = fs.read_raw(COMMON_BNTX)
     data = bytearray(fs.unzs(raw))
     changed = True
@@ -224,7 +297,13 @@ def key_textures(fs, style, glyphs, adv, hint_images=None, ocarina_images=None):
         hint_images[style] = [bytes(data[images[n][1]:images[n][1] + images[n][2]]) for n in KEY_TEXTURES]
     if ocarina_images is not None:
         ocarina_images[style] = [bytes(data[images[n][1]:images[n][1] + images[n][2]]) for n in OCARINA_TEXTURES]
-    return (COMMON_BNTX, compress_like(fs, raw, bytes(data)), raw) if changed else None
+    result = (COMMON_BNTX, compress_like(fs, raw, bytes(data)), raw) if changed else None
+    if key_images is not None and style == 'pc':   # drawn over data: after the overlay's bytes are taken
+        key_images.update(pc_key_images(data, glyphs, adv, [bytes(data[images[n][1]:images[n][1] + images[n][2]])
+                                                            for n in KEY_TEXTURES],
+                                        [bytes(data[images[n][1]:images[n][1] + images[n][2]])
+                                         for n in OCARINA_TEXTURES]))
+    return result
 
 
 def write_hint(out, hint_images, name='prompts-hint.bin', per_set=len(KEY_TEXTURES)):
@@ -512,11 +591,11 @@ def build(fs, out, scene_scale=1.0):
     icons.pc_labels_fit(glyphs)
     sets['pc'] = (icons.pc_icons(glyphs, adv), ())                       # the keyboard and the mouse, default keys
     fonts, cmaps, keyinfo = icons.fonts_with_sets(otf, sets, icons.pc_key_icons(glyphs, adv, adv[0xE040]))
-    hint_images, ocarina_images = {}, {}
+    hint_images, ocarina_images, key_images = {}, {}, {}
     for style, (set_icons, swaps) in sets.items():
         new = icons.bfotf_encode(fonts[style], key, blob)
         files = [(FONT, compress_like(fs, raw, new), raw)] + [(p, d, r) for p, d, r, _ in fixes]
-        hint = key_textures(fs, style, glyphs, adv, hint_images, ocarina_images)   # same size: no table entry
+        hint = key_textures(fs, style, glyphs, adv, hint_images, ocarina_images, key_images)   # same size: no table entry
         if hint:
             files.append(hint)
         table = restbl_file(fs, dict(fix_need, **{FONT: restbl_entry(fs, FONT) + max(0, len(new) - len(blob))}))
@@ -539,6 +618,8 @@ def build(fs, out, scene_scale=1.0):
     report['keys'] = write_keys(out, fonts['pc'], keyinfo)
     report['hint'] = write_hint(out, hint_images)
     report['ocarina'] = write_hint(out, ocarina_images, 'prompts-ocarina.bin', len(OCARINA_TEXTURES))
+    if key_images:
+        report['key_images'] = write_key_images(out, key_images)
     by_label = hint_by_label(fs)
     if by_label:
         write_overlay(Path(out) / HINT_LABEL_FOLDER, [by_label])

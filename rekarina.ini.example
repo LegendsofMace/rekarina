@@ -179,7 +179,7 @@
 # once.
 # aspect = fit
 # Field of view, in percent of the game's own: 70 to 140, 100 (the default) leaves the camera as it is. Higher shows
-# more of the world around the hero. Game version 1.4.3 only. Changes while the game runs take effect at once.
+# more of the world around the hero. OoT, and TotK at game version 1.4.3. Changes while the game runs take effect at once.
 # fov = 100
 # Anisotropic filtering of surface textures: game (the level the game asks for, as on the Switch) or 2, 4, 8, 16. Keeps
 # ground, roads and walls seen at a shallow angle sharp into the distance. Only filtered, mipmapped textures that tile
@@ -249,16 +249,22 @@
 # fxaa = 1
 
 # HDR output: hdr = 1 sends the picture as HDR10 (needs HDR on in Windows, "Use HDR", or a Wayland compositor with
-# colour management; without it the picture stays SDR). The game's tonemap keeps highlights up to hdr_peak_nits (your
+# colour management; without it the picture stays SDR); the game is then told the display is HDR and renders its own
+# HDR picture. The game's tonemap keeps highlights up to hdr_peak_nits (your
 # display's peak); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference) and hdr_ui_nits the
 # HUD's and the menu's. hdr is read at start, the nits at once. The colour profile above also applies in HDR, to the
 # picture relative to its white, highlights included.
 # hdr = 0
+# The tone mapper of the game's own HDR (this game only): game (its own mapping, as on a console with an HDR TV) or
+# psychov (RenoDX's PsychoV by ShortFuse: the game's mid tones, colour kept further into bright light). Changes take
+# effect at once.
+# hdr_tonemap = game
 # hdr_peak_nits = 1000
 # hdr_game_nits = 203
 # hdr_ui_nits = 203
 # Highlight hue correction in percent (0 to 100): bright colours such as fire turn towards white as in the game's SDR
-# picture, matching the light they cast; 0 keeps them fully saturated. Changes take effect at once.
+# picture, matching the light they cast; 0 keeps them fully saturated (with hdr_tonemap = psychov only, on this game).
+# Changes take effect at once.
 # hdr_hue = 80
 
 [language]
@@ -308,6 +314,15 @@
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
 # rumble = 1
+# How the vibration plays (changes while the game runs): auto, the game's fine vibration through RenHDrum
+# (renhdrum.dll beside the game) where it plays the controller: a DualSense's voice coils (on its cable or over
+# Bluetooth), an Xbox One or Series controller's four motors, a Switch Pro Controller's or Joy-Con pair's HD rumble;
+# any other controller, or without the library, as before (a Switch controller its own HD rumble, every other its two
+# motors). basic: every controller's two motors. off: no vibration.
+# vibration = auto
+# A DualSense that RenHDrum plays also kicks back in its triggers and taps through its speaker with the vibration
+# (0 = the vibration alone). Changes while the game runs.
+# dualsense_extras = 1
 # Rumble strength in percent (0 to 300; 0 = off) and the exponent on the amplitude (0.2 to 1.5; lower = weak pulses
 # stronger, 1 = linear). rumble_triggers = 1 also drives the impulse triggers of an Xbox pad.
 # rumble_strength = 100
@@ -382,9 +397,10 @@
 # reads as a partial tilt only.
 # walk_key = lshift
 # walk_scale = 0.51
-# OoT dashes while its button is held and jumps when it is pressed. 1: a press of the gamepad's left stick while it is
-# tilted dashes until the stick comes back near the middle, and dash_key held with a direction dashes, both without a
-# jump first; the game's button works as before. Off by default. The Controls tab sets both.
+# OoT dashes while its button is held, and the press that begins the hold rolls. 1: a press of the gamepad's left
+# stick while it is tilted dashes until the stick comes back near the middle, and dash_key held with a direction
+# dashes, both at once, without a roll first; the game's button works as before. Off by default. The Controls tab
+# sets both.
 # stick_dash = 0
 # dash_key = v
 # Write the input of this run to a file that replays as a script (docs/controls.md, "Scripted input"). Default: off.

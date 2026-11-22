@@ -72,6 +72,7 @@ int vk_dlssg_offered(const char **why);   // vk_dlssg.c: DLSS Frame Generation c
 int vk_fg_offered(const char **why);      // vk_fg.cpp: AMD FSR frame generation can run here
 int vk_fg_instead(void);                  // vk_fg.cpp: AMD's runs in place of DLSS's
 int vk_fg_active(void);
+int rt_patch_set(const char *name);       // host.h: index of a set of the generated patches.h, -1 if absent
 }
 
 // Roboto Medium (Apache-2.0, ui/fonts/LICENSE-Roboto.txt) with Latin and Cyrillic glyphs.
@@ -1108,6 +1109,127 @@ static void rows_color(void) {
 
 extern "C" int wide_available(void);
 extern "C" const char *vk_ffx_versions(void);   // vk_ffx.cpp: "" until AMD's library is loaded
+extern "C" const char *vk_ffx_running(void);    // vk_ffx.cpp: the version of the newest FSR context, "" before one
+extern "C" int vk_ffx_fsr4_offered(int *why);   // vk_ffx.cpp: FSR 4.1 can run here; *why 1 card or driver, 2 old library
+extern "C" int vk_dlaa_dlss_offered(void);      // vk_dlaa.c: NVIDIA DLSS can run on this device
+
+// The upscaler REKARINA_TAA gives on this device at the next start (vk_dlaa.c fsr3, fsr1, vk_dlaa_init): "dlss",
+// "fsr3" or "fsr1". dlss, unset (the device's own) and a value the runtime does not know take DLSS where it runs and AMD
+// FSR in its place elsewhere; fsr1 with frame generation asked takes FSR 3.1, whose motion vectors the generation needs.
+static const char *taa_in_effect(bool dlss_here, bool fg) {
+    const char *v = cfg_value("REKARINA_TAA");
+    if (!strcmp(v, "fsr1")) return fg ? "fsr3" : "fsr1";
+    if (!strcmp(v, "fsr3")) return "fsr3";
+    return dlss_here ? "dlss" : "fsr3";
+}
+
+// The upscaling group. The rows offer what runs on this device and show the setting as what it runs here; a row that
+// would do nothing (the switch off, another upscaler chosen, FSR 1 at the full-size mode) is greyed out or noted.
+// Where DLSS cannot run (an AMD or Intel card, a GeForce GTX, no DLSS model beside the game: vk_dlaa_dlss_offered) the
+// switch, the mode row and their texts carry AMD's names, Native AA being AMD's for its upscaler at the scene's own
+// size; an RTX card keeps NVIDIA's. Nothing here writes rekarina.ini but a step of a row.
+static void rows_upscale(void) {
+    const bool dlss_here = vk_dlaa_dlss_offered() != 0;
+    const char *fg_now = cfg_value("REKARINA_FRAMEGEN");
+    const bool fg = strcmp(fg_now, "off") != 0, on = cfg_bool("REKARINA_DLAA") != 0;
+    const char *taa = taa_in_effect(dlss_here, fg);
+    const UiTextId needs_on = dlss_here ? UI_MENU_NEEDS_DLAA_ON : UI_MENU_NEEDS_FSR_ON;
+    // frame generation takes DLSS / DLAA's depth and motion vectors and keeps it on (vk_dlaa.c vk_dlaa_wanted)
+    if (fg && on) opt_disable_next(UI_MENU_DLAA_FOR_FG);
+    opt_toggle("REKARINA_DLAA", dlss_here ? UI_MENU_DLAA : UI_MENU_DLAA_FSR,
+               dlss_here ? UI_MENU_DLAA_DESC : UI_MENU_DLAA_DESC_FSR);
+    {   // NVIDIA DLSS where it runs; FSR 1 not while frame generation is asked (FSR 3.1 runs then, and the row says so)
+        const char *values[3], *names[3];
+        int n = 0, cur = -1;
+        if (dlss_here) values[n] = "dlss", names[n++] = "NVIDIA DLSS";
+        values[n] = "fsr3", names[n++] = "AMD FSR";
+        if (!fg) values[n] = "fsr1", names[n++] = "AMD FSR 1";
+        for (int i = 0; i < n; i++)
+            if (!strcmp(values[i], taa)) cur = i;
+        const char *note = fg && !strcmp(cfg_value("REKARINA_TAA"), "fsr1") ? menu_text(UI_MENU_TAA_FSR_FOR_FG) : nullptr;
+        if (!on) opt_disable_next(needs_on);
+        opt_default_next(dlss_here ? "dlss" : "fsr3");   // the device's own (cfg.c: taa has no fixed default)
+        opt_choice_list("REKARINA_TAA", UI_MENU_TAA, values, names, n, dlss_here ? UI_MENU_TAA_DESC : UI_MENU_TAA_DESC_FSR,
+                        cur, note);
+    }
+    // Frame generation: Off, NVIDIA DLSS (an RTX 40 or 50 card with its libraries, vk_dlssg_offered) and AMD FSR 3.1
+    // (any card with AMD's libraries, vk_fg_offered); the row lists only what can run here and says why a kind is
+    // missing. Turned on from the base mode it turns DLSS / DLAA on with it, whose depth and motion vectors it takes
+    // (the start does the same for a rekarina.ini line: vk_dlaa.c vk_dlaa_wanted). It applies at the next start, as the
+    // device's queues and the swapchain are made for it. Asked for at start but not running: the row says why, as the log
+    // does; DLSS asked for where it cannot run: AMD's runs in its place (vk_fg.cpp vk_fg_take_over), and the row says so.
+    {
+        const char *why_dlss = nullptr, *why_fsr = nullptr;
+        int dlss_ok = vk_dlssg_offered(&why_dlss), fsr_ok = vk_fg_offered(&why_fsr), n = 0;
+        const char *values[3], *names[3];
+        values[n] = "off", names[n++] = menu_text(UI_MENU_DLSS_CHARS_OFF);
+        if (dlss_ok) values[n] = "dlss", names[n++] = "NVIDIA DLSS";
+        if (fsr_ok) values[n] = "fsr3", names[n++] = "AMD FSR 3.1";
+        const char *why = !strcmp(fg_now, "dlss") ? vk_dlssg_off_why() : !strcmp(fg_now, "fsr3") ? vk_fg_off_why() : nullptr;
+        static char fg_note[192];
+        const char *note = nullptr;
+        if (why) snprintf(fg_note, sizeof fg_note, menu_text(UI_MENU_FRAMEGEN_OFF), why), note = fg_note;
+        else if (!strcmp(fg_now, "dlss") && vk_fg_instead() && vk_fg_active()) note = menu_text(UI_MENU_FRAMEGEN_INSTEAD);
+        else if (!dlss_ok) note = why_dlss;
+        else if (!fsr_ok) note = why_fsr;
+        if (opt_choice_list("REKARINA_FRAMEGEN", UI_MENU_FRAMEGEN, values, names, n,
+                            dlss_here ? UI_MENU_FRAMEGEN_DESC : UI_MENU_FRAMEGEN_DESC_FSR, -1, note)) {
+            fg_guard_clear();   // one that stopped a start while being set up is tried again at the next (report.c)
+            if (strcmp(cfg_value("REKARINA_FRAMEGEN"), "off") && !cfg_bool("REKARINA_DLAA")) {
+                cfg_set("REKARINA_DLAA", "1");   // its depth and motion vectors: the dlaa row shows it on
+                opt_save_soon();
+            }
+        }
+    }
+    {   // the mode: the scene's share for every upscaler; FSR 1 has nothing to scale at the full-size one
+        static const UiTextId dlss_modes[] = {UI_MENU_DLSS_DLAA, UI_MENU_DLSS_QUALITY, UI_MENU_DLSS_BALANCED,
+                                              UI_MENU_DLSS_PERFORMANCE, UI_MENU_DLSS_ULTRA};
+        static const UiTextId fsr_modes[] = {UI_MENU_DLSS_NATIVE_AA, UI_MENU_DLSS_QUALITY, UI_MENU_DLSS_BALANCED,
+                                             UI_MENU_DLSS_PERFORMANCE, UI_MENU_DLSS_ULTRA};
+        const char *note = !strcmp(taa, "fsr1") && !strcmp(cfg_value("REKARINA_DLSS"), "dlaa")
+                               ? menu_text(UI_MENU_FSR1_NATIVE) : nullptr;   // vk_dlaa.c evaluate: the scene stays as drawn
+        if (!on) opt_disable_next(needs_on);
+        opt_choice("REKARINA_DLSS", dlss_here ? UI_MENU_DLSS : UI_MENU_DLSS_FSR, dlss_here ? dlss_modes : fsr_modes, 5,
+                   dlss_here ? UI_MENU_DLSS_DESC : UI_MENU_DLSS_DESC_FSR, note);
+    }
+    const bool dlss_runs = !strcmp(taa, "dlss"), fsr_runs = !strcmp(taa, "fsr3");
+    {   // the DLSS model: the letters are NVIDIA's own names for them (vk_dlaa.c preset_value)
+        static const char *const preset[] = {"default", "k", "m", "l", "j", "e"};
+        const char *preset_names[] = {menu_text(UI_MENU_DLSS_PRESET_DEFAULT), "K \xc2\xb7 Transformer", "M \xc2\xb7 Transformer 2",
+                                      "L \xc2\xb7 Transformer 2", "J \xc2\xb7 Transformer", "E \xc2\xb7 CNN"};
+        if (!on) opt_disable_next(needs_on);
+        else if (!dlss_runs) opt_disable_next(UI_MENU_ONLY_DLSS);
+        opt_choice_list("REKARINA_DLSS_PRESET", UI_MENU_DLSS_PRESET, preset, preset_names, 6, UI_MENU_DLSS_PRESET_DESC);
+    }
+    {   // The FSR upscaler's version. Where FSR 4.1 cannot run (vk_ffx_fsr4_offered) it is not offered, a stored 4 shows
+        // as the FSR 3.1 that runs in its place (vk_ffx.cpp fsr_version), and the note says why; else the note is the
+        // version running or, before the first FSR context, the versions AMD's library offers on this card.
+        int why = 0;
+        const bool fsr4 = vk_ffx_fsr4_offered(&why) != 0;
+        const char *values[3], *names[3];
+        int n = 0, cur = -1;
+        values[n] = "auto", names[n++] = menu_text(UI_MENU_DLSS_PRESET_DEFAULT);
+        if (fsr4) values[n] = "4", names[n++] = "FSR 4.1";
+        values[n] = "3", names[n++] = "FSR 3.1";
+        const char *v = cfg_value("REKARINA_FSR_VERSION");
+        if (!fsr4 && v[0] == '4') v = "3";
+        for (int i = 0; i < n; i++)
+            if (!strcmp(values[i], v)) cur = i;
+        static char in_use[96];
+        const char *running = vk_ffx_running(), *have = vk_ffx_versions(), *note = nullptr;
+        if (!fsr4) note = menu_text(why == 2 ? UI_MENU_FSR4_OLD_LIB : UI_MENU_FSR4_NOT_HERE);
+        else if (*running) snprintf(in_use, sizeof in_use, menu_text(UI_MENU_PRESENT_IN_USE), running), note = in_use;
+        else if (*have) note = have;
+        if (!on) opt_disable_next(needs_on);
+        else if (!fsr_runs) opt_disable_next(UI_MENU_ONLY_FSR);
+        opt_choice_list("REKARINA_FSR_VERSION", UI_MENU_FSR_VERSION, values, names, n, UI_MENU_FSR_VERSION_DESC, cur, note);
+    }
+    static const UiTextId chars[] = {UI_MENU_DLSS_CHARS_OFF, UI_MENU_DLSS_CHARS_LIGHT, UI_MENU_DLSS_CHARS_MEDIUM,
+                                     UI_MENU_DLSS_CHARS_FULL};
+    if (!on) opt_disable_next(needs_on);
+    else if (!dlss_runs) opt_disable_next(UI_MENU_ONLY_DLSS);
+    opt_choice("REKARINA_DLSS_CHAR_MASK", UI_MENU_DLSS_CHARS, chars, 4, UI_MENU_DLSS_CHARS_DESC);
+}
 
 static void tab_screen(float scale) {
     opt_begin("##screen", scale);
@@ -1147,6 +1269,8 @@ static void tab_screen(float scale) {
     }
 #ifndef GAME_OOT   // the field of view and the shadow settings are patches of TotK
     opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 5, "%.0f %%");
+#else   // OoT's field of view: the set fov of recomp/patches-oot-v111.txt, when the generated C has it
+    if (rt_patch_set("fov") >= 0) opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC_OOT, 5, "%.0f %%");
 #endif
     static const char *const aniso[] = {"game", "2", "4", "8", "16"};
     const char *aniso_names[] = {menu_text(UI_MENU_ANISO_GAME), "2x", "4x", "8x", "16x"};
@@ -1159,69 +1283,27 @@ static void tab_screen(float scale) {
 #endif
     rows_color();   // with the picture's rows: the group below is the upscalers'
     opt_group(UI_MENU_UPSCALE_GROUP);
-    // frame generation takes DLSS / DLAA's depth and motion vectors and keeps it on (vk_dlaa.c vk_dlaa_wanted)
-    const char *fg_now = cfg_value("REKARINA_FRAMEGEN");
-    if (strcmp(fg_now, "off") && cfg_bool("REKARINA_DLAA")) opt_disable_next(UI_MENU_DLAA_FOR_FG);
-    opt_toggle("REKARINA_DLAA", UI_MENU_DLAA, UI_MENU_DLAA_DESC);
-    static const char *const taa[] = {"dlss", "fsr3", "fsr1"};
-    const char *taa_names[] = {"NVIDIA DLSS", "AMD FSR", "AMD FSR 1"};
-    opt_choice_list("REKARINA_TAA", UI_MENU_TAA, taa, taa_names, 3, UI_MENU_TAA_DESC);
-    // Frame generation: Off, NVIDIA DLSS (an RTX 40 or 50 card with its libraries, vk_dlssg_offered) and AMD FSR 3.1
-    // (any card with AMD's libraries, vk_fg_offered); the row lists only what can run here and says why a kind is
-    // missing. Turned on from the base mode it turns DLSS / DLAA on with it, whose depth and motion vectors it takes
-    // (the start does the same for a rekarina.ini line: vk_dlaa.c vk_dlaa_wanted). It applies at the next start, as the
-    // device's queues and the swapchain are made for it. Asked for at start but not running: the row says why, as the log
-    // does; DLSS asked for where it cannot run: AMD's runs in its place (vk_fg.cpp vk_fg_take_over), and the row says so.
-    {
-        const char *why_dlss = nullptr, *why_fsr = nullptr;
-        int dlss_ok = vk_dlssg_offered(&why_dlss), fsr_ok = vk_fg_offered(&why_fsr), n = 0;
-        const char *values[3], *names[3];
-        values[n] = "off", names[n++] = menu_text(UI_MENU_DLSS_CHARS_OFF);
-        if (dlss_ok) values[n] = "dlss", names[n++] = "NVIDIA DLSS";
-        if (fsr_ok) values[n] = "fsr3", names[n++] = "AMD FSR 3.1";
-        const char *why = !strcmp(fg_now, "dlss") ? vk_dlssg_off_why() : !strcmp(fg_now, "fsr3") ? vk_fg_off_why() : nullptr;
-        static char fg_note[192];
-        const char *note = nullptr;
-        if (why) snprintf(fg_note, sizeof fg_note, menu_text(UI_MENU_FRAMEGEN_OFF), why), note = fg_note;
-        else if (!strcmp(fg_now, "dlss") && vk_fg_instead() && vk_fg_active()) note = menu_text(UI_MENU_FRAMEGEN_INSTEAD);
-        else if (!dlss_ok) note = why_dlss;
-        else if (!fsr_ok) note = why_fsr;
-        if (opt_choice_list("REKARINA_FRAMEGEN", UI_MENU_FRAMEGEN, values, names, n, UI_MENU_FRAMEGEN_DESC, -1, note)) {
-            fg_guard_clear();   // one that stopped a start while being set up is tried again at the next (report.c)
-            if (strcmp(cfg_value("REKARINA_FRAMEGEN"), "off") && !cfg_bool("REKARINA_DLAA")) {
-                cfg_set("REKARINA_DLAA", "1");   // its depth and motion vectors: the dlaa row shows it on
-                opt_save_soon();
-            }
-        }
-    }
-    static const UiTextId dlss[] = {UI_MENU_DLSS_DLAA, UI_MENU_DLSS_QUALITY, UI_MENU_DLSS_BALANCED,
-                                    UI_MENU_DLSS_PERFORMANCE, UI_MENU_DLSS_ULTRA};
-    opt_choice("REKARINA_DLSS", UI_MENU_DLSS, dlss, 5, UI_MENU_DLSS_DESC);
-    {   // the DLSS model: the letters are NVIDIA's own names for them (vk_dlaa.c preset_value)
-        static const char *const preset[] = {"default", "k", "m", "l", "j", "e"};
-        const char *preset_names[] = {menu_text(UI_MENU_DLSS_PRESET_DEFAULT), "K \xc2\xb7 Transformer", "M \xc2\xb7 Transformer 2",
-                                      "L \xc2\xb7 Transformer 2", "J \xc2\xb7 Transformer", "E \xc2\xb7 CNN"};
-        opt_choice_list("REKARINA_DLSS_PRESET", UI_MENU_DLSS_PRESET, preset, preset_names, 6, UI_MENU_DLSS_PRESET_DESC);
-    }
-    {   // the FSR upscaler's version; under the value, the versions AMD's library offers on this card once it is loaded
-        static const char *const fsr[] = {"auto", "4", "3"};
-        const char *fsr_names[] = {menu_text(UI_MENU_DLSS_PRESET_DEFAULT), "FSR 4.1", "FSR 3.1"};
-        const char *have = vk_ffx_versions();
-        opt_choice_list("REKARINA_FSR_VERSION", UI_MENU_FSR_VERSION, fsr, fsr_names, 3, UI_MENU_FSR_VERSION_DESC, -1,
-                        *have ? have : nullptr);
-    }
-    static const UiTextId chars[] = {UI_MENU_DLSS_CHARS_OFF, UI_MENU_DLSS_CHARS_LIGHT, UI_MENU_DLSS_CHARS_MEDIUM,
-                                     UI_MENU_DLSS_CHARS_FULL};
-    opt_choice("REKARINA_DLSS_CHAR_MASK", UI_MENU_DLSS_CHARS, chars, 4, UI_MENU_DLSS_CHARS_DESC);
+    rows_upscale();
 #ifndef GAME_OOT
     opt_toggle("REKARINA_FXAA", UI_MENU_FXAA, UI_MENU_FXAA_DESC);
 #endif
     opt_group(UI_MENU_HDR_GROUP);
     opt_toggle("REKARINA_HDR", UI_MENU_HDR, UI_MENU_HDR_DESC);
+#ifdef GAME_OOT
+    {   // the tone mapper of the game's own HDR (vk_hdr.c, shaders/hdr_scene.frag); RenoDX's name is its own, untranslated
+        static const char *const tm[] = {"game", "psychov"};
+        const char *tm_names[] = {menu_text(UI_MENU_HDR_TONEMAP_GAME), "PsychoV (RenoDX)"};
+        opt_choice_list("REKARINA_HDR_TONEMAP", UI_MENU_HDR_TONEMAP, tm, tm_names, 2, UI_MENU_HDR_TONEMAP_DESC);
+    }
+#endif
     opt_slider("REKARINA_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f", nullptr, nullptr, true);
     // brightness in nits: logarithmic bars, as the eye takes light; the 203 default near the middle
     opt_slider("REKARINA_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f", nullptr, nullptr, true);
     opt_slider("REKARINA_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f", nullptr, nullptr, true);
+#ifdef GAME_OOT
+    // the game's own tone mapper bends hues as its SDR picture does already; the correction is PsychoV's (hdr_scene.frag)
+    if (strcmp(cfg_value("REKARINA_HDR_TONEMAP"), "psychov")) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
+#endif
     opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
     opt_end();
 }
@@ -1431,6 +1513,12 @@ static void tab_controls(float scale) {
     opt_toggle("REKARINA_STICK_DASH", UI_MENU_STICK_DASH, UI_MENU_STICK_DASH_DESC);   // input.c dash_apply
     opt_toggle("REKARINA_MENU_GUIDE", UI_MENU_MENU_GUIDE, UI_MENU_MENU_GUIDE_DESC);
     opt_toggle("REKARINA_MOTION", UI_MENU_MOTION, UI_MENU_MOTION_DESC);
+    {   // how the vibration plays (input.c input_vibration_mode): RenHDrum where it plays the pad, two motors, or none
+        static const UiTextId vib[] = {UI_MENU_VIBRATION_AUTO, UI_MENU_VIBRATION_BASIC, UI_MENU_VIBRATION_OFF};
+        opt_choice("REKARINA_VIBRATION", UI_MENU_VIBRATION, vib, 3, UI_MENU_VIBRATION_DESC);
+        if (!input_pad_dualsense()) opt_disable_next(UI_MENU_DS_EXTRAS_NOTE);   // a DualSense's own (rumble_rh.c rh_extras)
+        opt_toggle("REKARINA_DUALSENSE_EXTRAS", UI_MENU_DS_EXTRAS, UI_MENU_DS_EXTRAS_DESC);
+    }
     opt_slider("REKARINA_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
     opt_slider("REKARINA_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f", nullptr, nullptr,
                true);   // an exponent: logarithmic, the 0.6 default near the middle

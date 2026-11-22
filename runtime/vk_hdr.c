@@ -21,6 +21,11 @@
 //    swapchain at the HUD's white.
 // The tonemap's approach is RenoDX's TotK mod by souperman9 and Musa on ShortFuse's RenoDX (github.com/clshortfuse/renodx,
 // src/games/totk, MIT); the code is ours.
+//
+// OoT (docs/architecture.md, "HDR"): its tonemap is ACES, which the swap in 1. does not match, and told SDR its curve
+// clamps the scene to 0..1. So it is told the display is HDR10 (vk_hdr_game) and renders its own HDR picture;
+// 2. and 3. then work as above, and 1b. swaps its scene mapping shaders for ours, which keep the game's mapping and add
+// RenoDX's PsychoV (ShortFuse's, MIT; shaders/hdr_scene.glsl), picked by REKARINA_HDR_TONEMAP.
 #include "vk.h"
 
 #include <math.h>
@@ -30,6 +35,10 @@
 #include "gfx.h"
 #include "hdr_encode_spv.h"
 #include "hdr_fullscreen_spv.h"
+#include "hdr_scene_hdr_spv.h"
+#include "hdr_scene_hdrle_spv.h"
+#include "hdr_scene_sdr_spv.h"
+#include "hdr_scene_sdrle_spv.h"
 #include "hdr_tonemap_spv.h"
 #include "hdr_ui_spv.h"
 #include "host.h"
@@ -50,9 +59,39 @@ int vk_hdr_wanted(void) {
 
 void vk_hdr_off(void) { g_wanted = 0; }
 
+// The game's own HDR (OoT). The game asks once whether the display is HDR (ns2_host.c vi_hdr_status). Told HDR10, it
+// takes its HDR permutations: the scene mapping keeps highlights above its white up to the peak it was told, the
+// picture is composed in a float target, and its last draw PQ-encodes that into a 10-bit window texture. Told SDR, its
+// curve clamps the scene to 0..1 and nothing later can bring highlights back. So with REKARINA_HDR=1 and an HDR10
+// surface (the window is made before the game asks) the game is told HDR10; vk_hdr_draw / vk_hdr_present_source then
+// take its float picture as they do for the TotK tonemap. REKARINA_HDR_GAME_TEST=1 (DEBUG) tells it HDR10 on any
+// display, for frame dumps; without REKARINA_HDR=1 its shaders then stay the game's.
+static volatile int32_t g_game = -1;
+
+int vk_hdr_game(void) {
+    int32_t g = plat_cas32(&g_game, -1, -1);
+    if (g >= 0) return g;
+    const char *t = cfg_env("REKARINA_HDR_GAME_TEST");
+    // Before the surface exists (a start without a preparation step makes the window at the first frame, after the
+    // game asked), Windows' own HDR switch for the display answers: with it off the swapchain will be SDR, and a game
+    // told HDR10 would draw its PQ-encoded picture into a window shown as SDR. Unknown on both: HDR10, as asked.
+    int test = t && *t && strcmp(t, "0"), surf = gfx_surface_hdr10(), disp = surf < 0 ? gfx_display_hdr() : -1;
+    int on = test || (vk_hdr_wanted() && surf != 0 && disp != 0);
+    if (plat_cas32(&g_game, on, -1) == -1)
+        rt_log("hdr: the game is told the display is %s (hdr %d, surface HDR10 %d, Windows HDR %d, test %d; peak %d, "
+               "white %d nits)", on ? "HDR10" : "SDR", vk_hdr_wanted(), surf, disp, test, vk_hdr_game_nits(0),
+               vk_hdr_game_nits(1));
+    return plat_cas32(&g_game, -1, -1);
+}
+
+int vk_hdr_game_nits(int white) {
+    double v = cfg_double(white ? "REKARINA_HDR_GAME_NITS" : "REKARINA_HDR_PEAK_NITS");
+    return v < 80 ? 80 : v > 10000 ? 10000 : (int)v;
+}
+
 // The three nits, read again when the settings change. The replay (every draw's support buffer) and the present
 // thread read them: an update fills the snapshot not in use and then publishes it.
-typedef struct { float peak, game, ui, hue; } Nits;
+typedef struct { float peak, game, ui, hue, tonemap; } Nits;   // tonemap: 0 the game's, 1 PsychoV (REKARINA_HDR_TONEMAP)
 static struct { unsigned seen; int cur; Nits snap[2]; PlatMutex lock; } N = {.seen = ~0u, .lock = PLAT_MUTEX_INIT};
 
 static Nits nits(void) {
@@ -65,6 +104,7 @@ static Nits nits(void) {
             n->game = fmaxf((float)cfg_double("REKARINA_HDR_GAME_NITS"), 80.0f);
             n->ui = fmaxf((float)cfg_double("REKARINA_HDR_UI_NITS"), 80.0f);
             n->hue = fminf(fmaxf((float)cfg_double("REKARINA_HDR_HUE"), 0.0f), 100.0f) / 100.0f;
+            n->tonemap = !strcmp(cfg_value("REKARINA_HDR_TONEMAP"), "psychov") ? 1.0f : 0.0f;
             __atomic_store_n(&N.cur, !N.cur, __ATOMIC_RELEASE);
             __atomic_store_n(&N.seen, v, __ATOMIC_RELEASE);
         }
@@ -77,8 +117,8 @@ void vk_hdr_support(float out[4]) {
     Nits n = nits();
     out[0] = n.game / n.ui;                              // the picture's white against the HUD's
     out[1] = n.peak > n.game ? n.peak / n.game : 1.0f;   // the peak against the picture's white
-    out[2] = n.hue;                                      // hue correction of highlights (hdr_tonemap.frag)
-    out[3] = 0;
+    out[2] = n.hue;                                      // hue correction of highlights (hdr_tonemap.frag, hdr_scene.frag)
+    out[3] = n.tonemap;                                  // the tone mapper (hdr_scene.frag)
 }
 
 // ---- 1. the tonemap shader
@@ -153,73 +193,71 @@ static int fsr_unclamp(uint32_t *w, uint64_t *words) {
     return changed ? changed : -1;
 }
 
-void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
-    if (!vk_hdr_wanted() || !*spirv || *words < 5) return;
-    int unclamped = fsr_unclamp(*spirv, words);
-    if (unclamped > 0) {
-        static volatile int32_t fsrs;
-        rt_log("hdr: the game's FSR pass keeps values above 1 (%d output clamps; %d so far)", unclamped,
-               plat_inc32(&fsrs));
-        return;
-    }
-    if (unclamped < 0) {
-        static volatile int32_t missed;
-        if (plat_inc32(&missed) == 1)
-            rt_log("hdr: the game's FSR pass was found but no clamp of its output; it still clips HDR highlights");
-        return;
-    }
-    const uint32_t *w = *spirv;
-    uint64_t n = *words;
-    // the game's constants: the BT.601 red weight, -1/ln 2 (e^-x as exp2), 2/3 (the grade's red weight), the bloom clamp
-    static const float want[4] = {0.298900008f, -1.44269502f, 0.666666687f, 10000.0f};
-    uint32_t float_type = 0, found = 0, ids[5] = {0}, bind[5], set[5];
-    int has_bind[5] = {0};
+// Which of want[0..n) (n <= 32) the shader holds as 32-bit float constants: bit k for want[k].
+static uint32_t consts_found(const uint32_t *w, uint64_t n, const float *want, int nwant) {
+    uint32_t float_type = 0, found = 0;
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
-        if (!len || i + len > n) return;
+        if (!len || i + len > n) return 0;
         const uint32_t *a = w + i + 1;
         if (op == SPV_OP_TYPE_FLOAT && len == 3 && a[1] == 32) float_type = a[0];
         else if (op == SPV_OP_CONSTANT && len == 4 && a[0] == float_type && float_type)
-            for (int k = 0; k < 4; k++) {
+            for (int k = 0; k < nwant; k++) {
                 float f;
                 memcpy(&f, &a[2], 4);
                 if (f == want[k]) found |= 1u << k;
             }
-        else if (op == SPV_OP_NAME && len >= 3)
-            for (int k = 0; k < 5; k++)
-                if (name_is(a, len, tm_names[k])) ids[k] = a[0];
         i += len;
     }
-    if (found != 15) return;
-    for (int k = 0; k < 5; k++)
-        if (!ids[k]) return;
+    return found;
+}
+
+// The game's shader *spirv (malloc'd, *words long) becomes ours, which declares binding k in set 0 for the game's
+// variable names[k] (k < nn <= 16): each gets the game's binding and set, so the replay binds the game's resources as it
+// would for the original, whose reflection (.res.json) still describes the shader. 0 (and *spirv untouched) when a name
+// is missing or undecorated.
+static int swap_in(uint32_t **spirv, uint64_t *words, const char *const *names, int nn, const uint32_t *spv, size_t bytes) {
+    const uint32_t *w = *spirv;
+    uint64_t n = *words;
+    uint32_t ids[16] = {0}, bind[16], set[16];
+    int has_bind[16] = {0};
+    for (uint64_t i = 5; i < n;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return 0;
+        const uint32_t *a = w + i + 1;
+        if (op == SPV_OP_NAME && len >= 3)
+            for (int k = 0; k < nn; k++)
+                if (name_is(a, len, names[k])) ids[k] = a[0];
+        i += len;
+    }
+    for (int k = 0; k < nn; k++)
+        if (!ids[k]) return 0;
     for (uint64_t i = 5; i < n;) {   // the bindings and sets of those variables
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         const uint32_t *a = w + i + 1;
         if (op == SPV_OP_DECORATE && len == 4)
-            for (int k = 0; k < 5; k++)
+            for (int k = 0; k < nn; k++)
                 if (a[0] == ids[k]) {
                     if (a[1] == SPV_DEC_BINDING) bind[k] = a[2], has_bind[k] |= 1;
                     else if (a[1] == SPV_DEC_SET) set[k] = a[2], has_bind[k] |= 2;
                 }
         i += len;
     }
-    for (int k = 0; k < 5; k++)
-        if (has_bind[k] != 3) return;
-    uint64_t m = sizeof hdr_tonemap_spv / 4;
-    uint32_t *out = malloc(sizeof hdr_tonemap_spv);
-    if (!out) return;
-    memcpy(out, hdr_tonemap_spv, sizeof hdr_tonemap_spv);
-    // ours declares binding k for tm_names[k] in set 0: each gets the game's binding and set
+    for (int k = 0; k < nn; k++)
+        if (has_bind[k] != 3) return 0;
+    uint64_t m = bytes / 4;
+    uint32_t *out = malloc(bytes);
+    if (!out) return 0;
+    memcpy(out, spv, bytes);
     uint32_t bound = out[3], *ours = calloc(bound ? bound : 1, sizeof *ours);   // id -> our binding + 1
     if (!ours) {
         free(out);
-        return;
+        return 0;
     }
     for (uint64_t i = 5; i < m;) {
         uint32_t op = out[i] & 0xffff, len = out[i] >> 16;
         uint32_t *a = out + i + 1;
-        if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_BINDING && a[2] < 5) {
+        if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_BINDING && a[2] < (uint32_t)nn) {
             if (a[0] < bound) ours[a[0]] = a[2] + 1;
             a[2] = bind[a[2]];
         }
@@ -235,6 +273,109 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
     free(*spirv);
     *spirv = out;
     *words = m;
+    return 1;
+}
+
+#ifdef GAME_OOT
+// ---- 1b. the game's own HDR (OoT): its scene mapping shaders
+// The pass that maps the scene's light to the picture has three permutations: SDR (ACES clamped to 0..1, into an 8-bit
+// sRGB target), and, when the game is told the display is HDR, the same ACES followed by the game's expansion of the
+// luminance above a knee towards the display's peak, with and without its local exposure. Recognised by constants, not
+// by hashes, so another translator still finds them: ACES's (2.51, 2.43, 0.59, 0.14) and the 10000 clamp of the scene
+// in all three; the BT.601 weights 0.5866 and 0.1144 of the expansion in the HDR ones; the Rec. 709 weights 0.7152 and
+// 0.0722 of the local exposure's luminance where it runs. Each becomes ours (shaders/hdr_scene_*.frag) with the game's
+// mapping as it was and RenoDX's PsychoV beside it, which the tone mapper setting picks (vk_hdr_support).
+static const char *const SC_NAMES_HDR[4] = {"support_buffer", "fp_c3", "fp_t_tcb_8", "fp_t_tcb_A"};
+#define SC_N_HDR 4
+static const char *const SC_NAMES_HDRLE[6] = {"support_buffer", "fp_c3", "fp_c4", "fp_t_tcb_8", "fp_t_tcb_A", "fp_t_tcb_C"};
+#define SC_N_HDRLE 6
+static const float sc_aces[5] = {2.51f, 2.43f, 0.59f, 0.14f, 10000.0f};
+static const float sc_hdr[2] = {0.5866f, 0.1144f};
+static const float sc_le[2] = {0.7152f, 0.0722f};
+
+// REKARINA_SDR_TONEMAP=psychov (a test, read at start): the SDR permutation runs as ours too, with PsychoV fitted to the
+// SDR range (RenoDX's addon does this when PsychoV is chosen); otherwise SDR keeps the game's shader untouched.
+static int sdr_psychov(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_SDR_TONEMAP");
+        on = e && !strcmp(e, "psychov");
+    }
+    return on;
+}
+
+// The translator's resource names in a shader (support_buffer, fp_c<n>, fp_t_...), space-separated, for the log.
+static void resource_names(const uint32_t *w, uint64_t n, char *out, size_t size) {
+    size_t o = 0;
+    out[0] = 0;
+    for (uint64_t i = 5; i < n && o + 40 < size;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) break;
+        const char *s = (const char *)(w + i + 2);
+        if (op == SPV_OP_NAME && len >= 3 && (!strncmp(s, "fp_", 3) || !strncmp(s, "support", 7)))
+            o += (size_t)snprintf(out + o, size - o, " %.32s", s);
+        i += len;
+    }
+}
+
+// 1: swapped, 0: not one of them, -1: one of them that stays the game's
+static int scene_swap(uint32_t **spirv, uint64_t *words) {
+    if (consts_found(*spirv, *words, sc_aces, 5) != 31) return 0;
+    int hdr = consts_found(*spirv, *words, sc_hdr, 2) == 3, le = consts_found(*spirv, *words, sc_le, 2) == 3;
+    const char *what;
+    int ok;
+    if (hdr && !vk_hdr_wanted()) return -1;   // no swap for REKARINA_HDR_GAME_TEST alone: the game's own HDR
+    if (!hdr && !sdr_psychov()) return -1;
+    const char *dump = cfg_env("REKARINA_HDR_SWAP_DUMP");   // DEBUG: the game's originals as <dir>/<kind><n>.spv
+    if (dump && *dump) {
+        static volatile int32_t nd;
+        char path[600];
+        snprintf(path, sizeof path, "%s/%s%s%d.spv", dump, hdr ? "hdr" : "sdr", le ? "le" : "", plat_inc32(&nd));
+        FILE *f = fopen(path, "wb");
+        if (f) fwrite(*spirv, 4, (size_t)*words, f), fclose(f);
+    }
+    // the permutations with and without local exposure name their resources alike in SDR and HDR
+    if (hdr && le) what = "hdr_scene_hdrle.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_hdrle_spv, sizeof hdr_scene_hdrle_spv);
+    else if (hdr) what = "hdr_scene_hdr.frag", ok = swap_in(spirv, words, SC_NAMES_HDR, SC_N_HDR, hdr_scene_hdr_spv, sizeof hdr_scene_hdr_spv);
+    else if (le) what = "hdr_scene_sdrle.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_sdrle_spv, sizeof hdr_scene_sdrle_spv);
+    else what = "hdr_scene_sdr.frag", ok = swap_in(spirv, words, SC_NAMES_HDR, SC_N_HDR, hdr_scene_sdr_spv, sizeof hdr_scene_sdr_spv);
+    static volatile int32_t n;
+    const char *kind = hdr ? le ? "HDR, local exposure" : "HDR" : le ? "SDR, local exposure" : "SDR";
+    if (ok) rt_log("hdr: the game's scene mapping (%s) runs as shaders/%s (%d so far)", kind, what, plat_inc32(&n));
+    else {
+        char names[512];
+        resource_names(*spirv, *words, names, sizeof names);
+        rt_log("hdr: the game's scene mapping (%s) was found, but not all of its resources by name (it has%s): it stays the "
+               "game's", kind, names);
+    }
+    return ok ? 1 : -1;
+}
+#endif
+
+void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
+    if (!*spirv || *words < 5) return;
+#ifdef GAME_OOT
+    if ((vk_hdr_wanted() || sdr_psychov()) && scene_swap(spirv, words)) return;
+#endif
+    if (!vk_hdr_wanted()) return;
+    int unclamped = fsr_unclamp(*spirv, words);
+    if (unclamped > 0) {
+        static volatile int32_t fsrs;
+        rt_log("hdr: the game's FSR pass keeps values above 1 (%d output clamps; %d so far)", unclamped,
+               plat_inc32(&fsrs));
+        return;
+    }
+    if (unclamped < 0) {
+        static volatile int32_t missed;
+        if (plat_inc32(&missed) == 1)
+            rt_log("hdr: the game's FSR pass was found but no clamp of its output; it still clips HDR highlights");
+        return;
+    }
+    // the game's constants: the BT.601 red weight, -1/ln 2 (e^-x as exp2), 2/3 (the grade's red weight), the bloom clamp
+    static const float want[4] = {0.298900008f, -1.44269502f, 0.666666687f, 10000.0f};
+    if (consts_found(*spirv, *words, want, 4) != 15 ||
+        !swap_in(spirv, words, tm_names, 5, hdr_tonemap_spv, sizeof hdr_tonemap_spv))
+        return;
     static volatile int32_t swaps;
     rt_log("hdr: the game's tonemap shader runs as shaders/hdr_tonemap.frag (%d so far)", plat_inc32(&swaps));
 }

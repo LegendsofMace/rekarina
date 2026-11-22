@@ -47,6 +47,7 @@
     [UI_MENU_ASPECT_FIT] = "Bandes noires", [UI_MENU_ASPECT_STRETCH] = "Étirer",
     [UI_MENU_FOV] = "Champ de vision",
     [UI_MENU_FOV_DESC] = "La part du monde que montre la caméra, en pourcentage de celle du jeu. Version 1.4.3 du jeu uniquement.",
+    [UI_MENU_FOV_DESC_OOT] = "La part du monde que montre la caméra, en pourcentage de celle du jeu.",
     [UI_MENU_SHADOW_RES] = "Taille carte d'ombres",
     [UI_MENU_SHADOW_RES_DESC] = "Taille de la carte d'ombres du soleil. Celle du jeu change avec la vue et descend à environ "
                                 "400 près du sol : les ombres des feuilles paraissent alors en blocs et sautent ; une taille "
@@ -79,6 +80,10 @@
     [UI_MENU_HDR_DESC] = "Hautes lumières éclatantes sur un écran HDR. Le HDR doit être activé dans Windows (« Utiliser "
                          "HDR ») ou dans un compositeur Wayland avec gestion des couleurs ; sinon l'image reste en SDR. "
                          "S'applique après un redémarrage.",
+    [UI_MENU_HDR_TONEMAP] = "Tone mapping",
+    [UI_MENU_HDR_TONEMAP_DESC] = "Comment la lumière de la scène est adaptée à votre écran. Jeu : le HDR propre au jeu. PsychoV (RenoDX) : le tone mapper de ShortFuse issu de RenoDX, avec les tons moyens du jeu et des couleurs plus pleines en pleine lumière. S'applique immédiatement.",
+    [UI_MENU_HDR_TONEMAP_GAME] = "Jeu",
+    [UI_MENU_HDR_HUE_PSYCHOV] = "Uniquement avec PsychoV",
     [UI_MENU_HDR_PEAK] = "Luminosité maximale",
     [UI_MENU_HDR_PEAK_DESC] = "Le pic de votre écran en nits ; les hautes lumières les plus vives s'y arrêtent.",
     [UI_MENU_HDR_GAME] = "Luminosité du jeu",
@@ -142,6 +147,21 @@
                           "du temps GPU ; ils remplacent l'échelle de rendu 3D. Prend effet immédiatement.",
     [UI_MENU_DLSS_DLAA] = "DLAA (natif)", [UI_MENU_DLSS_QUALITY] = "Qualité", [UI_MENU_DLSS_BALANCED] = "Équilibré",
     [UI_MENU_DLSS_PERFORMANCE] = "Performance", [UI_MENU_DLSS_ULTRA] = "Ultra performance",
+    [UI_MENU_DLAA_FSR] = "AMD FSR / Native AA",
+    [UI_MENU_DLAA_DESC_FSR] = "AMD FSR pour la scène 3D (tout GPU ; la ligne Upscaler ci-dessous choisit le type) : bords plus lisses et moins de scintillement. Le HUD n'est pas touché. Le mode ci-dessous fixe la résolution de départ. Prend effet après un redémarrage.",
+    [UI_MENU_TAA_DESC_FSR] = "L'upscaler utilisé par la ligne AMD FSR / Native AA : AMD FSR (temporel) ou AMD FSR 1 (spatial : le plus léger, pour les cartes anciennes et les PC portables de jeu). NVIDIA DLSS n'est pas proposé ici : il lui faut une carte NVIDIA RTX et " DLSS_FILE " à côté de " EXE_FILE ". Après un redémarrage.",
+    [UI_MENU_TAA_FSR_FOR_FG] = "AMD FSR pour la génération d'images",
+    [UI_MENU_DLSS_FSR] = "Mode FSR",
+    [UI_MENU_DLSS_DESC_FSR] = "Native AA dessine la scène 3D en pleine résolution. Qualité, Équilibré, Performance et Ultra performance la dessinent à 67, 58, 50 et 33 % et laissent FSR l'agrandir, ce qui économise du temps GPU ; ils remplacent l'échelle de rendu 3D. Prend effet immédiatement.",
+    [UI_MENU_DLSS_NATIVE_AA] = "Native AA (natif)",
+    [UI_MENU_FRAMEGEN_DESC_FSR] = "Une image générée entre deux images dessinées par le jeu, sans toucher au HUD : AMD FSR sur tout GPU, NVIDIA DLSS sur les séries RTX 40 et 50. Elle active l'upscaler temporel (AMD FSR / Native AA), dont elle utilise les vecteurs de mouvement ; le mode FSR en fixe le coût : Native AA (natif) est le plus lourd, Qualité et Équilibré sont plus légers. Après un redémarrage.",
+    [UI_MENU_NEEDS_DLAA_ON] = "Nécessite DLSS / DLAA activé",
+    [UI_MENU_NEEDS_FSR_ON] = "Nécessite AMD FSR / Native AA activé",
+    [UI_MENU_FSR1_NATIVE] = "Sans effet avec AMD FSR 1",
+    [UI_MENU_ONLY_DLSS] = "Pour NVIDIA DLSS seulement",
+    [UI_MENU_ONLY_FSR] = "Pour AMD FSR seulement",
+    [UI_MENU_FSR4_NOT_HERE] = "Il manque à cette carte ou à son pilote ce dont FSR 4.1 a besoin : FSR 3.1 est utilisé.",
+    [UI_MENU_FSR4_OLD_LIB] = "La bibliothèque AMD FSR à côté du jeu est trop ancienne pour FSR 4.1 (relancez l'installation) : FSR 3.1 est utilisé.",
     [UI_MENU_FXAA] = "Anticrénelage du jeu (FXAA)",
     [UI_MENU_FXAA_DESC] = "Le lissage des bords FXAA du jeu. Il floute un peu les détails fins ; avec DLAA activé, il est inutile.",
 
@@ -210,6 +230,17 @@
     [UI_MENU_CHANNELS_AUTO] = "Automatique", [UI_MENU_CHANNELS_STEREO] = "Stéréo", [UI_MENU_CHANNELS_51] = "Surround 5.1",
 
     [UI_MENU_MOTION] = "Commandes par mouvements", [UI_MENU_MOTION_DESC] = "Viser avec le gyroscope de la manette.",
+    [UI_MENU_VIBRATION] = "Vibrations",
+    [UI_MENU_VIBRATION_AUTO] = "Auto", [UI_MENU_VIBRATION_BASIC] = "Basiques", [UI_MENU_VIBRATION_OFF] = "Désactivées",
+    [UI_MENU_VIBRATION_DESC] = "Auto : les vibrations fines du jeu quand la manette sait les "
+                               "rendre (retour haptique de la DualSense, quatre moteurs "
+                               "d'une manette Xbox, vibration HD des manettes Switch). "
+                               "Basiques : les deux moteurs de vibration seulement. "
+                               "Désactivées : aucune vibration.",
+    [UI_MENU_DS_EXTRAS] = "Effets DualSense", [UI_MENU_DS_EXTRAS_NOTE] = "DualSense uniquement",
+    [UI_MENU_DS_EXTRAS_DESC] = "En plus des vibrations, les gâchettes offrent un retour de "
+                              "force et le haut-parleur de la manette ajoute de petits "
+                              "tapotements. Pour une DualSense avec Vibrations sur Auto.",
     [UI_MENU_RUMBLE_STRENGTH] = "Intensité des vibrations",
     [UI_MENU_RUMBLE_STRENGTH_DESC] = "La force des vibrations de la manette.",
     [UI_MENU_RUMBLE_CURVE] = "Courbe des vibrations",

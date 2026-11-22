@@ -303,7 +303,8 @@ class DownloadTest(Sandbox):
 
 class CertFallbackTest(unittest.TestCase):
     """net.fetch_bytes: when Python's certificate check fails (an HTTPS-scanning antivirus or proxy, a chain without
-    its intermediate), the file comes through Windows' own TLS; any other failure stays a failure."""
+    its intermediate), the file comes through Windows' own TLS; a cut connection is tried again and then through Windows;
+    an answer that will not change (404) stays a failure."""
 
     def test_a_failed_certificate_check_goes_through_windows(self):
         import ssl
@@ -324,12 +325,35 @@ class CertFallbackTest(unittest.TestCase):
             self.assertEqual((data, how, asked), (b'{"ok": 1}', 'windows', ['https://example.org/x.json']))
             self.assertIn("certificate check failed", said[0])
 
-            def offline(*a, **k):
-                raise urllib.error.URLError(ConnectionRefusedError(10061, 'refused'))
+            tried = []
 
-            urllib.request.urlopen = offline
-            with self.assertRaises(urllib.error.URLError):   # not a certificate: no second way
-                net.fetch_bytes('https://example.org/x.json', 5, said.append, windows=lambda url, timeout: b'')
+            def cut(*a, **k):   # the far side cut the connection (WinError 10054): tried again, then through Windows
+                tried.append(1)
+                raise urllib.error.URLError(ConnectionResetError(10054, 'reset'))
+
+            def no_windows(url, timeout):
+                raise OSError('Windows could not fetch it either')
+
+            urllib.request.urlopen = cut
+            saved_pause, net.pause = net.pause, lambda s: None
+            try:
+                data, how = net.fetch_bytes('https://example.org/x.json', 5, said.append,
+                                            windows=lambda url, timeout: b'{"ok": 2}')
+                self.assertEqual((data, how, len(tried)), (b'{"ok": 2}', 'windows', 3))
+                with self.assertRaises(urllib.error.URLError):   # both ways failed: Python's error
+                    net.fetch_bytes('https://example.org/x.json', 5, said.append, windows=no_windows)
+
+                def missing(*a, **k):   # an answer that will not change: no second try, no second way
+                    tried.append(1)
+                    raise urllib.error.HTTPError('https://example.org/x.json', 404, 'Not Found', {}, None)
+
+                urllib.request.urlopen = missing
+                del tried[:]
+                with self.assertRaises(urllib.error.HTTPError):
+                    net.fetch_bytes('https://example.org/x.json', 5, said.append, windows=lambda url, timeout: b'')
+                self.assertEqual(len(tried), 1)
+            finally:
+                net.pause = saved_pause
         finally:
             urllib.request.urlopen = saved
 
@@ -945,13 +969,101 @@ class EtaTest(Sandbox):
         r.feed(0, 0)
         r.feed(10, 100)
         self.assertIsNone(r.rate(10))                     # not over RATE_SPAN yet
+        self.assertIsNone(r.overall(10))
         for s in range(20, 400, 10):
             r.feed(s, 10 * s)
         self.assertAlmostEqual(r.rate(390), 10.0)
-        self.assertLessEqual(r.samples[-1][0] - r.samples[0][0], eta.RATE_WINDOW + 10)   # only the recent history
-        self.assertAlmostEqual(r.rate(390 + 120), 10.0 * 120 / 240, places=1)              # stopped: the pace falls
+        self.assertAlmostEqual(r.overall(390), 10.0)
+        span = r.samples[-1][0] - r.samples[0][0]       # the last half of the time counted (at least RATE_WINDOW)
+        self.assertLessEqual(span, eta.RATE_HALF * 390 + 10)
+        self.assertGreaterEqual(span, eta.RATE_HALF * 390 - 10)
+        t0, d0 = r.samples[0]
+        self.assertAlmostEqual(r.rate(390 + 120), (3900 - d0) / (510 - t0))   # stopped: the pace falls
+        self.assertAlmostEqual(r.overall(390 + 120), 3900 / 510)
         r.feed(400, 5)                                    # counted again from the start: a new history
         self.assertIsNone(r.rate(400))
+        self.assertIsNone(r.overall(400))
+
+    def translation(self, pace, seconds, estimate=3600.0, source='default', step_at=60.0):
+        """A shader step's translation at pace(t) shaders a second (t: seconds since it began), its counter every 5 s
+        as the setup reports it: [(seconds into the translation, shown time left, its true time left)]."""
+        t = eta.Tracker(clock=lambda: 0.0)
+        t.feed({'type': 'start', 'steps': ['oot_prepare', 'oot_package']}, now=0)
+        t.feed({'type': 'eta', 'cores': 4, 'steps': {'oot_prepare': {'seconds': estimate, 'source': source},
+                                                     'oot_package': {'seconds': 90}}}, now=0)
+        t.feed({'type': 'step', 'step': 'oot_prepare', 'state': 'started'}, now=0)
+        t.feed({'type': 'progress', 'step': 'oot_prepare', 'phase': 'translate', 'done': 0, 'total': 72621}, now=step_at)
+        done, counts = 0.0, [(0.0, 0.0)]
+        for s in range(1, int(seconds) + 1):
+            done = min(72621.0, done + pace(s))
+            counts.append((float(s), done))
+        end = next((s for s, d in counts if d >= 72621), None)
+        out, shown = [], None
+        for s, d in counts:
+            if s % 5 == 0 and s:
+                t.feed({'type': 'progress', 'step': 'oot_prepare', 'phase': 'translate', 'done': int(d), 'total': 72621},
+                       now=step_at + s)
+            shown = t.view(now=step_at + s)['steps'][0]['remaining']
+            if end is not None and s % 5 == 0:
+                out.append((s, shown, end - s + 0.05 * estimate))
+        return out, shown
+
+    def test_a_slow_stretch_moves_the_figure_little(self):
+        """A player's translation: 48,301 of 72,621 after 100 minutes at about 8 shaders a second (about 50 minutes
+        left), then a few minutes far slower. 1.2.8 showed "about 5.9 h"; the figure now stays near the pace of the
+        whole phase, and never above RATE_CAP times what that pace gives."""
+        slow = (6000, 6300)
+        pace = lambda s: 1.0 if slow[0] <= s < slow[1] else 8.05   # noqa: E731
+        out, shown = self.translation(pace, 6300)
+        overall_left = (72621 - (8.05 * 6000 + 300)) / ((8.05 * 6000 + 300) / 6300)
+        self.assertLess(shown, eta.RATE_CAP * overall_left + 0.05 * 3600)
+        self.assertLess(shown, 75 * 60)                   # 1.2.8: about 5.9 hours
+        self.assertGreater(shown, 45 * 60)
+
+    def test_a_fast_start_is_forgotten(self):
+        """A player's translation (4 threads): its first 15,000 shaders at 60 a second (pairs the cache held), the rest
+        at 33. The figure finds the steady pace by the time the fast start is a small part of the window, and then
+        tracks the truth; it does not keep climbing towards the end ("it was fine, then it stopped at 1 min and kept
+        increasing")."""
+        pace = lambda s: 60.0 if s < 250 else 33.0   # noqa: E731
+        out, _ = self.translation(pace, 2100)
+        for s, shown, truth in out:
+            if 900 <= s <= 1900:
+                self.assertLess(abs(shown - truth), 0.1 * truth + 30, s)
+        late = [shown for s, shown, _ in out if s >= 900]
+        self.assertTrue(all(b <= a + 1e-6 for a, b in zip(late, late[1:])), 'the time left rose while the pace held')
+
+    def test_this_pcs_own_time_mixes_in_early_when_it_agrees(self):
+        steady = lambda s: 20.0   # noqa: E731   # the whole translation in 3,631 s
+        # this PC's own time for the step says 5,000 s: early in the translation the figure leans towards it ...
+        hist = self.translation(steady, 400, estimate=5000.0, source='measured')[1]
+        plain = self.translation(steady, 400, estimate=5000.0, source='default')[1]
+        self.assertGreater(hist, plain + 60)
+        # ... and not once most of the counter is behind it
+        hist_late = self.translation(steady, 2600, estimate=5000.0, source='measured')[1]
+        plain_late = self.translation(steady, 2600, estimate=5000.0, source='default')[1]
+        self.assertAlmostEqual(hist_late, plain_late, delta=1.0)
+        # a time ten times the pace's is no guide: left out
+        far = self.translation(steady, 400, estimate=50000.0, source='measured')[1]
+        plain_far = self.translation(steady, 400, estimate=50000.0, source='default')[1]
+        self.assertAlmostEqual(far, plain_far, delta=1.0)
+
+    def test_the_pack_counts_its_files(self):
+        """The pack after the translation, 40 minutes on a hard disk: with its counter (tools/pack_shader_cache.py) the
+        figure follows the files instead of growing with the clock."""
+        t = eta.Tracker(clock=lambda: 0.0)
+        t.feed({'type': 'start', 'steps': ['oot_prepare', 'oot_package']}, now=0)
+        t.feed({'type': 'eta', 'cores': 4, 'steps': {'oot_prepare': {'seconds': 3600}, 'oot_package': {'seconds': 90}}}, now=0)
+        t.feed({'type': 'step', 'step': 'oot_prepare', 'state': 'started'}, now=0)
+        t.feed({'type': 'progress', 'step': 'oot_prepare', 'phase': 'pack', 'done': None, 'total': None}, now=0)
+        total, left = 500000, None
+        for s in range(2, 2401, 2):
+            t.feed({'type': 'progress', 'step': 'oot_prepare', 'phase': 'pack', 'done': round(total * s / 2400),
+                    'total': total, 'unit': 'files'}, now=s)
+            left = t.view(now=s)['steps'][0]['remaining']
+            if s == 1200:
+                self.assertLess(abs(left - 1200), 120)
+        self.assertLess(left, 30)
 
     def test_phases(self):
         f = eta.step_fraction

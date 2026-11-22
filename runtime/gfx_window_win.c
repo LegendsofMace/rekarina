@@ -228,6 +228,14 @@ static int monitor_hdr_on(HMONITOR mon) {
     return on;
 }
 
+// gfx.h: the game asks whether the display is HDR (vk_hdr.c vk_hdr_game) before the window's surface exists on a start
+// without a preparation step, so the surface's formats cannot answer yet; a new window opens on the primary display.
+int gfx_display_hdr(void) {
+    HWND h = g_hwnd;
+    HMONITOR mon = h ? MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY) : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    return mon ? monitor_hdr_on(mon) : -1;
+}
+
 static void hdr_mode_note(HMONITOR mon) {
     static int last = -2;
     int on = monitor_hdr_on(mon);
