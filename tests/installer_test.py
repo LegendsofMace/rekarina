@@ -4,6 +4,7 @@ with a newer release, rekarina.ini and the event stream. No game files, no tools
 Run: python tests/installer_test.py
 """
 import contextlib
+import hashlib
 import http.client
 import io
 import json
@@ -832,7 +833,25 @@ class OotShaderStepsTest(unittest.TestCase):
         step = self.oot.Prompts()
         self.assertFalse(step.current(ctx, {}))
         step.run(ctx)
-        self.assertEqual([n for n, _ in self.calls], ['make_oot_prompts.py'] + ['make_ext_font.py'] * len(self.oot.STYLES))
+        self.assertEqual([n for n, _ in self.calls],
+                         ['make_oot_prompts.py'] + ['make_ext_font.py'] * len(self.oot.STYLES) + ['make_oot_pads.py'])
+
+    def test_prompts_go_on_when_the_pad_pictures_fail(self):
+        # the System page's controller pictures are optional: without them the game shows its own controller
+        build = self.base / 'temp' / 'build'
+        saved = self.oot.run_tool
+
+        def run(ctx, step, script, args, parse=None, env=None):
+            if script.name == 'make_oot_pads.py':
+                (build / 'prompts-pads.bin').write_bytes(b'half')
+                return 1, ctx.temp / 'tool.log'
+            return saved(ctx, step, script, args, parse, env)
+        self.oot.run_tool = run
+        ctx = self.ctx()
+        with mock.patch.object(ctx.reporter, 'log') as log:
+            self.oot.Prompts().run(ctx)
+        self.assertFalse((build / 'prompts-pads.bin').exists())
+        self.assertTrue(any('make_oot_pads.py failed' in c.args[0] for c in log.call_args_list))
 
     def test_the_package_follows_the_build_the_shaders_do_not(self):
         ctx = self.ctx()
@@ -1559,6 +1578,13 @@ class DlssTest(unittest.TestCase):
         self.assertEqual(steps.Dlss().run(self.ctx), {'kept': True})
         self.assertEqual((self.dest / 'nvngx_dlss.dll').read_bytes(), b'newer')
         self.assertEqual(self.warnings(), ['warn.dlss_kept'])
+
+    def test_replaces_an_earlier_releases_library(self):
+        (self.dest / 'nvngx_dlss.dll').write_bytes(b'310.9.1')
+        with mock.patch.object(steps, 'DLSS_OURS', (hashlib.sha256(b'310.9.1').hexdigest(),)):
+            self.assertEqual(steps.Dlss().run(self.ctx), {'installed': steps.DLSS_VERSION})
+        self.assertEqual((self.dest / 'nvngx_dlss.dll').read_bytes(), self.src.read_bytes())
+        self.assertEqual(self.warnings(), [])
 
     def test_skipped_without_an_rtx_gpu(self):
         self.ctx.host = {'devices': [{'name': 'AMD Radeon RX 7800 XT', 'api': [1, 3, 0], 'type': 2}]}

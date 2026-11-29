@@ -590,6 +590,12 @@ def build(fs, out, scene_scale=1.0):
     adv = icons.font_advances(blob)
     icons.pc_labels_fit(glyphs)
     sets['pc'] = (icons.pc_icons(glyphs, adv), ())                       # the keyboard and the mouse, default keys
+    # A glyph wider than the game's own is squeezed where the HUD fits it into a pane made for the game's (button_icons
+    # xbox_icons): the report names any, and a set that has one is a drawing to fix.
+    report['wider_than_game'] = sorted(f'{style} {cp:#06x} {a} > {adv[cp]}' for style, (set_icons, _) in sets.items()
+                                       for cp, (a, _) in set_icons.items() if cp in adv and a > adv[cp])
+    if report['wider_than_game']:
+        print('glyphs wider than the game\'s own: ' + ', '.join(report['wider_than_game']), file=sys.stderr)
     fonts, cmaps, keyinfo = icons.fonts_with_sets(otf, sets, icons.pc_key_icons(glyphs, adv, adv[0xE040]))
     hint_images, ocarina_images, key_images = {}, {}, {}
     for style, (set_icons, swaps) in sets.items():

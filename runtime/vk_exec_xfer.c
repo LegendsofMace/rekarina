@@ -41,6 +41,7 @@
 #include "cfg.h"
 #include "ftrace.h"
 #include "host.h"
+#include "hw_policy.h"
 #include "nvn_api.h"
 #include "nvn_tex.h"
 #include "platform/platform.h"
@@ -630,12 +631,31 @@ static unsigned pending_head;
 // report into guest memory. Slots come from one ring; the completion thread reads and host-resets them
 // (hostQueryReset, Vulkan 1.2), so the replay records no reset commands. A full ring (no slot read back yet) leaves the
 // draw uncounted and the segment's count at least 1, as does a query still unavailable after its fence. Without hostQueryReset the counts stay 0.
-#define OQ_N 4096
+// The ring has oq_n slots (REKARINA_OQ_SLOTS, at most OQ_MAX; oq_ready), 16,384 by default. With 4,096 it ran full in
+// the forest while the camera turned: the game reports up to ~2,300 segments a frame there, a slot comes back only once
+// its submission's results are in, so 4,096 held under two frames, and up to 176 draws a frame went uncounted, their
+// segments' counts then "at least 1" (the game takes the objects for visible, and the lit draws under those
+// conditions run unconditioned): 5.5 % of the reports in the worst 600 frames (2026-11-23, RTX 5070, 1080p).
+#define OQ_MAX 32768
+#define OQ_BLK 1024                      // slots read back together (oq_seg_done)
 #define LOG_ONCE(...) do { static volatile char once_; if (!__atomic_exchange_n(&once_, 1, __ATOMIC_RELAXED)) rt_log(__VA_ARGS__); } while (0)
 static VkQueryPool oq_pool;
+static uint32_t oq_n = 16384;
 static int oq_state;                     // 0 not set up, 1 counting available, -1 unavailable
 static VkQueryControlFlags oq_flags;
-static volatile uint8_t oq_busy[OQ_N];   // from begin until the completion thread read and reset the slot
+static volatile uint8_t oq_busy[OQ_MAX]; // from begin until the completion thread read and reset the slot
+// DEBUG-OQRING: REKARINA_OQRING=1: every 600 frames, the reports, those whose segment lost a draw for want of a slot or
+// came out zero, the draws left uncounted, the slots handed out and the most in use at once.
+static int oqr_on = -1;
+static uint64_t oqr_frame0, oqr_reports, oqr_lost, oqr_uncounted, oqr_slots;   // replay thread
+static volatile int32_t oqr_inuse, oqr_peak;                                    // slots handed out and not reset
+static volatile uint64_t oqr_zero;                                               // completion thread: reports of 0
+static void oqr_take(void) {   // replay: a slot handed out
+    if (oqr_on <= 0) return;
+    oqr_slots++;
+    int32_t u = __atomic_add_fetch(&oqr_inuse, 1, __ATOMIC_RELAXED);
+    if (u > oqr_peak) oqr_peak = u;
+}
 static uint32_t oq_next;                 // replay: next ring slot
 static int oq_counting;                  // replay: draws are counted (a reset since the last report, or oq_keep)
 static int oq_reported;                  // replay: a samples-passed report since the last reset
@@ -664,14 +684,21 @@ static int oq_ready(void) {
         rt_log("vk: no hostQueryReset: samples-passed counters report 0");
         return 0;
     }
+    {
+        const char *e = cfg_env("REKARINA_OQ_SLOTS");
+        int s = e && *e ? atoi(e) : 0;
+        if (s >= OQ_BLK) oq_n = (uint32_t)(s > OQ_MAX ? OQ_MAX : s) / OQ_BLK * OQ_BLK;
+        if (oqr_on < 0) oqr_on = cfg_env("REKARINA_OQRING") != NULL;
+    }
     VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_OCCLUSION,
-                                .queryCount = OQ_N};
+                                .queryCount = oq_n};
     VkResult r = vkCreateQueryPool(v->device, &qi, NULL, &oq_pool);
     if (r != VK_SUCCESS) {
         rt_log("vk: occlusion query pool creation failed (%d): samples-passed counters report 0", (int)r);
         return 0;
     }
-    vkResetQueryPool(v->device, oq_pool, 0, OQ_N);
+    vkResetQueryPool(v->device, oq_pool, 0, oq_n);
+    rt_log("vk: occlusion query ring of %u slots (REKARINA_OQ_SLOTS)", oq_n);
     oq_flags = f2.features.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0;
     oq_state = 1;
     return 1;
@@ -707,14 +734,15 @@ static void oq_close(VkExec *ex) {
 
 int vk_exec_oq_scan_draw(void) {
     if (!oq_counting || oq_open >= 0) return -1;
-    uint32_t q = oq_next % OQ_N;
+    uint32_t q = oq_next % oq_n;
     if (__atomic_load_n(&oq_busy[q], __ATOMIC_ACQUIRE)) {
         warn_once(W_QUERY, "occlusion query ring full: draws left uncounted");
-        oq_lost = 1;
+        oq_lost = 1, oqr_uncounted++;
         return -1;
     }
     oq_busy[q] = 1;
     oq_next++;
+    oqr_take();
     oq_open = (int)q;
     return (int)q;
 }
@@ -748,14 +776,15 @@ void vk_exec_oq_draw(VkExec *ex) {
     if (oq_counting && vk_oqlog_on())   // DEBUG-OQLOG
         rt_log("OQ draw f %llu open %d", (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), oq_open);
     if (!oq_counting || oq_open >= 0) return;
-    uint32_t q = oq_next % OQ_N;
+    uint32_t q = oq_next % oq_n;
     if (__atomic_load_n(&oq_busy[q], __ATOMIC_ACQUIRE)) {
         warn_once(W_QUERY, "occlusion query ring full: draws left uncounted");
-        oq_lost = 1;
+        oq_lost = 1, oqr_uncounted++;
         return;
     }
     oq_busy[q] = 1;
     oq_next++;
+    oqr_take();
     vkCmdBeginQuery(ex->cb, oq_pool, q, oq_flags);
     ex->recorded++;
     oq_open = (int)q;
@@ -815,13 +844,15 @@ void vk_exec_xfer_shutdown(void) {
 // OoT brackets every object of its depth pre-pass with a reset and a report: about 6,700 segments a frame. Each
 // used to read its slots and host-reset them with driver calls of its own, 0.8 ms on the completion thread before the
 // frame's fence could be reported done, which the present waits for. Now the first segment handled after a submission's
-// flush reads the whole pool once (the fence has passed: every query of the submission is final), the segments take
+// flush reads the pool once (the fence has passed: every query of the submission is final), the segments take
 // their counts from that copy, and the slots read go back to the ring together, in runs, when the submission's flush
-// callback comes (vk_exec_oq_submit_end queues it behind the submission's segments).
-static uint64_t oq_res[OQ_N][2];   // completion thread: count and availability per slot, as of the read
-static int oq_res_ok;
-static uint8_t oq_read[OQ_N];      // completion thread: slots read and not yet reset
+// callback comes (vk_exec_oq_submit_end queues it behind the submission's segments). The copy is read OQ_BLK slots at a
+// time, a block when a segment first needs one of its slots: a larger ring costs no larger read.
+static uint64_t oq_res[OQ_MAX][2];   // completion thread: count and availability per slot, as of the read
+static uint8_t oq_res_ok[OQ_MAX / OQ_BLK];   // completion thread: the block was read since the last flush
+static uint8_t oq_read[OQ_MAX];      // completion thread: slots read and not yet reset
 static uint32_t oq_nread;
+static uint32_t oq_read_lo = UINT32_MAX, oq_read_hi;   // completion thread: the slots read lie in [lo, hi]
 static uint32_t oq_queued;         // replay: segments queued since the last flush callback
 
 // DEBUG-OQSTAT (REKARINA_OQSTAT=1): per submission, how many samples-passed reports came out zero and how many queries
@@ -838,20 +869,38 @@ static void oq_flush(void) {
         oqstat_rep = oqstat_rep0 = oqstat_q = oqstat_q0 = oqstat_na = 0;
     }
     VkDevice dev = vk_ctx()->device;
-    for (uint32_t i = 0; i < OQ_N && oq_nread;) {
+    for (uint32_t i = oq_read_lo; i <= oq_read_hi && i < oq_n && oq_nread;) {
         if (!oq_read[i]) { i++; continue; }
         uint32_t j = i;
-        while (j < OQ_N && oq_read[j]) j++;
+        while (j < oq_n && oq_read[j]) j++;
         vkResetQueryPool(dev, oq_pool, i, j - i);
         for (uint32_t k = i; k < j; k++) oq_read[k] = 0, oq_nread--, __atomic_store_n(&oq_busy[k], 0, __ATOMIC_RELEASE);
+        if (oqr_on > 0) __atomic_sub_fetch(&oqr_inuse, (int32_t)(j - i), __ATOMIC_RELAXED);
         i = j;
     }
-    oq_res_ok = 0;
+    oq_read_lo = UINT32_MAX, oq_read_hi = 0;
+    memset(oq_res_ok, 0, sizeof oq_res_ok);
 }
 static void oq_flush_cb(void *arg) { (void)arg; oq_flush(); }
 
 // vk_exec.c, at the end of a submission's recording: the slots its segments read are reset behind them.
 void vk_exec_oq_submit_end(uint64_t fence) {
+    if (oqr_on > 0) {   // DEBUG-OQRING
+        uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        if (!oqr_frame0) oqr_frame0 = f;
+        if (f >= oqr_frame0 + 600) {
+            uint64_t z = __atomic_load_n(&oqr_zero, __ATOMIC_RELAXED), dr = vk_exec_frame.draws_seen;
+            static uint64_t z0, dr0;
+            rt_log("OQRING frames %llu-%llu: reports %llu (%.1f a frame), %llu of them with a draw left uncounted, %llu came "
+                   "out 0; draws that found the ring full %llu; slots handed out %llu, at most %d in use of %u; the game's "
+                   "draws %.1f a frame", (unsigned long long)oqr_frame0, (unsigned long long)f,
+                   (unsigned long long)oqr_reports, (double)oqr_reports / (double)(f - oqr_frame0),
+                   (unsigned long long)oqr_lost, (unsigned long long)(z - z0), (unsigned long long)oqr_uncounted,
+                   (unsigned long long)oqr_slots, (int)oqr_peak, oq_n, (double)(dr - dr0) / (double)(f - oqr_frame0));
+            z0 = z, dr0 = dr, oqr_frame0 = f, oqr_reports = oqr_lost = oqr_uncounted = oqr_slots = 0;
+            __atomic_store_n(&oqr_peak, __atomic_load_n(&oqr_inuse, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+        }
+    }
     oq_batch_flush(fence);
     if (!oq_queued) return;
     oq_queued = 0;
@@ -860,32 +909,38 @@ void vk_exec_oq_submit_end(uint64_t fence) {
 
 static void oq_seg_done(const OqSegment *s) {
     uint64_t sum = 0;
-    if (s->n && !oq_res_ok) {
-        // The fence has passed, so a query that is still unavailable will not become available: waiting would block the
-        // completion thread, and with it every later callback, for good. It counts as visible (one sample).
-        VkResult r = vkGetQueryPoolResults(vk_ctx()->device, oq_pool, 0, OQ_N, sizeof oq_res, oq_res, sizeof oq_res[0],
-                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-        if (r != VK_SUCCESS && r != VK_NOT_READY) {
-            vk_device_fault_report(r);
-            rt_fatal("vk: occlusion query results failed (%d)", (int)r);
-        }
-        oq_res_ok = 1;
-    }
     for (uint32_t i = 0; i < s->n; i++) {
-        uint32_t q = s->q[i];
+        uint32_t q = s->q[i], b = q / OQ_BLK;
+        if (!oq_res_ok[b]) {
+            // The fence has passed, so a query that is still unavailable will not become available: waiting would block
+            // the completion thread, and with it every later callback, for good. It counts as visible (one sample).
+            VkResult r = vkGetQueryPoolResults(vk_ctx()->device, oq_pool, b * OQ_BLK, OQ_BLK, sizeof oq_res[0] * OQ_BLK,
+                                               oq_res[b * OQ_BLK], sizeof oq_res[0],
+                                               VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            if (r != VK_SUCCESS && r != VK_NOT_READY) {
+                vk_device_fault_report(r);
+                rt_fatal("vk: occlusion query results failed (%d)", (int)r);
+            }
+            oq_res_ok[b] = 1;
+        }
         if (oqstat_on > 0) oqstat_q++, oqstat_q0 += oq_res[q][1] && !oq_res[q][0], oqstat_na += !oq_res[q][1];
         if (oq_res[q][1]) sum += oq_res[q][0];
         else {
             sum += 1;
             LOG_ONCE("vk: occlusion query slot %u not available after its fence, counted as visible", q);
         }
-        if (!oq_read[q]) oq_read[q] = 1, oq_nread++;
+        if (!oq_read[q]) {
+            oq_read[q] = 1, oq_nread++;
+            if (q < oq_read_lo) oq_read_lo = q;
+            if (q > oq_read_hi) oq_read_hi = q;
+        }
     }
-    if (oq_nread > OQ_N / 2) oq_flush();   // a submission without its flush callback must not starve the ring
+    if (oq_nread > oq_n / 2) oq_flush();   // a submission without its flush callback must not starve the ring
     if (s->reset) oq_count = 0;
     else {
         oq_count += sum;
         if (s->lost && !oq_count) oq_count = 1;
+        if (oqr_on > 0 && s->addr && !oq_count) oqr_zero++;   // (the completion thread alone writes it)
         if (oqstat_on > 0 && s->addr) oqstat_rep++, oqstat_rep0 += !oq_count;
         {   // DEBUG: REKARINA_OQ_FORCE=<n>: the game reads at least n samples for every report (its CPU culling sees all visible)
             static long force = -1;
@@ -953,6 +1008,7 @@ static void oq_segment(VkExec *ex, uint64_t addr, int reset, uint64_t seq) {
     OqSegment *s = (OqSegment *)(void *)(oq_batch->data + oq_batch->bytes);
     oq_batch->bytes += (uint32_t)need;
     s->addr = addr, s->seq = seq, s->reset = reset, s->lost = oq_lost, s->n = oq_nseg;
+    if (!reset && oqr_on > 0) oqr_reports++, oqr_lost += oq_lost != 0;   // DEBUG-OQRING
     oq_last_n = oq_lost ? ~0u : oq_nseg, oq_last_q = oq_nseg ? oq_seg[0] : 0;
     memcpy(s->q, oq_seg, sizeof *s->q * oq_nseg);
     oq_nseg = 0, oq_lost = 0;
@@ -1054,12 +1110,22 @@ static int pred_ready(void) {
     }
     p_cond_begin = (PFN_vkCmdBeginConditionalRenderingEXT)vkGetDeviceProcAddr(c->device, "vkCmdBeginConditionalRenderingEXT");
     p_cond_end = (PFN_vkCmdEndConditionalRenderingEXT)vkGetDeviceProcAddr(c->device, "vkCmdEndConditionalRenderingEXT");
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = PRED_N * 4,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = PRED_N * 4 + 64,
                              .usage = VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
     if (!p_cond_begin || !p_cond_end || vmaCreateBuffer(c->vma, &bi, &ai, &pred_buf, &pred_alloc, NULL) != VK_SUCCESS) {
         rt_log("vk: conditional rendering predicates could not be set up: the CPU decides");
         return 0;
+    }
+    {   // DEBUG-CONDZERO: the words after the ring stay 0 (vk_exec_cond_begin)
+        VkCommandBuffer cb = vk_upload_begin();
+        vkCmdFillBuffer(cb, pred_buf, PRED_N * 4, 64, 0);
+        VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+        vkCmdPipelineBarrier2(cb, &di);
+        vk_upload_end();
     }
     rt_log("vk: samples-passed conditions of the same submission run on the GPU (VK_EXT_conditional_rendering)");
     pred_state = 1;
@@ -1069,10 +1135,39 @@ static int pred_ready(void) {
 static void pred_flush(VkExec *ex) {
     if (!npcq) return;
     // runs of consecutive slots into consecutive words go in one copy (the prepass's ~750 a frame are mostly one run)
+    // The copy does not wait for its queries on NVIDIA's driver (REKARINA_PRED_WAIT: 0 never waits, 1 always, unset:
+    // by the driver). With the WAIT bit the GPU waits for every query of the run to become available, and a query that
+    // was reset and never ended makes it wait without end: no bad address, no fault record, the device lost seconds
+    // later. That is the picture of the losses with video memory to spare (39 NVIDIA logs read on 2026-11-25: every
+    // one of the 14 without memory pressure has no fault address and stops at a part's start or in the scene pass's
+    // stretch, which this copy follows). No path that leaves a slot unwritten was found in the code, so whether this
+    // ends those losses is for the players who had them to tell. Without the bit the words are filled with 1 first (a
+    // draw whose query is not available is drawn), then the copy writes the queries that are available and leaves
+    // the others. On the RTX 5070 the queries are there either way: the 1440p tour of the field and the Market, wait /
+    // no wait / no wait / wait: 95.0 and 96.6 fps against 96.8 and 96.6 in the field, 98.2 and 100.2 against 98.2
+    // and 99.1 in the Market, the GPU's time a frame 9.53 and 9.55 ms against 9.46 and 9.50, 7.42 and 7.51 against
+    // 7.48 and 7.36 (more draws would show there). Since 2026-11-25 no driver waits: an RX 6600 player lost the device
+    // every time the camera turned to the mountain from the village, on 1.2.10 and rc.5, with the same picture as those
+    // NVIDIA losses (AMD's "No fault detected"; the last pass started, its end mark never written: this copy sits
+    // between the two, vk_exec.c vk_exec_pass_end), right after draws the replay left out or held for pipelines being
+    // built. The full barrier after the fill orders every query of the pass before the copy, so a query that ended is
+    // available to it without the wait.
+    static int pred_wait = -1;
+    if (pred_wait < 0) {
+        const char *pw = cfg_get("REKARINA_PRED_WAIT");
+        pred_wait = pw && *pw ? atoi(pw) != 0 : hw_pol.pred_wait;
+        rt_log("vk: predicate copies %s (REKARINA_PRED_WAIT)", pred_wait ? "wait for their queries"
+               : "do not wait for their queries: an unavailable one counts as visible");
+    }
     for (int i = 0, j; i < npcq; i = j) {
         for (j = i + 1; j < npcq && pcq[j].q == pcq[j - 1].q + 1 && pcq[j].off == pcq[j - 1].off + 4; j++) {}
+        if (!pred_wait) {
+            vkCmdFillBuffer(ex->cb, pred_buf, pcq[i].off, 4ull * (uint32_t)(j - i), 1);
+            ex->recorded++;
+            vk_exec_barrier(ex);   // the fill before the copy into the same words
+        }
         vkCmdCopyQueryPoolResults(ex->cb, oq_pool, pcq[i].q, (uint32_t)(j - i), pred_buf, pcq[i].off, 4,
-                                  VK_QUERY_RESULT_WAIT_BIT);
+                                  pred_wait ? VK_QUERY_RESULT_WAIT_BIT : 0);
         ex->recorded++;
     }
     for (int i = 0; i < npcq; i++) {
@@ -1112,10 +1207,29 @@ static void pred_note(VkExec *ex, unsigned k, int exact) {
     if (!ex->in_pass) pred_flush(ex);
 }
 
+// DEBUG-CONDZERO: REKARINA_COND_ZERO=mesh|nonmesh (a test): the mesh draws (or every other command) under a GPU render
+// condition read a word that is 0 instead of their predicate, so the GPU skips them all: whether a mesh draw the
+// condition skips stops AMD's GPU (the lost devices in the scene's draw stretch), against the same for ordinary draws.
+_Thread_local int vk_cond_mesh;
+static int cond_zero_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *e = cfg_env("REKARINA_COND_ZERO");
+        m = !e || !*e ? 0 : !strcmp(e, "mesh") ? 1 : !strcmp(e, "nonmesh") ? 2 : 0;
+        if (m) rt_log("vk: %s under a GPU render condition read a zero word: the GPU skips them (REKARINA_COND_ZERO, a test)",
+                      m == 1 ? "mesh draws" : "draws, clears and dispatches other than mesh draws");
+    }
+    return m;
+}
 void vk_exec_cond_begin(VkExec *ex) {
-    if (ex->gpu_cond)
-        rec_cond_begin(p_cond_begin, ex->cb, ex->gpu_cond_buf ? ex->gpu_cond_buf : pred_buf, ex->gpu_cond_off,
-                       ex->gpu_cond_flags), ex->recorded++;
+    if (!ex->gpu_cond) return;
+    int z = cond_zero_mode();
+    if (z && pred_buf && (z == 1) == (vk_cond_mesh != 0)) {
+        rec_cond_begin(p_cond_begin, ex->cb, pred_buf, PRED_N * 4, 0), ex->recorded++;
+        return;
+    }
+    rec_cond_begin(p_cond_begin, ex->cb, ex->gpu_cond_buf ? ex->gpu_cond_buf : pred_buf, ex->gpu_cond_off,
+                   ex->gpu_cond_flags), ex->recorded++;
 }
 void vk_exec_cond_end(VkExec *ex) {
     if (ex->gpu_cond) rec_cond_end(p_cond_end, ex->cb), ex->recorded++;
@@ -1332,6 +1446,7 @@ static int cond_enabled_(VkExec *ex, const p_render_cond *c, const char **why) {
             VkMemSpan m;
             if (vk_mem_resolve(c->addr, 4, &m) && !(m.offset & 3)) {
                 VK_MEM_PICK(m);   // the buffer GPU reads of this memory use (its VRAM mirror, synced for this submission)
+                VK_MEM_RANGE(m, 4);
                 ex->gpu_cond = 1, ex->gpu_cond_buf = m.buffer, ex->gpu_cond_off = (uint32_t)m.offset;
                 ex->gpu_cond_flags = c->mode == 0 ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0;
                 *why = "gpu-mem";
@@ -1460,6 +1575,7 @@ static int buffer_side(const VkExec *ex, const Sub *s, uint64_t addr, uint64_t *
         return 0;
     }
     VK_MEM_PICK(m);
+    VK_MEM_RANGE(m, *size);
     *span = m;
     *c = (VkBufferImageCopy){.bufferOffset = m.offset, .bufferRowLength = (uint32_t)(row / (uint64_t)s->bpb) * (uint32_t)s->bw,
 #ifdef GAME_NS2
@@ -1561,6 +1677,8 @@ static void copy_b2b(VkExec *ex, const p_copy_b2b *p) {
         if (n > d.avail) n = d.avail;
         VK_MEM_PICK(s);
         VK_MEM_PICK(d);
+        VK_MEM_RANGE(s, n);
+        VK_MEM_RANGE(d, n);
         if (s.buffer == d.buffer && s.offset < d.offset + n && d.offset < s.offset + n) {
             warn_once(W_OVERLAP, "buffer copy %#llx -> %#llx overlaps within one buffer: skipped",
                       (unsigned long long)p->src, (unsigned long long)p->dst);
@@ -1601,6 +1719,7 @@ static void clear_buf(VkExec *ex, const p_clear_buf *p) {
         if (!n) break;
         if (!started) vk_exec_pass_end(ex), vk_exec_barrier(ex), started = 1;
         VK_MEM_PICK(d);
+        VK_MEM_RANGE(d, n);
         vkCmdFillBuffer(ex->cb, d.buffer, d.offset, n, p->value);
         owned &= vk_mem_gpu_wrote(&d, n);
         ex->recorded++;
@@ -1625,6 +1744,32 @@ static int int_format(VkFormat f) {
     }
 }
 
+// A float clear (nvnCommandBufferClearTexture) of an integer texture: the console's clear unit scales each float by the
+// channel's range, 2^bits for unsigned and 2^(bits-1) for signed channels (yuzu's rasterizer Clear does the same with
+// the clear colour registers), here held to what the channel can store. OoT clears an RG16UI texture this way in play;
+// it was skipped before ("texture clear value kind ... does not match format 81"), so the texture kept older content.
+static void float_clear_to_int(VkFormat f, const float in[4], VkClearColorValue *out) {
+    int bits = 32, sgn = 0;
+    switch (f) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: sgn = 1; /* fall through */
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: bits = 8; break;
+    case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT: sgn = 1; /* fall through */
+    case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT: bits = 16; break;
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32A32_SINT: sgn = 1; break;
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32: bits = 10; break;   // alpha has 2 bits: held below
+    default: break;
+    }
+    for (int i = 0; i < 4; i++) {
+        int b = f == VK_FORMAT_A2B10G10R10_UINT_PACK32 && i == 3 ? 2 : bits;
+        double scale = sgn ? (double)(1ull << (b - 1)) : (double)(1ull << b);
+        double v = (double)in[i] * scale, lo = sgn ? -scale : 0.0, hi = scale - 1.0;
+        if (!(v >= lo)) v = lo;   // NaN too
+        if (v > hi) v = hi;
+        if (sgn) out->int32[i] = (int32_t)v;
+        else out->uint32[i] = (uint32_t)v;
+    }
+}
+
 // Whole levels only (vkCmdClear*Image has no rectangle); partial regions, channel masks and a view that reinterprets
 // the format are skipped (MacNativeGames does not replay them either, nvn_mtl.m).
 static void clear_tex(VkExec *ex, const p_clear_tex *p) {
@@ -1646,11 +1791,19 @@ static void clear_tex(VkExec *ex, const p_clear_tex *p) {
     if (img->aspect & VK_IMAGE_ASPECT_COLOR_BIT) {
         rng.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         VkClearColorValue cv;
-        if (int_format(img->format) != (p->is_uint != 0)) {
+        if (p->is_uint && !int_format(img->format)) {
             warn_once(W_CLEAR, "texture clear value kind (uint %d) does not match format %d: skipped", p->is_uint, (int)img->format);
             return;
         }
         memcpy(&cv, &p->c, sizeof cv);
+        if (!p->is_uint && int_format(img->format)) {
+            float_clear_to_int(img->format, p->c.f, &cv);
+            static volatile int32_t n_logged;
+            if (plat_inc32(&n_logged) <= 3)
+                rt_log("vk: a float clear of an integer texture (%ux%u format %d, %g %g %g %g) clears to %u %u %u %u",
+                       img->width, img->height, (int)img->format, p->c.f[0], p->c.f[1], p->c.f[2], p->c.f[3], cv.uint32[0],
+                       cv.uint32[1], cv.uint32[2], cv.uint32[3]);
+        }
         vk_exec_pass_end(ex);
         vk_exec_barrier(ex);
         vkCmdClearColorImage(ex->cb, img->image, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rng);

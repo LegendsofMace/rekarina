@@ -3,11 +3,12 @@
 The player's whole path in one window: choose the folder with the OoT dump, choose where the game goes,
 press Start, watch the steps, press Play. Once the game is built the window opens on its home screen instead: Play, the
 mods (a page of its own: the list of the mods folder with a switch per mod, their order, adding and taking out, and the
-rebuild a mod's code patch asks for; mods.py), the saves (a page that lists the saves of this game found in the
-emulators' and the other ports' folders and copies one into the game folder, keeping the one it replaces; saves.py), the
-settings file, the game's folder, the way back to the form for a rebuild, and three lines about this machine: the
-graphics card the setup found and the first settings it chose for it (components.py), the optional libraries that are
-still missing with a Retry, and whether a newer Rekarina is out, with Update now and its release notes (update.py).
+rebuild a mod's code patch asks for; mods.py), the saves (a page of the game folder's playthroughs, to switch between
+them and start a new one, the game's own backups of the save, and the saves of this game found in the emulators' and
+the other ports' folders, copied into the game folder keeping the one they replace; saves.py), the settings file, the
+game's folder, the way back to the form for a rebuild, and three lines about this machine: the graphics card the setup
+found and the first settings it chose for it (components.py), the optional libraries that are still missing with a
+Retry, and whether a newer Rekarina is out, with Update now and its release notes (update.py).
 The folders are remembered between runs (launcher.json in the user's application data). A front end over
 `python -m installer.oot` (oot.py), built on the TotK window (gui.py: the run of the setup, the
 language switch and the event model are its); this file adds the home screen, the launcher's own jobs (the update, the
@@ -20,7 +21,7 @@ white cursor. The keyboard works as in the game's menus: on the drawn screens th
 over the plates and Enter or the space bar presses the one it is on; on the form and the finish screen Tab walks the
 fields and buttons, Enter presses the button it is on (in a field: Start) and Esc goes back. On the Mods page Up and
 Down walk the list, Enter or the space bar switches the mod, Left, Right and Tab reach the plates; the Saves page
-works the same way, with Enter bringing the chosen save in.
+works the same way, with Enter acting on the chosen row (Switch, Restore, Import).
 
     --lang <code>                window language, one of guilogic.UI_LANGUAGES (default: the Windows display language)
     --game DIR --dest DIR        fill the form (a shortcut or a test)
@@ -48,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import components, eta, ini, mods, net, oot, saves, setup_report, shaderjob, uninstall, update
+from . import components, eta, fgmod, ini, mods, net, oot, saves, setup_report, shaderjob, uninstall, update
 from . import shots as screenshots
 from . import state as statefile
 from tkinter import font as tkfont
@@ -61,53 +62,60 @@ from .guilogic import UI_LANGUAGES, Model, amount, describe_event, parse_line, s
 # of the file only names a colour, a font ('RekText', 'RekTitle', ...) or a style ('Go.TButton', 'Row.TLabel', ...) of
 # it, so a new look is a change to this block alone.
 #
-# The window takes its look from the game's own system menu, as the in-game settings menu does (runtime/ui/menu.cpp):
-# a brown band across the top with the logo, dark wood behind everything, khaki plates for what the player presses,
-# amber for the one thing to press next and for progress, a dark inset for values, a parchment sheet for what is read.
-# The colours are the menu's own (menu.cpp layout_menu, option_rows.cpp): the same numbers under the same names.
-SHEET_X, SHEET_TEXT, SHEET_BOTTOM = 374, 676, 622   # the text column of the home screen's sheet, in the stage's pixels
-WOOD = '#120b06'                                       # the window behind the picture
-PANEL, PANEL_EDGE = '#2a1d12', '#46341f'               # the menu's panel and its edge: the form and the finish screen
-DESC = '#312318'                                       # the menu's description plate: a notice (the total line's picture)
-BAND = '#5f4c33'                                       # the band, where the toolkit has to paint a piece of it
-ROW, ROW_HOT, ROW_EDGE = '#6f5a35', '#7c663e', '#8c7648'   # kRow, kRowHot, kRowEdge: a plate, under the pointer, its edge
-INSET, INSET_HOT = '#1e1a12', '#2c261b'                # kInset: the value cell of a row, entry fields; under the pointer
-AMBER, AMBER_HOT, AMBER_EDGE = '#d08c1e', '#e0a030', '#f0b84a'   # between kAmberTop and kAmberBottom
-CREAM, SOFT, DIM = '#f6efd6', '#d9cfae', '#beb496'     # kMenuCream; kMenuDim: small print; a row that waits
-OFF_PLATE, OFF_TEXT = '#3a2f1e', '#8a7f66'             # a button that cannot be pressed now
-PLATE_SHADE, AMBER_SHADE = '#3f3119', '#8a5a12'        # the soft shadow under a plate's text (the menu's row labels)
-INK, INK_DIM, INK_WARN, SHEET_LINE = '#3a2a18', '#5a4424', '#7a2f0c', '#7d6234'   # on the parchment sheet
-DONE_TEXT, RED, NOTE = '#cfe3a8', '#ff8a7a', '#ffd27a'   # NOTE is kMenuNote
-FORM_W, FINISH_W, PANEL_PAD = 880, 720, 24             # the panel's width on the form and on the finish screen
+# The look is the "night forest" of the 2.0 redesign (design/redesign-2.0): our painting of a forest clearing at night
+# with a clay ocarina behind everything, dark glass over it for what is pressed and read, amber for the one thing to
+# press next and for progress, cream text, and the in-game menu's white cursor with its pale glow. The pictures are
+# tools/make_launcher_art.py's; the colours below are theirs, for what the toolkit paints itself (the form, the finish
+# screen, the log).
+NIGHT = '#0b100c'                                      # the window behind the picture
+PANEL, PANEL_EDGE = '#111813', '#2c382d'               # dark glass: the form's and the finish screen's panel and its edge
+DESC = '#18201a'                                       # a notice on the panel (the total line's picture)
+BAND = '#0f1510'                                       # the top bar, where the toolkit has to paint a piece of it
+ROW, ROW_HOT, ROW_EDGE = '#18211a', '#223024', '#36463a'   # a row of the form, under the pointer, its edge
+INSET, INSET_HOT = '#080b09', '#131a15'                # the value cell of a row, entry fields; under the pointer
+AMBER, AMBER_HOT, AMBER_EDGE = '#eea43a', '#f6b553', '#f5c06a'
+ON_AMBER = '#1f1406'                                   # text on amber
+AMBER_DEEP = '#9a6418'                                 # amber under cream text: a running step's bar, a selection
+CREAM, SOFT, DIM = '#e8dbbd', '#cfc8ae', '#9d9a84'     # the ocarina's cream; small print; what waits
+MOSS = '#a7c08c'                                       # ready, done
+OFF_PLATE, OFF_TEXT = '#141a15', '#6f6c5c'             # a button that cannot be pressed now
+PLATE_SHADE = '#050806'                                # the soft shadow under a plate's text
+DONE_TEXT, RED, NOTE = MOSS, '#e7a08f', AMBER
+FORM_W, FINISH_W, PANEL_PAD = 880, 860, 24             # the panel's width on the form and on the finish screen
 WRAP = FORM_W - 2 * PANEL_PAD - 4                      # the width text is wrapped to on the form, in pixels
 FINISH_WRAP = FINISH_W - 2 * PANEL_PAD - 4
 
-# The typeface is the menu's too: Roboto Medium, loaded from the runtime's sources (a release carries them, the setup
-# compiles them) for this process alone. It has one weight, so nothing is set in bold with it: Windows would smear a
-# bold out of it. A language it has no letters for takes the Windows interface face of its script, which has a bold.
-MENU_FONT = 'Roboto Medium'
-MENU_FONT_FILE = ('ui', 'fonts', 'Roboto-Medium.ttf')   # under runtime/
+# The typefaces are Alegreya Sans for what is read and Alegreya SC for titles and what is pressed (SIL Open Font
+# License, runtime/ui/fonts/LICENSE-Alegreya.txt), loaded from the runtime's sources (a release carries them) for this
+# process alone. A language they have no letters for takes the Windows interface face of its script. Off Windows a
+# process cannot load a font file of its own: the window takes the system's faces there.
+TEXT_FONT, TEXT_FONT_MEDIUM, HEAD_FONT = 'Alegreya Sans', 'Alegreya Sans Medium', 'Alegreya SC ExtraBold'
+FONT_FILES = ('AlegreyaSans-Regular.ttf', 'AlegreyaSans-Medium.ttf', 'AlegreyaSans-Bold.ttf', 'AlegreyaSC-ExtraBold.ttf')
+FONT_DIR = ('ui', 'fonts')   # under runtime/
 SCRIPT_FONTS = {'ja': 'Yu Gothic UI', 'ko': 'Malgun Gothic', 'zh-Hans': 'Microsoft YaHei UI',
                 'zh-Hant': 'Microsoft JhengHei UI'}
-# name: (points, set in bold where the face has one, the heading face)
-FONTS = {'RekText': (10, False, False), 'RekSmall': (9, False, False), 'RekBody': (11, False, False),
-         'RekStrong': (10, True, False), 'RekPlate': (11, True, False), 'RekPlay': (19, True, False),
-         'RekTitle': (19, True, True), 'RekTitleSmall': (14, True, True), 'RekHead': (15, True, True)}
-HEAD_FONT = 'Georgia'           # screen titles: a bold serif beside the logo's
+# name: (points, set in bold, the heading face)
+FONTS = {'RekText': (11, False, False), 'RekSmall': (10, False, False), 'RekBody': (12, False, False),
+         'RekStrong': (11, True, False), 'RekPlate': (13, False, True), 'RekPlay': (19, False, True),
+         'RekTitle': (19, False, True), 'RekTitleSmall': (15, False, True), 'RekHead': (17, False, True),
+         'RekHero': (34, False, True), 'RekNav': (13, False, True)}
 MARK_FONT = 'Segoe UI Symbol'   # the step marks (gui.py GLYPH): named, or Tk takes them from whatever face it finds first
 
 
 def load_menu_font(runtime):
-    """Make the menu's typeface known to this process (Windows: a private font, gone with the process). True when
-    it can be used."""
-    path = Path(runtime).joinpath(*MENU_FONT_FILE)
-    if os.name != 'nt' or not path.is_file():
+    """Make the window's typefaces known to this process (Windows: private fonts, gone with the process). True when
+    they can be used."""
+    if os.name != 'nt':
         return False
-    try:
-        import ctypes
-        return ctypes.windll.gdi32.AddFontResourceExW(str(path), 0x10, 0) > 0   # FR_PRIVATE
-    except (OSError, AttributeError):
-        return False
+    ok = True
+    for name in FONT_FILES:
+        path = Path(runtime).joinpath(*FONT_DIR, name)
+        try:
+            import ctypes
+            ok = path.is_file() and ctypes.windll.gdi32.AddFontResourceExW(str(path), 0x10, 0) > 0 and ok   # FR_PRIVATE
+        except (OSError, AttributeError):
+            ok = False
+    return ok
 
 
 def set_fonts(root, lang, menu_font, base):
@@ -116,28 +124,77 @@ def set_fonts(root, lang, menu_font, base):
     keeps it (Tk drops a named font nobody holds)."""
     known = set(tkfont.families(root))
     script = SCRIPT_FONTS.get(lang)
-    if script and script in known:
-        family, heavy, head = script, True, script
-    elif menu_font and not script:
-        family, heavy, head = MENU_FONT, False, HEAD_FONT if HEAD_FONT in known else MENU_FONT
-    else:
-        family, heavy, head = base, True, HEAD_FONT if HEAD_FONT in known and not script else base
+    if script and script in known:          # Japanese, Korean, Chinese: the script's own face for everything
+        text, strong, head, head_weight = script, script, script, 'bold'
+    elif menu_font and TEXT_FONT in known:  # Alegreya, loaded from the runtime's sources
+        text = TEXT_FONT_MEDIUM if TEXT_FONT_MEDIUM in known else TEXT_FONT
+        strong, head, head_weight = TEXT_FONT, HEAD_FONT if HEAD_FONT in known else TEXT_FONT, 'normal'
+    else:                                   # the system's faces (Linux, or the files are missing)
+        serif = next((f for f in ('DejaVu Serif', 'Georgia', 'Noto Serif') if f in known), base)
+        text, strong, head, head_weight = base, base, serif, 'bold'
     fonts = {}
     marks = MARK_FONT if MARK_FONT in known else base
-    for name, (size, strong, heading) in list(FONTS.items()) + [('RekMark', (11, False, None))]:
-        face = marks if heading is None else head if heading else family
-        options = {'family': face, 'size': size, 'weight': 'bold' if strong and (heavy or face != MENU_FONT) else 'normal'}
-        try:
-            fonts[name] = tkfont.nametofont(name, root=root)
-            fonts[name].configure(**options)
-        except tk.TclError:
-            fonts[name] = tkfont.Font(root=root, name=name, **options)
+    # The objects that made the fonts stay with the window: a tkinter Font made by name deletes its Tk font when it is
+    # collected, so the first call's objects, dropped when a language switch replaced the caller's dict with objects
+    # found by name, took the fonts out of Tk with them, and the next lookup by name failed ("named font RekText does
+    # not already exist": the launcher closed at a language switch on Linux, a tester's rc.30, 2026-11-29).
+    held = getattr(root, '_rek_fonts', None)
+    if held is None:
+        held = root._rek_fonts = {}
+    for name, (size, bold, heading) in list(FONTS.items()) + [('RekMark', (11, False, None))]:
+        if heading is None:
+            options = {'family': marks, 'size': size, 'weight': 'normal'}
+        elif heading:
+            options = {'family': head, 'size': size, 'weight': head_weight}
+        else:
+            options = {'family': strong if bold else text, 'size': size, 'weight': 'bold' if bold else 'normal'}
+        font = held.get(name)
+        if font is not None:
+            try:
+                font.configure(**options)
+            except tk.TclError:   # gone from Tk all the same: made again below
+                font = None
+        if font is None:
+            try:
+                font = tkfont.nametofont(name, root=root)
+                font.configure(**options)
+            except tk.TclError:
+                font = tkfont.Font(root=root, name=name, **options)
+            held[name] = font
+        fonts[name] = font
     return fonts
+
+
+def text_lift(root, font):
+    """How many pixels a one-line text in `font` set by its middle (a canvas text anchored 'w', 'e' or 'center'; the
+    text of a ttk field or button, which ttk sets the same way) has to go up for its letters to look centred on that
+    middle. Tk centres the line's whole height on it, the part under the baseline (the descent) included, and
+    Alegreya's descent is deep: its letters came out 2 pixels low at the text's sizes and 3 at the larger ones, under
+    the middle of the plate, the row or the picture beside them. The letters' optical middle is taken halfway between
+    the middles of the capitals and of the small letters: 0.3 of the size above the baseline, as measured on the
+    window's pictures of Alegreya (its drawn capitals and small letters come out a little taller than the font's 0.64
+    and 0.46 em say) and as the system's faces give it (about 0.7 and 0.5 em)."""
+    f = tkfont.nametofont(font, root=root)
+    ascent, descent = f.metrics('ascent'), f.metrics('descent')
+    size = f.actual('size')
+    px = -size if size < 0 else size * root.winfo_fpixels('1p')
+    return max(0, round(ascent - (ascent + descent) // 2 - 0.3 * px))
+
+
+def lift_field_text(root):
+    """The text of the fields, the drop-downs and the Browse cells up by its font's text_lift, as the canvas's text:
+    ttk sets it in the middle of what the padding leaves, descent included. The padding's top gives the lift to its
+    bottom, so a field keeps its height. Again after the fonts change (a language with its own face)."""
+    s = ttk.Style(root)
+    t = text_lift(root, 'RekText')
+    for style in ('TEntry', 'TCombobox'):
+        s.configure(style, padding=(8, 5 - t, 8, 5 + t))
+    s.configure('Cell.TButton', padding=(12, max(0, 2 - t), 12, 2 + t))
 
 
 def theme(root):
     """ttk's clam theme recoloured; the native Windows theme draws its own buttons and takes no colours."""
-    root.configure(background=WOOD)
+    root.configure(background=NIGHT)
     s = ttk.Style(root)
     s.theme_use('clam')
     s.configure('.', background=PANEL, foreground=CREAM, fieldbackground=INSET, bordercolor=ROW_EDGE, lightcolor=ROW_EDGE,
@@ -161,7 +218,10 @@ def theme(root):
     s.configure('Row.TLabel', background=ROW, foreground=CREAM, font='RekBody')
     s.map('Row.TLabel', background=[('user1', ROW_HOT)])
     s.configure('TEntry', fieldbackground=INSET, foreground=CREAM, insertcolor=CREAM, bordercolor=INSET, lightcolor=INSET,
-                darkcolor=INSET, selectbackground=AMBER, selectforeground=CREAM, padding=(8, 5))
+                darkcolor=INSET, selectbackground=AMBER_DEEP, selectforeground=CREAM, padding=(8, 5))
+    # Tk's own file and folder dialogs on Linux draw their list of folders in the colours of a Treeview (tk iconlist.tcl):
+    # its text took the window's cream and stayed on Treeview's white field, unreadable (a tester's rc.30, 2026-11-29).
+    s.configure('Treeview', background=INSET, fieldbackground=INSET, foreground=CREAM)
     s.map('TEntry', fieldbackground=[('user1', INSET_HOT)], bordercolor=[('focus', CREAM), ('user1', INSET_HOT)],
           lightcolor=[('user1', INSET_HOT), ('focus', INSET)], darkcolor=[('user1', INSET_HOT), ('focus', INSET)])
     # a drop-down: the same dark cell, its arrow on the cell's own colour. Lighter under the pointer as one cell: ttk's
@@ -180,7 +240,7 @@ def theme(root):
     s.map('Band.TCombobox', bordercolor=[('focus', CREAM)])
     # the plates: the game's "Save / Load / Settings" buttons
     s.configure('TButton', background=ROW, foreground=CREAM, bordercolor=ROW_EDGE, lightcolor=ROW, darkcolor=ROW,
-                font='RekStrong', padding=(18, 8))
+                font='RekStrong', padding=(14, 8))
     s.map('TButton', background=[('disabled', OFF_PLATE), ('pressed', '#5c4a2c'), ('active', ROW_HOT)],
           lightcolor=[('disabled', OFF_PLATE), ('pressed', '#5c4a2c'), ('active', ROW_HOT)],
           darkcolor=[('disabled', OFF_PLATE), ('pressed', '#5c4a2c'), ('active', ROW_HOT)],
@@ -204,26 +264,47 @@ def theme(root):
     s.map('Vertical.TScrollbar', background=[('active', ROW_HOT)], lightcolor=[('active', ROW_HOT)],
           darkcolor=[('active', ROW_HOT)])
     # the drop-down list of a combobox is a plain Tk listbox
-    for option, value in (('background', INSET), ('foreground', CREAM), ('selectBackground', AMBER),
+    for option, value in (('background', INSET), ('foreground', CREAM), ('selectBackground', AMBER_DEEP),
                           ('selectForeground', CREAM), ('font', 'RekText'), ('borderWidth', 0), ('relief', 'flat'),
                           ('activeStyle', 'none'), ('highlightThickness', 1), ('highlightBackground', ROW_EDGE),
                           ('highlightColor', ROW_EDGE)):
         root.option_add('*TCombobox*Listbox.' + option, value)
     # Enter presses the button the keyboard is on, as it does in the game's menus (the toolkit's own key is the space)
-    root.bind_class('TButton', '<Return>', lambda e: e.widget.invoke())
-    root.bind_class('TButton', '<KP_Enter>', lambda e: e.widget.invoke())
+    # (e.widget can be a widget's name instead of the widget when the key reaches a window the toolkit made itself: then
+    # there is nothing to press)
+    root.bind_class('TButton', '<Return>', lambda e: getattr(e.widget, 'invoke', lambda: None)())
+    root.bind_class('TButton', '<KP_Enter>', lambda e: getattr(e.widget, 'invoke', lambda: None)())
 
 
 # The prepared textures' size on disk, C's estimate (tools/oot_prepare_textures.py --estimate) until a full run measures it
 TEXTURES_GIB = 12
 
-STAGE_W, STAGE_H, BAND_H = 1120, 700, 62   # the window's picture (tools/make_launcher_art.py) and its band
+STAGE_W, STAGE_H, BAND_H = 1120, 700, 62
+BG_W, BG_H = 1920, 1200   # the painting behind the window (tools/make_launcher_art.py BIG_W, BIG_H)   # the window's picture (tools/make_launcher_art.py) and its band
 ART = Path(__file__).resolve().parent / 'art'
 
 
 def plate_image(src, width):
-    """The strip src cut to width: its left part, then its last pixels as the right edge."""
-    h, sw, cap = src.height(), src.width(), 6
+    """The strip src cut to width: its left part, then its last pixels (its rounded right end) as the right edge. Wider
+    than the strip, a band of its middle is repeated between them (as tall_plate does downwards): the strip's own width
+    had capped it, and a list measured for wider letters (the system's faces on Linux) ran past its 380-pixel
+    background."""
+    h, sw, cap = src.height(), src.width(), 20   # the cap keeps the rounded corners whole
+    width = max(cap * 2, int(width))
+    img = tk.PhotoImage(width=width, height=h)
+    if width <= sw:
+        img.tk.call(img, 'copy', src, '-from', 0, 0, width - cap, h, '-to', 0, 0)
+    else:
+        band = max(cap, sw // 3)
+        img.tk.call(img, 'copy', src, '-from', 0, 0, sw - cap, h, '-to', 0, 0)
+        img.tk.call(img, 'copy', src, '-from', (sw - band) // 2, 0, (sw + band) // 2, h, '-to', sw - cap, 0, width - cap, h)
+    img.tk.call(img, 'copy', src, '-from', sw - cap, 0, sw, h, '-to', width - cap, 0)
+    return img
+
+
+def bar_image(src, width, cap=3):
+    """A progress bar's fill `width` pixels long, its round right end kept (as plate_image, with a small cap)."""
+    h, sw = src.height(), src.width()
     width = max(cap * 2, min(int(width), sw))
     img = tk.PhotoImage(width=width, height=h)
     img.tk.call(img, 'copy', src, '-from', 0, 0, width - cap, h, '-to', 0, 0)
@@ -281,31 +362,105 @@ class StageText:
 
 
 class Plate:
-    """A button drawn on the stage: a plate cut from a strip (kind: 'plate46', 'plate40', 'play76', 'go40') with its
-    text over it, lighter under the pointer, one pixel lower while the mouse button is down on it; it acts when the
-    button is let go over it, as a button does. The keyboard reaches it through the window's cursor
+    """A button drawn on the stage: a plate cut from a strip (kind: 'plate46', 'plate40', 'play', 'go40', 'nav',
+    'navon', 'item', 'wc', 'wcx') with its text over it and, where given, a small picture before the text (icon: the
+    art's name of it); lighter under the pointer, one pixel lower while the mouse button is down on it; it acts when the
+    button is let go over it, as a button does. align 'left' sets the text from the left edge, after the picture (the
+    rows of a list that opens), else picture and text sit in the middle together. A plate whose action its picture
+    says (give_icon with only: up, down, delete, rename, the folder, back) shows the picture alone, square, and its
+    text becomes its tip, shown over it while the pointer or the window's cursor is on it (RekarinaApp.show_tip). A
+    button's picture comes in the plate's colours: cream on glass, dark on amber, dim while it cannot be pressed (the
+    art's 'b-' pictures and their '-dark' and '-off'). The keyboard reaches it through the window's cursor
     (RekarinaApp.move_cursor). It answers what the window asks of a ttk button: configure(text=), cget('text') and
     state(['disabled'] or ['!disabled'])."""
 
-    def __init__(self, app, kind, width, command, font, tags=()):
+    AMBER_KINDS = ('play', 'go40')
+
+    def __init__(self, app, kind, width, command, font, tags=(), icon=None, align='center'):
         self.app, self.canvas, self.kind, self.command, self.font = app, app.stage, kind, command, font
         self.enabled, self.x, self.y, self.width, self.shown = True, 0, 0, 0, True
         self.inside = self.down = False
-        self.shade_fill = AMBER_SHADE if kind in ('play76', 'go40') else PLATE_SHADE
+        self.amber = kind in self.AMBER_KINDS
+        self.align, self.tags = align, tags
+        self.only_icon, self.tip, self.icon_name = False, '', None
         self.image = self.canvas.create_image(0, 0, anchor='nw', tags=tags)
-        self.shade = self.canvas.create_text(0, 0, fill=self.shade_fill, font=font, tags=tags)
-        self.label = self.canvas.create_text(0, 0, fill=CREAM, font=font, tags=tags)
+        self.shade = self.canvas.create_text(0, 0, fill='' if self.amber else PLATE_SHADE, font=font, tags=tags)
+        self.label = self.canvas.create_text(0, 0, fill=ON_AMBER if self.amber else CREAM, font=font, tags=tags)
+        self.icon = None
         for item in (self.image, self.shade, self.label):
-            self.canvas.tag_bind(item, '<Enter>', lambda _e: self.hover(True))
-            self.canvas.tag_bind(item, '<Leave>', lambda _e: self.hover(False))
-            self.canvas.tag_bind(item, '<Button-1>', lambda e: self.press(True, e))
-            self.canvas.tag_bind(item, '<ButtonRelease-1>', lambda e: self.press(False, e))
+            self.bind_item(item)
+        if icon:
+            self.give_icon(icon)
         app.plates_made.append(self)
         self.resize(width)
+
+    def bind_item(self, item):
+        self.canvas.tag_bind(item, '<Enter>', lambda _e: self.hover(True))
+        self.canvas.tag_bind(item, '<Leave>', lambda _e: self.hover(False))
+        self.canvas.tag_bind(item, '<Button-1>', lambda e: self.press(True, e))
+        self.canvas.tag_bind(item, '<ButtonRelease-1>', lambda e: self.press(False, e))
+
+    def give_icon(self, name, only=False):
+        """The picture `name` before the text; with only, in the text's place (the text then is the plate's tip)."""
+        if self.icon is None:
+            self.icon = self.canvas.create_image(0, 0, anchor='w', tags=self.tags,
+                                                 state=self.canvas.itemcget(self.image, 'state') or 'normal')
+            self.bind_item(self.icon)
+        if only and not self.only_icon:
+            self.only_icon, self.tip = True, self.canvas.itemcget(self.label, 'text')
+            for item in (self.shade, self.label):
+                self.canvas.itemconfigure(item, text='')
+        self.set_icon(name)
+        if not hasattr(self, 'pictures'):   # given while the plate is made: its first resize places it
+            return self
+        if self.only_icon:
+            self.width = 0   # square: resize at the plate's height
+            self.resize(self.height)
+        else:
+            self.place(self.x, self.y)
+        return self
 
     @property
     def height(self):
         return self.pictures[0].height()
+
+    def set_kind(self, kind, font=None):
+        """Another strip (and font) for the same button: the finish screen's Play is amber only after a run that
+        worked."""
+        if kind != self.kind or (font and font != self.font):
+            self.kind, self.amber, self.width = kind, kind in self.AMBER_KINDS, 0
+            self.paint_icon()
+            if font:
+                self.font = font
+                for item in (self.shade, self.label):
+                    self.canvas.itemconfigure(item, font=font)
+            self.state(['!disabled' if self.enabled else 'disabled'])
+
+    def instate(self, flags):
+        """As a ttk button's: True when every flag holds ('disabled', '!disabled')."""
+        for flag in flags:
+            if (flag == 'disabled' and self.enabled) or (flag == '!disabled' and not self.enabled):
+                return False
+        return True
+
+    def focus_set(self):
+        self.app.stage.focus_set()
+        self.app.set_cursor(self)
+
+    def set_icon(self, name):
+        self.icon_name = name
+        self.paint_icon()
+
+    def paint_icon(self):
+        """The picture in the plate's colours: dark on amber, dim while it cannot be pressed (where the art has them)."""
+        if self.icon is None or self.icon_name is None:
+            return
+        name = self.icon_name
+        for variant in (('-off',) if not self.enabled else ()) + (('-dark',) if self.amber else ()):
+            if name + variant in self.app.art:
+                name += variant
+                break
+        self.canvas.itemconfigure(self.icon, image=self.app.art[name])
 
     def resize(self, width):
         if width != self.width:
@@ -315,48 +470,80 @@ class Plate:
             self.place(self.x, self.y)
 
     def paint(self):
-        """The plate's picture for what it is now: lighter under the pointer; Play as a dull khaki plate while there
+        """The plate's picture for what it is now: lighter under the pointer; Play as a dim glass plate while there
         is no game to start (an amber one would still ask to be pressed)."""
-        if not self.enabled and self.kind == 'play76':
-            picture = self.app.plate('play76-off', self.width)
+        if not self.enabled and self.kind == 'play':
+            picture = self.app.plate('play-off', self.width)
+        elif not self.enabled and self.amber:   # another amber plate that cannot be pressed: as any plate that cannot
+            picture = self.app.plate('plate40', self.width)
         else:
-            picture = self.pictures[1 if self.inside and self.enabled else 0]
+            picture = self.pictures[1 if (self.inside or self.app.lit is self) and self.enabled else 0]
         self.canvas.itemconfigure(self.image, image=picture)
 
-    def fit(self, pad=26, least=96):
-        """As wide as its text needs."""
-        text = self.canvas.itemcget(self.label, 'text')
-        self.resize(max(least, self.app.fonts[self.font].measure(text) + pad * 2))
+    def text_width(self):
+        return self.app.fonts[self.font].measure(self.canvas.itemcget(self.label, 'text'))
+
+    def fit(self, pad=22, least=40):
+        """As wide as its text (and its picture) needs; a picture alone: square."""
+        if self.only_icon:
+            self.resize(self.height)
+            return
+        self.resize(max(least, self.text_width() + pad * 2 + (28 if self.icon is not None else 0)))
 
     def place(self, x, y):
         self.x, self.y = x, y
-        cx, cy = x + self.width // 2, y + self.height // 2 + (1 if self.down else 0)
+        cy = y + self.height // 2 + (1 if self.down else 0)
         self.canvas.coords(self.image, x, y)
-        self.canvas.coords(self.shade, cx + 1, cy + 1)
-        self.canvas.coords(self.label, cx, cy)
+        text = self.canvas.itemcget(self.label, 'text')
+        if self.align == 'left':
+            tx = x + (40 if self.icon is not None else 16)
+            if self.icon is not None:
+                self.canvas.coords(self.icon, x + 14, cy)
+            anchor = 'w'
+        elif self.icon is not None:   # the picture and the text in the middle, side by side
+            group = 20 + (8 + self.text_width() if text else 0)
+            start = x + (self.width - group) // 2
+            self.canvas.coords(self.icon, start, cy)
+            tx, anchor = start + 28, 'w'
+        else:
+            tx, anchor = x + self.width // 2, 'center'
+        for item in (self.shade, self.label):
+            self.canvas.itemconfigure(item, anchor=anchor)
+        ty = cy - self.app.lift(self.font)   # the letters on the plate's middle, as the picture is (text_lift)
+        self.canvas.coords(self.shade, tx + 1, ty + 1)
+        self.canvas.coords(self.label, tx, ty)
         if self.app.cursor_on is self:
             self.app.place_cursor()
 
     def show(self, on):
         self.shown = on
-        for item in (self.image, self.shade, self.label):
+        for item in (self.image, self.shade, self.label) + ((self.icon,) if self.icon is not None else ()):
             self.canvas.itemconfigure(item, state='normal' if on else 'hidden')
+        if not on:
+            self.app.hide_tip(self)
 
     def configure(self, text=None, **_):
         if text is not None:
+            if self.only_icon:   # the picture says it; the words are the tip
+                self.tip = text
+                if self.app.tip_for is self:
+                    self.app.show_tip(self)
+                return
             for item in (self.shade, self.label):
                 self.canvas.itemconfigure(item, text=text)
+            self.place(self.x, self.y)
 
     def cget(self, _option):
-        return self.canvas.itemcget(self.label, 'text')
+        return self.tip if self.only_icon else self.canvas.itemcget(self.label, 'text')
 
     def state(self, flags):
         for flag in flags:
             if flag in ('disabled', '!disabled'):
                 self.enabled = flag == '!disabled'
-        self.canvas.itemconfigure(self.label, fill=CREAM if self.enabled else '#b4a47c')
-        self.canvas.itemconfigure(self.shade, fill=self.shade_fill if self.enabled else '')   # '' draws nothing
+        self.canvas.itemconfigure(self.label, fill=(ON_AMBER if self.amber else CREAM) if self.enabled else OFF_TEXT)
+        self.canvas.itemconfigure(self.shade, fill=PLATE_SHADE if self.enabled and not self.amber else '')   # '' draws nothing
         self.paint()
+        self.paint_icon()
         self.app.cursor_changed(self)
 
     def hover(self, on):
@@ -365,11 +552,14 @@ class Plate:
         self.canvas.configure(cursor='hand2' if on and self.enabled else '')
         if on and self.enabled:
             self.app.pointer_on(self)
+        if self.only_icon:
+            self.app.tip_soon(self) if on else self.app.hide_tip(self)
 
     def press(self, down, event):
         """The mouse button went down or came up on the plate (the canvas keeps sending the plate its events while
         the button is held, wherever the pointer goes: so where it came up is asked of the event)."""
-        over = self.x <= event.x < self.x + self.width and self.y <= event.y < self.y + self.height
+        ex, ey = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)   # the window's view may be moved (on_resize)
+        over = self.x <= ex < self.x + self.width and self.y <= ey < self.y + self.height
         acts = not down and self.down and over
         self.down = down and self.enabled
         self.place(self.x, self.y)
@@ -383,11 +573,26 @@ class Plate:
 
 def theme_text(widget):
     """A plain Tk text box (the log): ttk has none, so it takes its colours here."""
-    widget.configure(background=INSET, foreground=SOFT, insertbackground=CREAM, relief='flat', selectbackground=AMBER,
+    widget.configure(background=INSET, foreground=SOFT, insertbackground=CREAM, relief='flat', selectbackground=AMBER_DEEP,
                      selectforeground=CREAM, inactiveselectbackground=ROW)
 
 
-STEPS_TOP, STEP_PITCH = 124, 54   # the first step row's top on the stage; from one row's top to the next
+# One grid for every screen, the pages' own (Mods, Saves, Versions): EDGE from the window's sides, a title's top at
+# TITLE_Y, rows from MODS_TOP every STEP_PITCH, the plates along the bottom at BOTTOM_Y; GAP between blocks.
+EDGE, TITLE_Y, BOTTOM_Y, GAP = 34, 78, 642, 16
+# the home screen (build_home): the left block's column, Play's top; the cards' column at the right; the status line
+HOME_X, HOME_W, STATUS_H = EDGE, 620, 46
+PLAY_Y = 700 - STATUS_H - 24 - 62
+CARD_W, CARD_PAD, CARD_TOP, CARD_GAP = 322, 20, TITLE_Y, 12
+CARD_X, CARD_TEXT = 1120 - EDGE - CARD_W, CARD_W - 2 * CARD_PAD
+
+# the form and the finish screen (build_form, build_finish_stage)
+FORM_X, FORM_ROW_W, FORM_CELL, FORM_PITCH, FORM_HELP_W = EDGE, 1052, 480, 52, 600
+FIN_TEXT_W, FIN_CARD_W = 620, 380
+
+STEPS_TOP, STEP_PITCH = 124, 54
+RUN_BAR_X, RUN_BAR_W = 34 + 722 + 24, 327 - 48   # the running step's bar inside its value cell
+RUN_PANEL_H, RUN_PAD = 64, 20                     # the run screen's progress panel under the steps   # the first step row's top on the stage; from one row's top to the next
 FORM_VALUE_W = 430                # the value cell of a form row, Browse included
 
 
@@ -617,14 +822,24 @@ class RekarinaApp(App):
         self.save_own, self.save_backups = None, []                 # the game folder's save; what imports replaced
         self.save_note, self.save_busy = None, False                # (colour, text) under the list; a copy is running
         self.save_asked = None           # the source whose import waits for Replace to be pressed
+        self.save_view = 'play'          # the Saves page's view: 'play' (playthroughs), 'backups' (the game's), 'import'
+        self.play_list, self.backup_list = [], []   # saves.playthroughs(); saves.game_backups()
+        self.play_asked = None           # ('delete', id, name) or ('restore', path, when): waits for its second press
+        self.save_naming = None          # ('new', '') or ('rename', id): the band asks for a name
+        self.forced_plays = self.forced_backups = None   # the self test's stand-ins: playthroughs; (backups, own save)
+        self.forced_versions = None      # the self test's stand-in for update.list_releases()
+        self.versions, self.version_at, self.version_first = None, 0, 0   # the Versions page: the list, chosen row, top
+        self.versions_busy = False       # the list is being asked for
         self.un_plan, self.un_error = None, None   # the Uninstall page: what uninstall.ps1 -List said; why it could not
         self.un_asked = False            # "Delete everything" was pressed: its second confirmation is shown
         self.forced_uninstall = None     # the self test's stand-in for the plan
         self.menu_font = load_menu_font(layout.runtime)
         self.base_font = 'Segoe UI' if os.name == 'nt' else 'DejaVu Sans'
         self.fonts = set_fonts(root, ui_lang if ui_lang in UI_LANGUAGES else 'en', self.menu_font, self.base_font)
+        self.lifts = {}                  # text_lift of each font, kept until the fonts change (retext)
         super().__init__(root, ui_lang, layout)
         theme(root)
+        lift_field_text(root)
         self.bind_text(self.title, 'text', 'ui.oot_title')
         root.title(self.cat('ui.oot_title'))
         ico = layout.runtime / 'rekarina.ico'
@@ -681,37 +896,51 @@ class RekarinaApp(App):
     # dark panel in the middle (gui.py's body). gui.py's run frame is never shown: the drawn run screen reads its
     # texts from that frame's widgets, and the log is a text box of the stage.
 
+    def ensure_stage(self):
+        """The stage's canvas and pictures: made by the first screen that is drawn on it (gui.py builds the form before
+        build_stage runs), shown by build_stage."""
+        if getattr(self, 'stage', None) is None:
+            self.art = {p.stem: tk.PhotoImage(file=str(p)) for p in sorted(ART.glob('*.png'))}   # kept: Tk drops a picture nobody holds
+            self.plates, self.cursors = {}, {}
+            self.stage = tk.Canvas(self.root, width=STAGE_W, height=STAGE_H, highlightthickness=0, borderwidth=0,
+                                   background=NIGHT, takefocus=1)
+        return self.stage
+
     def build_stage(self):
         root, top = self.root, self.title.master
-        self.art = {p.stem: tk.PhotoImage(file=str(p)) for p in sorted(ART.glob('*.png'))}   # kept: Tk drops a picture nobody holds
-        self.plates, self.cursors = {}, {}
         top.pack_forget()
         self.body.pack_forget()
-        self.stage = tk.Canvas(root, width=STAGE_W, height=STAGE_H, highlightthickness=0, borderwidth=0, background=WOOD,
-                               takefocus=1)
+        self.ensure_stage()
         self.stage.pack(fill='both', expand=True)
         root.geometry(f'{STAGE_W}x{STAGE_H}')
         root.minsize(STAGE_W, STAGE_H)
-        root.resizable(False, False)
+        root.resizable(True, True)
         c = self.stage
-        c.create_image(0, 0, image=self.art['bg'], anchor='nw')
-        c.create_image(26, 16, image=self.art['logo'], anchor='nw')
-        version = StageText(c, c.create_text(26 + self.art['logo'].width() + 16, 34, anchor='w', fill=SOFT, font='RekText'))
-        self.bind_text(version, 'text', 'ui.version', version=self.layout.release)
-        # the language box: the title row with nothing else left in it, at the band's right end
-        for w in top.winfo_children():
-            if isinstance(w, ttk.Label):
-                w.pack_forget()
-            elif isinstance(w, ttk.Frame):
-                w.configure(style='Band.TFrame')
+        # The window can be resized (players on tiling desktops asked for a window that either keeps its size or fills
+        # its place): the screens keep their layout of STAGE_W x STAGE_H in the middle of the window, the painting is
+        # larger than that and fades to night at its edges, and what belongs to the window's edges (the top bar, the
+        # home screen's dark left, its status line and its two blocks) follows them (on_resize, self.view).
+        self.view, self.view_size = (0, 0), (STAGE_W, STAGE_H)
+        self.art['bg-page-big'] = self.art['bg-page'].zoom(2)   # made at half size: it is soft anyway
+        # the home screen's painting comes in three strips (bg-0 .. bg-2, each under the repository's size limit
+        # for one file), side by side around the layout's middle; a page's is one picture
+        self.bg_items = [c.create_image(STAGE_W // 2 - BG_W // 2 + i * (BG_W // 3), STAGE_H // 2 - BG_H // 2,
+                                        image=self.art[f'bg-{i}'], anchor='nw', tags=('drag',)) for i in range(3)]
+        self.bg_item = c.create_image(STAGE_W // 2, STAGE_H // 2, image=self.art['bg-page-big'], anchor='center',
+                                      state='hidden', tags=('drag',))
+        self.shade_left = c.create_image(0, 0, image=self.art['shade-left'], anchor='nw', tags=('drag', 'home:shade'))
+        self.shade_right = c.create_image(STAGE_W, 0, image=self.art['shade-right'], anchor='ne', tags=('drag', 'home:shade'))
+        self.status_back = c.create_image(0, STAGE_H, image=self.art['status-bar'], anchor='sw', tags=('home:shade',))
+        self.top_back = c.create_image(0, 0, image=self.art['top-bar'], anchor='nw', tags=('drag',))
+        self.logo_item = c.create_image(EDGE, 18, image=self.art['logo'], anchor='nw', tags=('drag',))
+        c.configure(scrollregion=(0, 0, STAGE_W, STAGE_H))
+        c.bind('<Configure>', self.on_resize)
+        # gui.py's language box stays the window's model of the language (its value and its event); what the player
+        # sees and presses is the top bar's own plate and the list it opens (build_languages)
         top.configure(style='Band.TFrame', padding=0)
-        top.lift(c)
-        self.ui_box.configure(style='Band.TCombobox', height=len(UI_LANGUAGES))   # every language without a scroll bar
-        c.create_window(STAGE_W - 22, BAND_H // 2, window=top, anchor='e')
-        # a newer release, where the in-game menu names it: in the band, at the right
-        root.update_idletasks()
-        self.band_note = c.create_text(STAGE_W - 22 - top.winfo_reqwidth() - 18, BAND_H // 2, anchor='e', fill=NOTE,
-                                       font='RekText')
+        self.build_chrome()
+        # a newer release, in a few words on every screen, left of the language
+        self.band_note = c.create_text(0, BAND_H // 2, anchor='e', fill=NOTE, font='RekText')
         self.body.configure(style='Panel.TFrame', padding=PANEL_PAD)
         self.body.lift(c)
         self.body_item = c.create_window(STAGE_W // 2, BAND_H + (STAGE_H - BAND_H) // 2, window=self.body, anchor='center')
@@ -719,30 +948,366 @@ class RekarinaApp(App):
         self.build_run_stage()
         self.build_mods_stage()
         self.build_saves_stage()
+        self.build_versions_stage()
         self.build_uninstall_stage()
         self.build_stage_log()
+        self.build_finish_stage()
+        self.build_popups()
+        self.build_tip()
         for key, step in (('<Down>', 1), ('<Right>', 1), ('<Up>', -1), ('<Left>', -1)):
             c.bind(key, lambda _e, step=step, rows=key in ('<Down>', '<Up>'): self.arrow(step, rows))
         c.bind('<Tab>', lambda _e: self.move_cursor(1, leave=True))
         c.bind('<Shift-Tab>', lambda _e: self.move_cursor(-1, leave=True))
         for key in ('<Return>', '<KP_Enter>', '<space>'):
             c.bind(key, lambda _e: self.press_cursor())
+        c.bind('<Button-1>', self.stage_click, add='+')
+        self.stage_ready = True
+        c.tag_raise('scr:form')
+
+    # ---- the top bar: the pages, the language, "more", and the window's own minimise and close ---------------------
+    # Players asked for a window of the port's own look: on Windows the launcher draws its title bar itself (the
+    # system's is switched off, own_frame), so the top bar is where the window is dragged, and its right end has
+    # minimise and close. Elsewhere the desktop's frame stays (a Linux compositor or the Steam Deck's game mode places
+    # and decorates windows its own way): the bar is the same, without the two buttons.
+
+    def build_chrome(self):
+        c, tags = self.stage, ('chrome',)
+        self.own_frame = os.name == 'nt'
+        x = EDGE + self.art['logo'].width() + 28
+        self.nav = []
+        for screen, id, command in (('home', 'ui.oot_play', self.go_home), ('mods', 'ui.mods_title', self.open_mods),
+                                    ('saves', 'ui.saves_title', self.open_saves),
+                                    ('versions', 'ui.versions_title', self.open_versions)):
+            p = Plate(self, 'nav', 80, command, 'RekNav', tags)
+            p.screen_name = screen
+            self.bind_text(p, 'text', id)
+            self.nav.append(p)
+        self.nav_x = x
+        # the right end, from the right: close, minimise (own frame only), a line, "more", the language
+        self.win_close = Plate(self, 'wcx', 40, self.on_close, 'RekText', tags, icon='ic-close')
+        self.win_min = Plate(self, 'wc', 40, self.minimise, 'RekText', tags, icon='ic-min')
+        self.more_plate = Plate(self, 'plate40', 40, self.toggle_more, 'RekText', tags, icon='ic-dots')
+        self.lang_plate = Plate(self, 'plate40', 120, self.toggle_languages, 'RekText', tags, icon='ic-globe')
+        self.lang_chev = c.create_image(0, 0, image=self.art['ic-chev'], anchor='w', tags=tags)
+        self.chrome_line = c.create_line(0, 0, 0, 0, fill='#2c382d', tags=tags)
+        for p in (self.win_close, self.win_min):
+            p.show(self.own_frame)
+        c.itemconfigure(self.chrome_line, state='normal' if self.own_frame else 'hidden')
+        c.tag_bind('drag', '<Button-1>', self.drag_start)
+        c.tag_bind('drag', '<B1-Motion>', self.drag_move)
+        if self.own_frame and self.args and not getattr(self.args, 'selftest', False):
+            self.root.after(0, self.use_own_frame)
+
+    def edges(self):
+        """The window's edges in the stage's coordinates: left, top, right, bottom."""
+        (dx, dy), (w, h) = self.view, self.view_size
+        return -dx, -dy, w - dx, h - dy
+
+    def on_resize(self, event):
+        """The window changed size: the stage's layout stays in its middle (the canvas's view is moved so), and what
+        belongs to the window's edges is placed at them."""
+        w, h = max(event.width, STAGE_W), max(event.height, STAGE_H)
+        view = ((w - STAGE_W) // 2, (h - STAGE_H) // 2)
+        if (view, (w, h)) == (self.view, self.view_size):
+            return
+        self.view, self.view_size = view, (w, h)
+        c = self.stage
+        c.configure(scrollregion=(-view[0], -view[1], w - view[0], h - view[1]))
+        c.xview_moveto(0)
+        c.yview_moveto(0)
+        self.close_popups()
+        self.place_edges()
+
+    def place_edges(self):
+        left, top, right, bottom = self.edges()
+        c = self.stage
+        c.coords(self.shade_left, left, top)
+        c.coords(self.shade_right, right, top)
+        c.coords(self.status_back, left, bottom)
+        c.coords(self.top_back, left, top)
+        c.coords(self.logo_item, left + EDGE, top + 18)
+        self.place_chrome()
+        if getattr(self, 'screen', None) == 'home':
+            self.layout_home()
+        self.place_cursor()
+
+    def place_chrome(self):
+        """The top bar's plates for the language and screen now: the pages from the logo on, the right end from the
+        window's edge in."""
+        c = self.stage
+        left, top, right, _bottom = self.edges()
+        x = left + self.nav_x
+        for p in self.nav:
+            p.fit(pad=14)
+            p.place(x, top + 14)
+            x += p.width + 4
+        self.nav_end = x
+        right -= 12
+        if self.own_frame:
+            self.win_close.place(right - 40, top + 16)
+            self.win_min.place(right - 84, top + 16)
+            c.coords(self.chrome_line, right - 96, top + 21, right - 96, top + 43)
+            right -= 108
+        else:
+            right -= EDGE - 12   # no window buttons: the right end on the pages' edge
+        self.more_plate.place(right - 40, top + 12)
+        self.lang_plate.configure(text=self.lang_name())
+        self.lang_plate.fit(pad=18)
+        self.lang_plate.resize(self.lang_plate.width + 22)   # room for the arrow at its right
+        self.lang_plate.place(right - 50 - self.lang_plate.width, top + 12)
+        self.place_lang_plate()
+        self.at_middle(self.band_note, self.lang_plate.x - 16, self.lang_plate.y + self.lang_plate.height // 2)
+        self.fit_band_note()
+
+    def fit_band_note(self):
+        """The top bar's note ("Update available: ...") in the room between the pages and the language plate, clipped
+        with three dots: set from the language plate leftwards, a long note in a wide face (Russian on Linux) ran over
+        the last page's plate."""
+        full = getattr(self, 'band_full', '')
+        if not hasattr(self, 'lang_plate'):   # the bar is not built yet: place_chrome fits it
+            return
+        room = self.lang_plate.x - 16 - (getattr(self, 'nav_end', 0) + 16)
+        self.stage.itemconfigure(self.band_note, text=self.clip(full, 'RekText', room) if full and room >= 60 else '')
+
+    def place_lang_plate(self):
+        """The language plate's picture and name together in its left part, the arrow at its right end."""
+        p, c = self.lang_plate, self.stage
+        c.coords(p.icon, p.x + 14, p.y + p.height // 2)
+        for item in (p.shade, p.label):
+            c.itemconfigure(item, anchor='w')
+        c.coords(p.shade, p.x + 41, p.y + p.height // 2 + 1 - self.lift(p.font))
+        c.coords(p.label, p.x + 40, p.y + p.height // 2 - self.lift(p.font))
+        c.coords(self.lang_chev, p.x + p.width - 28, p.y + p.height // 2)
+
+    def lang_name(self):
+        from .guilogic import UI_LANGUAGE_LABELS
+        return UI_LANGUAGE_LABELS.get(self.ui_var.get() if hasattr(self, 'ui_var') else self.cat.lang, '')
+
+    def show_chrome(self, name):
+        drawn = name in ('home', 'mods', 'saves', 'versions', 'uninstall')
+        for p in self.nav:
+            p.show(drawn)
+            on = p.screen_name == name
+            if p.kind != ('navon' if on else 'nav'):
+                p.kind, p.width = 'navon' if on else 'nav', 0
+                p.fit(pad=14)
+        busy = name == 'run'
+        self.lang_plate.state(['disabled' if busy else '!disabled'])
+        self.more_plate.show(name in ('home', 'mods', 'saves', 'versions'))
+        self.close_popups()
+        self.place_chrome()
+
+    # the window dragged by its top bar (own frame), as a title bar is
+    def drag_start(self, event):
+        self.drag_from = (event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y()) if event.y < BAND_H else None
+
+    def drag_move(self, event):
+        if self.own_frame and getattr(self, 'drag_from', None):
+            self.root.geometry(f'+{event.x_root - self.drag_from[0]}+{event.y_root - self.drag_from[1]}')
+
+    def use_own_frame(self):
+        """Windows: no system title bar. The window keeps its taskbar button (an app window, not a tool window) and,
+        on Windows 11, the system's rounded corners."""
+        try:
+            import ctypes
+            self.root.overrideredirect(True)
+            self.root.update_idletasks()
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(self.root.winfo_id())
+            GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW = -20, 0x40000, 0x80
+            style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW)
+            corner = ctypes.c_int(2)   # DWMWCP_ROUND
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+            self.root.withdraw()
+            self.root.after(10, self.root.deiconify)
+        except (OSError, AttributeError, tk.TclError):
+            self.root.overrideredirect(False)
+            self.own_frame = False
+            for p in (self.win_close, self.win_min):
+                p.show(False)
+            self.stage.itemconfigure(self.chrome_line, state='hidden')
+            self.place_chrome()
+
+    def minimise(self):
+        if os.name == 'nt' and self.root.overrideredirect():
+            import ctypes
+            ctypes.windll.user32.ShowWindow(ctypes.windll.user32.GetParent(self.root.winfo_id()), 6)   # SW_MINIMIZE
+        else:
+            self.root.iconify()
+
+    # ---- the lists that open from the top bar: the language, and "more" --------------------------------------------
+
+    # ---- the tip: the name of a plate that shows only its picture ---------------------------------------------------
+
+    tip_for = tip_wait = None
+
+    def build_tip(self):
+        c = self.stage
+        self.tip_back = c.create_image(0, 0, anchor='nw', state='hidden', tags=('tip',))
+        self.tip_text = c.create_text(0, 0, anchor='w', fill=CREAM, font='RekSmall', state='hidden', tags=('tip',))
+
+    def tip_soon(self, plate):
+        """The pointer came onto a picture plate: its tip after a moment (as a system's tooltip, not at every pass)."""
+        if self.tip_wait is not None:
+            self.root.after_cancel(self.tip_wait)
+        self.tip_wait = self.root.after(350, lambda: (setattr(self, 'tip_wait', None), plate.inside and self.show_tip(plate)))
+
+    def show_tip(self, plate):
+        """A small dark label with the plate's name over it (under it where the window's top is near)."""
+        if not getattr(self, 'tip_back', None) or not plate.only_icon or not plate.tip or not plate.shown:
+            return
+        c = self.stage
+        width, height = self.fonts['RekSmall'].measure(plate.tip) + 24, 28
+        left, top, right, _bottom = self.edges()
+        x = max(left + 8, min(plate.x + plate.width // 2 - width // 2, right - 8 - width))
+        y = plate.y - height - 8 if plate.y - height - 8 >= top + BAND_H else plate.y + plate.height + 8
+        c.itemconfigure(self.tip_back, image=self.plate('tip', width), state='disabled')
+        c.coords(self.tip_back, x, y)
+        c.itemconfigure(self.tip_text, text=plate.tip, state='disabled')
+        self.at_middle(self.tip_text, x + 12, y + height // 2)
+        c.tag_raise('tip')
+        self.tip_for = plate
+
+    def hide_tip(self, plate=None):
+        if plate is None or plate is self.tip_for:
+            if getattr(self, 'tip_back', None):
+                self.stage.itemconfigure('tip', state='hidden')
+            self.tip_for = None
+            if self.tip_wait is not None:
+                self.root.after_cancel(self.tip_wait)
+                self.tip_wait = None
+
+    def build_popups(self):
+        from .guilogic import UI_LANGUAGE_LABELS
+        c, tags = self.stage, ('pop',)
+        self.pop_open = None
+        self.pop_back = c.create_image(0, 0, anchor='nw', tags=tags)
+        self.pop_hint = c.create_text(0, 0, anchor='nw', fill=DIM, font='RekSmall', tags=tags + ('pop:lang',))
+        self.bind_text(StageText(c, self.pop_hint), 'text', 'ui.oot_lang_hint')
+        self.lang_items = []
+        for code in UI_LANGUAGES:
+            p = Plate(self, 'item', 172, lambda code=code: self.pick_ui_language(code), 'RekText', tags + ('pop:lang',),
+                      icon='pick-off', align='left')
+            p.configure(text=UI_LANGUAGE_LABELS[code])
+            p.code = code
+            self.lang_items.append(p)
+        self.more_items = []
+        for id, icon, command in (('ui.oot_home_settings', 'ic-file', self.open_settings),
+                                  ('ui.oot_home_update', 'ic-rebuild', lambda: self.show('form'))) + \
+                ((('ui.oot_home_uninstall', 'ic-trash', self.open_uninstall),) if os.name == 'nt' else ()):
+            p = Plate(self, 'item', 236, command, 'RekText', tags + ('pop:more',), icon=icon, align='left')
+            self.bind_text(p, 'text', id)
+            self.more_items.append(p)
+        self.close_popups()
+
+    def popup_plates(self):
+        return self.lang_items if self.pop_open == 'lang' else self.more_items if self.pop_open == 'more' else []
+
+    def close_popups(self):
+        self.pop_open = None
+        self.stage.itemconfigure('pop', state='hidden')
+        for p in self.lang_items + self.more_items:
+            p.shown = False
+        if self.cursor_on in self.lang_items + self.more_items:
+            self.set_cursor(None)
+
+    def open_popup(self, which):
+        c = self.stage
+        self.close_popups()
+        self.pop_open = which
+        # Both lists are measured in the window's fonts of the moment: the system's faces that stand in for Alegreya on
+        # Linux are wider, and with fixed columns "Português (Portugal)" ran into the second column, the hint's second
+        # line lay over the first language and the lists' right ends were cut (a tester's rc.30, 2026-11-29).
+        text = self.fonts['RekText']
+        left = self.edges()[0] + 8
+        if which == 'lang':
+            cols, pad = 2, 10
+            w = max(176, max(text.measure(p.cget('text')) for p in self.lang_items) + 40 + 24)
+            for p in self.lang_items:
+                p.resize(w - 4)
+            rows = (len(self.lang_items) + cols - 1) // cols
+            width = cols * w + 2 * pad
+            x, y = max(left, self.lang_plate.x + self.lang_plate.width - width), self.lang_plate.y + 48
+            c.itemconfigure(self.pop_hint, width=width - 32, state='normal')
+            c.coords(self.pop_hint, x + 16, y + 12)
+            box = c.bbox(self.pop_hint)
+            first = y + 12 + (box[3] - box[1] if box else 16) + 8   # the first row, under the hint however many lines it took
+            height = first - y + rows * 40 + pad
+            for i, p in enumerate(self.lang_items):
+                on = p.code == self.ui_var.get()
+                p.set_icon('pick-on' if on else 'pick-off')
+                p.place(x + pad + (i % cols) * w, first + (i // cols) * 40)
+            plates = self.lang_items
+        else:
+            pad = 10
+            inner = max(236, max(text.measure(p.cget('text')) for p in self.more_items) + 40 + 24)
+            for p in self.more_items:
+                p.resize(inner)
+            width = inner + 2 * pad
+            height = pad * 2 + len(self.more_items) * 40
+            x, y = max(left, self.more_plate.x + self.more_plate.width - width), self.more_plate.y + 48
+            for i, p in enumerate(self.more_items):
+                p.place(x + pad, y + pad + i * 40)
+            plates = self.more_items
+        key = ('pop', width, height)
+        if key not in self.cursors:
+            self.cursors[key] = tall_plate(plate_image(self.art['pop'], width), height)
+        c.itemconfigure(self.pop_back, image=self.cursors[key])
+        c.coords(self.pop_back, x, y)
+        c.itemconfigure('pop:' + which, state='normal')
+        c.itemconfigure(self.pop_back, state='normal')
+        for p in plates:
+            p.show(True)
+        c.tag_raise('pop')
+        c.tag_raise(self.cursor_item)
+        if self.cursor_keys:
+            self.set_cursor(plates[0])
+
+    def toggle_languages(self):
+        self.close_popups() if self.pop_open == 'lang' else self.open_popup('lang')
+
+    def toggle_more(self):
+        self.close_popups() if self.pop_open == 'more' else self.open_popup('more')
+
+    def pick_ui_language(self, code):
+        self.close_popups()
+        if code != self.ui_var.get():
+            self.ui_box.current(UI_LANGUAGES.index(code))
+            self.pick_language(None)
+        self.place_chrome()
+
+    def stage_click(self, event):
+        """A click outside an open list closes it, as a click beside a menu does."""
+        if not self.pop_open:
+            return
+        box = self.stage.bbox(self.pop_back)
+        opener = self.lang_plate if self.pop_open == 'lang' else self.more_plate
+        ex, ey = self.stage.canvasx(event.x), self.stage.canvasy(event.y)
+        inside = box and box[0] <= ex < box[2] and box[1] <= ey < box[3]
+        on_opener = opener.x <= ex < opener.x + opener.width and opener.y <= ey < opener.y + opener.height
+        if not inside and not on_opener:
+            self.close_popups()
 
     def plate(self, kind, width):
         key = (kind, int(width))
         if key not in self.plates:
-            if kind == 'play76-off':   # no strip of its own: a khaki plate at Play's height
-                self.plates[key] = tall_plate(self.plate('plate46', width), self.art['play76'].height())
-            else:
-                self.plates[key] = plate_image(self.art[kind], width)
+            self.plates[key] = plate_image(self.art[kind], width)
         return self.plates[key]
 
     def show(self, name):
-        if not hasattr(self, 'stage'):   # gui.py's own first screen, before the stage is there
+        if not getattr(self, 'stage_ready', False):   # gui.py's own first screen, before the stage is there
             return super().show(name)
+        self.hide_tip()
         changed, self.screen = name != self.screen, name
-        drawn = name in ('home', 'run', 'mods', 'saves', 'uninstall')
-        for tag in ('scr:home', 'scr:run', 'scr:mods', 'scr:saves', 'scr:uninstall'):
+        drawn = name in ('home', 'run', 'mods', 'saves', 'versions', 'uninstall', 'form', 'finish')
+        for item in self.bg_items:
+            self.stage.itemconfigure(item, state='normal' if name == 'home' else 'hidden')
+        self.stage.itemconfigure(self.bg_item, state='hidden' if name == 'home' else 'normal')
+        self.stage.itemconfigure('home:shade', state='normal' if name == 'home' else 'hidden')
+        self.show_chrome(name)
+        for tag in ('scr:home', 'scr:run', 'scr:mods', 'scr:saves', 'scr:versions', 'scr:uninstall', 'scr:form',
+                    'scr:finish'):
             self.stage.itemconfigure(tag, state='normal' if tag == 'scr:' + name else 'hidden')
         if changed:
             self.cursor_keys = False
@@ -755,8 +1320,15 @@ class RekarinaApp(App):
                 self.refresh_mods()
             elif name == 'saves':
                 self.refresh_saves()
+            elif name == 'versions':
+                self.refresh_versions()
             elif name == 'uninstall':
                 self.refresh_uninstall()
+            elif name == 'form':
+                self.refresh_form()
+                self.layout_form()
+            elif name == 'finish':
+                self.refresh_stage_finish()
             else:
                 self.refresh_run()
             if changed:
@@ -765,6 +1337,8 @@ class RekarinaApp(App):
                     self.set_cursor(next((p for p in self.cursor_order() if p.enabled), None))
                 elif name == 'uninstall':   # on "Keep my saves", the choice made when nothing else is pressed
                     self.set_cursor(self.un_keep)
+                elif name in ('form', 'finish'):
+                    self.panel_focus()
         else:
             for f in self.frames.values():
                 f.pack_forget()
@@ -779,20 +1353,14 @@ class RekarinaApp(App):
         self.root.update_idletasks()
 
     def size_panel(self):
-        """The panel: as wide as its screen is made for, as tall as that screen asks at this width, in the middle of
-        the room under the band."""
-        if self.screen not in ('form', 'finish'):
-            return
+        """The drawn form's lines follow what it now says; the panel (gui.py's body) is used by no screen of this
+        window any more and stays as it was."""
         if self.screen == 'form':
-            self.place_form_lines()
-        room = STAGE_H - BAND_H - 24
-        self.stage.itemconfigure(self.body_item, width=FORM_W if self.screen == 'form' else FINISH_W, height=room)
-        self.root.update_idletasks()
-        self.stage.itemconfigure(self.body_item, height=min(self.body.winfo_reqheight(), room))
+            self.layout_form()
 
     def fit(self):
-        if not hasattr(self, 'stage'):
-            return super().fit()
+        if not getattr(self, 'stage_ready', False):
+            return super().fit() if not getattr(self, 'stage', None) else None
         self.size_panel()   # the window keeps the picture's size; the panel follows what its screen now says
         self.root.update_idletasks()
 
@@ -801,7 +1369,8 @@ class RekarinaApp(App):
         if self.screen == 'form':
             self.start_button.focus_set()
         elif self.screen == 'finish':
-            (self.play_button if self.play_button.instate(['!disabled']) else self.back_button).focus_set()
+            plates = dict((b, p) for p, b in self.fin_plates)
+            (plates[self.play_button] if self.play_button.instate(['!disabled']) else plates[self.back_button]).focus_set()
 
     def panel_enter(self, event):
         """Enter in a field of the form starts the setup; a button the keyboard is on takes the key itself."""
@@ -810,12 +1379,16 @@ class RekarinaApp(App):
 
     def panel_escape(self, _event):
         """Esc is Back, as in the game's menus: from the form to the home screen, from the finish screen to where it
-        came from."""
-        if self.screen == 'form' and self.home_button.instate(['!disabled']):
+        came from. An open list of the top bar closes first."""
+        if getattr(self, 'pop_open', None):
+            self.close_popups()
+        elif self.screen == 'form' and self.home_button.instate(['!disabled']):
             self.go_home()
         elif self.screen == 'finish':
             self.leave_finish()
-        elif self.screen in ('mods', 'saves', 'uninstall'):
+        elif self.screen == 'saves':
+            self.saves_back_pressed()
+        elif self.screen in ('mods', 'versions', 'uninstall'):
             self.go_home()
 
     # ---- the cursor ------------------------------------------------------------------------------------------------
@@ -825,27 +1398,36 @@ class RekarinaApp(App):
     # theirs only once the keyboard has moved to them.
 
     def cursor_order(self):
-        """The plates of the screen that is shown, in the order they were made: top to bottom, left to right."""
+        """The plates of the screen that is shown, in the order they were made: top to bottom, left to right; then
+        the top bar's. While a list from the top bar is open, its choices alone."""
+        if getattr(self, 'pop_open', None):
+            return [p for p in self.popup_plates() if p.shown]
         tag = 'scr:' + str(self.screen)
-        return [p for p in self.plates_made if p.shown and tag in self.stage.gettags(p.image)]
+        own = [p for p in self.plates_made if p.shown and tag in self.stage.gettags(p.image)]
+        return own + [p for p in self.plates_made if p.shown and 'chrome' in self.stage.gettags(p.image)]
 
     def set_cursor(self, plate):
         self.cursor_on = plate
         self.place_cursor()
 
+    lit = None   # the plate the keys or the pad are on: drawn lit, as under the pointer (Plate.paint)
+
     def place_cursor(self):
+        """The cursor of the keys and the pad: the plate it is on is lit as under the pointer, no frame round it (the
+        owner's call for 2.0: the white frame went). Only once a key or the pad moved it: with the mouse alone
+        nothing is lit but what the pointer is over."""
         p = self.cursor_on
-        if p is None or not p.shown or not p.enabled or (self.screen in ('run', 'mods', 'saves') and not self.cursor_keys):
-            self.stage.itemconfigure(self.cursor_item, state='hidden')
-            return
-        key = (p.width, p.height)
-        if key not in self.cursors:
-            self.cursors[key] = cursor_image(self.art['cursor-cell'], *key)
-        self.stage.coords(self.cursor_item, p.x - CURSOR_MARGIN, p.y - CURSOR_MARGIN)
-        # 'disabled': drawn, but not what the pointer is over. The picture lies over its plate, and a canvas takes
-        # a picture's whole rectangle for the picture: shown as 'normal' it would take the plate's clicks.
-        self.stage.itemconfigure(self.cursor_item, image=self.cursors[key], state='disabled')
-        self.stage.tag_raise(self.cursor_item)
+        if self.cursor_keys and p is not None and p.only_icon and p.shown:
+            self.show_tip(p)              # the keys or the pad are on a picture plate: its name over it
+        elif self.tip_for is not None and not self.tip_for.inside:
+            self.hide_tip()
+        self.stage.itemconfigure(self.cursor_item, state='hidden')
+        want = p if p is not None and p.shown and p.enabled and self.cursor_keys else None
+        if want is not self.lit:
+            before, self.lit = self.lit, want
+            for q in (before, want):
+                if q is not None:
+                    q.paint()
 
     def cursor_changed(self, plate):
         """A plate was switched on or off: the cursor does not stay on one that cannot be pressed."""
@@ -877,8 +1459,10 @@ class RekarinaApp(App):
             p.invoke()
         elif self.screen == 'mods':   # the cursor is in the list: the chosen mod's switch
             self.toggle_mod()
-        elif self.screen == 'saves':   # the chosen save comes in
-            self.import_chosen_save()
+        elif self.screen == 'saves':   # the view's first plate on the chosen row: Switch, Restore or Import
+            self.press_saves_row()
+        elif self.screen == 'versions':   # the chosen release is installed
+            self.install_chosen_version()
         return 'break'
 
     def arrow(self, step, rows):
@@ -887,6 +1471,8 @@ class RekarinaApp(App):
             return self.step_mod(step)
         if self.screen == 'saves' and rows:
             return self.step_save(step)
+        if self.screen == 'versions' and rows:
+            return self.step_version(step)
         return self.move_cursor(step)
 
     # ---- the log ---------------------------------------------------------------------------------------------------
@@ -996,187 +1582,354 @@ class RekarinaApp(App):
         return Path(self.vars['dest'].get().strip() or '.') / oot.GAME_EXE
 
     def build_home(self):
-        """The home screen, drawn on the stage: the plates at the left (Play, lit by the game's cursor, and what else
-        there is to do), the parchment sheet at the right with what there is to read. Returns a stand-in frame: the
-        window keeps a frame per screen."""
+        """The home screen, drawn over the painting: at the left, low, whether the game can be played, which
+        playthrough Play continues, Play itself (lit by the game's cursor) and the game folder and the problem report;
+        at the right, cards for what is going on (the update, missing libraries, the RTX 20 / 30 frame generation mod,
+        the shaders the driver builds in the background), clear of the ocarina; along the bottom, what the game runs
+        on. Returns a stand-in frame: the window keeps a frame per screen."""
         c, tags = self.stage, ('scr:home',)
-        self.home_play = Plate(self, 'play76', 266, self.start_game, 'RekPlay', tags)
-        self.home_play.place(34, 100)
+        text = lambda fill, font, extra=(), width=HOME_W: StageText(   # noqa: E731
+            c, c.create_text(HOME_X, 0, anchor='nw', width=width, fill=fill, font=font, tags=tags + extra))
+        self.home_dot = c.create_image(HOME_X, 0, anchor='w', image=self.art['dot-moss'], tags=tags)
+        self.home_status = text(MOSS, 'RekText')
+        self.home_title = text(CREAM, 'RekHero')
+        self.home_text = text(SOFT, 'RekBody', width=HOME_W - 30)
+        self.home_continues = text(SOFT, 'RekText', ('home:plays',), HOME_W - 180)
+        # made first: the cursor starts on the screen's first plate (show), and on the home screen that is Play
+        self.home_play = Plate(self, 'play', 236, self.start_game, 'RekPlay', tags)
         self.bind_text(self.home_play, 'text', 'ui.oot_play')
-        y = 202
-        plates = (('ui.oot_home_mods', self.open_mods), ('ui.oot_home_saves', self.open_saves),
-                  ('ui.oot_home_settings', self.open_settings),
-                  ('ui.open_folder', self.open_game_folder), ('ui.oot_home_update', lambda: self.show('form')),
-                  ('ui.oot_home_report', self.make_report))
-        if os.name == 'nt':   # the uninstaller is PowerShell's (installer/uninstall.py)
-            plates += (('ui.oot_home_uninstall', self.open_uninstall),)
-        for id, command in plates:
-            p = Plate(self, 'plate46', 266, command, 'RekPlate', tags)
-            p.place(34, y)
-            self.bind_text(p, 'text', id)
-            y += 58
-        c.create_image(338 - 24, 100 - 24, image=self.art['sheet'], anchor='nw', tags=tags)
-        c.create_image(372, 126, image=self.art['logo-ink'], anchor='nw', tags=tags)
-        line = lambda fill, font, extra=(), width=SHEET_TEXT: StageText(   # noqa: E731
-            c, c.create_text(SHEET_X, 0, anchor='nw', width=width, fill=fill, font=font, tags=tags + extra))
-        self.home_text = line(INK, 'RekBody')
-        self.home_rules = [c.create_line(0, 0, 0, 0, fill=SHEET_LINE, tags=tags) for _ in range(3)]
-        # this machine, as a small table: the card, the first settings chosen for it, the libraries in the game folder
-        self.facts = [(line(INK_DIM, 'RekText'), line(INK, 'RekText')) for _ in FACTS]
-        for (name, _value), id in zip(self.facts, FACTS):
-            self.bind_text(name, 'text', id)
-        # the libraries that could not be downloaded
-        self.comp_label = line(INK_WARN, 'RekText', ('home:comp',), SHEET_TEXT - 190)
-        self.comp_retry = Plate(self, 'plate40', 150, self.retry_components, 'RekStrong', tags + ('home:comp',))
-        self.bind_text(self.comp_retry, 'text', 'ui.oot_components_retry')
-        # the background job's row (shader_view): the driver's build of the shaders and the textures after the setup
-        self.shaders_name = line(INK_DIM, 'RekText', ('home:shaders',), 90)
-        self.shaders_status = line(INK, 'RekText', ('home:shaders',), SHEET_TEXT - 100)
-        self.shaders_detail = line(INK, 'RekText', ('home:shaders',), SHEET_TEXT - 100)
-        self.shaders_note = line(INK_DIM, 'RekSmall', ('home:shaders',), SHEET_TEXT - 100)
-        self.shaders_bar = c.create_rectangle(0, 0, 0, 0, fill='#1c130a', outline=SHEET_LINE, tags=tags + ('home:shaders',))
-        self.shaders_fill = c.create_rectangle(0, 0, 0, 0, fill=AMBER, outline='', tags=tags + ('home:shaders',))
-        self.shaders_pause = Plate(self, 'plate40', 110, self.pause_shaders, 'RekStrong', tags + ('home:shaders',))
-        self.bind_text(self.shaders_name, 'text', 'ui.oot_shaders_name')
-        self.shaders_view = None
-        # the launcher's own version: up to date, or the newer one with its buttons and what is new in it
-        self.update_label = line(INK_DIM, 'RekText')
+        self.home_folder = Plate(self, 'plate46', 150, self.open_game_folder, 'RekText', tags, icon='ic-folder')
+        self.bind_text(self.home_folder, 'text', 'ui.open_folder')
+        self.home_report = Plate(self, 'plate46', 180, self.make_report, 'RekText', tags, icon='ic-report')
+        self.bind_text(self.home_report, 'text', 'ui.oot_home_report')
+        self.home_switch = Plate(self, 'plate40', 120, self.open_saves, 'RekText', tags + ('home:plays',))
+        self.bind_text(self.home_switch, 'text', 'ui.saves_play_switch')
+        # the cards at the right; each picture is made as tall as its text (card_image)
+        card = lambda name: c.create_image(CARD_X, 0, anchor='nw', tags=tags + (name,))   # noqa: E731
+        line = lambda fill, font, name, width=CARD_TEXT: StageText(   # noqa: E731
+            c, c.create_text(CARD_X + CARD_PAD, 0, anchor='nw', width=width, fill=fill, font=font, tags=tags + (name,)))
+        self.update_card = card('home:update')
+        self.update_label = line(SOFT, 'RekText', 'home:update')
+        self.notes_body = line(SOFT, 'RekText', 'home:notes')
         make = lambda kind, id, command: (lambda p: (self.bind_text(p, 'text', id), p)[1])(   # noqa: E731
             Plate(self, kind, 150, command, 'RekStrong', tags + ('home:update',)))
         self.update_now = make('go40', 'ui.oot_update_now', self.start_update)
         self.update_restart = make('go40', 'ui.oot_update_restart', self.restart_for_update)
         self.update_page = make('plate40', 'ui.oot_update_page', self.open_release_page)
         self.update_check = make('plate40', 'ui.oot_update_check', lambda: self.check_updates(force=True))
-        self.update_shown, self.comp_shown, self.notes_lines = [self.update_check], False, []
-        self.notes_head = line(INK, 'RekHead', ('home:notes',))
-        self.bind_text(self.notes_head, 'text', 'ui.oot_update_notes')
-        self.notes_body = line(INK, 'RekText', ('home:notes',))
+        self.update_finish = make('go40', 'ui.oot_home_update', lambda: self.show('form'))   # an update left halfway
+        for p, name in ((self.update_now, 'b-download'), (self.update_restart, 'b-rebuild'), (self.update_page, 'b-external'),
+                        (self.update_check, 'b-rebuild'), (self.update_finish, 'b-rebuild')):
+            p.give_icon(name)
+        self.update_shown, self.comp_shown, self.notes_lines, self.update_news = [self.update_check], False, [], False
+        self.fact_texts = ('', '', '', '')
+        # the libraries that could not be downloaded
+        self.comp_card = card('home:comp')
+        self.comp_label = line(RED, 'RekText', 'home:comp')
+        self.comp_retry = Plate(self, 'plate40', 150, self.retry_components, 'RekStrong', tags + ('home:comp',))
+        self.bind_text(self.comp_retry, 'text', 'ui.oot_components_retry')
+        # the RTX 20 / 30 frame generation mod (installer/fgmod.py): a third-party add-on, only on the player's choice
+        self.fgmod_card = card('home:fgmod')
+        self.fgmod_label = line(SOFT, 'RekText', 'home:fgmod')
+        self.fgmod_go = Plate(self, 'plate40', 150, self.fgmod_pressed, 'RekStrong', tags + ('home:fgmod',))
+        self.fgmod_state, self.fgmod_armed = None, False
+        # the background job (shader_view): the driver's build of the shaders and the textures after the setup
+        self.shaders_card = card('home:shaders')
+        self.shaders_name = line(CREAM, 'RekStrong', 'home:shaders')
+        self.shaders_status = line(SOFT, 'RekText', 'home:shaders')
+        self.shaders_detail = line(SOFT, 'RekText', 'home:shaders')
+        self.shaders_note = line(DIM, 'RekSmall', 'home:shaders')
+        self.shaders_bar = c.create_image(0, 0, anchor='w', tags=tags + ('home:shaders',))
+        self.shaders_fill = c.create_image(0, 0, anchor='w', tags=tags + ('home:shaders',))
+        self.shaders_pause = Plate(self, 'plate40', 110, self.pause_shaders, 'RekStrong', tags + ('home:shaders',))
+        self.bind_text(self.shaders_name, 'text', 'ui.oot_shaders_name')
+        self.shaders_view = None
+        # the status line: what the game runs on, as the home screen's facts (FACTS) with a picture each
+        self.facts = []
+        for icon in ('ic-card', 'ic-picture', 'ic-layers', 'ic-mods'):
+            pic = c.create_image(0, STAGE_H - STATUS_H // 2, anchor='w', image=self.art[icon], tags=tags)
+            self.facts.append((pic, StageText(c, c.create_text(0, STAGE_H - STATUS_H // 2, anchor='w', fill=SOFT,
+                                                               font='RekText', tags=tags))))
+        self.home_version = StageText(c, c.create_text(STAGE_W - 24, STAGE_H - STATUS_H // 2, anchor='e', fill=DIM,
+                                                       font='RekText', tags=tags))
+        self.bind_text(self.home_version, 'text', 'ui.version', version=self.layout.release)
         return ttk.Frame(self.body)
 
+    def lift(self, font):
+        """text_lift of one of the window's fonts."""
+        if font not in self.lifts:
+            self.lifts[font] = text_lift(self.root, font)
+        return self.lifts[font]
+
+    def at_middle(self, item, x, middle):
+        """Places a one-line text of the stage (anchor 'w', 'e' or 'center') so that its letters look centred on the
+        line `middle`: the middle of a plate, a row, a picture beside it."""
+        self.stage.coords(item, x, middle - self.lift(self.stage.itemcget(item, 'font')))
+
+    def place_row(self, y, name, shade, value, x=34 + 54):
+        """A list row's texts on the middle of its strip (46 high from y): the name, its shade a pixel down and to the
+        right, and the value in the middle of the dark cell."""
+        self.at_middle(name, x, y + 23)
+        self.at_middle(shade, x + 1, y + 24)
+        self.at_middle(value, 34 + 722 + 164, y + 23)
+
+    def fill_image(self, width):
+        """A progress bar's amber share `width` pixels long ('' under its two round ends: nothing to show yet)."""
+        width = int(width)
+        if width < 6:
+            return ''
+        key = ('bar', width)
+        if key not in self.cursors:
+            self.cursors[key] = bar_image(self.art['bar-fill'], width)
+        return self.cursors[key]
+
+    def card_image(self, kind, height):
+        key = (kind, 'card', int(height))
+        if key not in self.cursors:
+            self.cursors[key] = tall_plate(self.art[kind], int(height))
+        return self.cursors[key]
+
     def layout_home(self):
-        """The sheet's lines from the top down, each under the one before, as tall as its text came out; the pieces
-        that are not there now are hidden. Only while the home screen is shown: showing a screen shows all its items."""
+        """The left block from Play up, each line above the one below it, as tall as its text came out; the cards at
+        the right from the top down; the pieces that are not there now are hidden. Only while the home screen is
+        shown: showing a screen shows all its items."""
         if getattr(self, 'screen', None) != 'home':
             return
-        c, x = self.stage, SHEET_X
-        y = 190
+        c = self.stage
 
-        def below(item, gap):
-            nonlocal y
-            c.coords(item, x, y)
+        def tall(item):
             box = c.bbox(item)
-            y = (box[3] if box else y) + gap
+            return box[3] - box[1] if box else 0
 
-        def rule(item):
-            nonlocal y
-            c.coords(item, x, y, x + SHEET_TEXT, y)
-            y += 14
+        left, top, right, bottom = self.edges()
+        hx, cx = left + HOME_X, right - 28 - CARD_W
+        # ---- the left block, bottom up
+        y = bottom - (STAGE_H - PLAY_Y)
+        self.home_play.place(hx, y)
+        x = hx + self.home_play.width + 20
+        for p in (self.home_folder, self.home_report):
+            p.fit(pad=16)
+            p.place(x, y + (self.home_play.height - p.height) // 2)
+            x += p.width + 10
+        plays = bool(c.itemcget(self.home_continues.item, 'text'))
+        c.itemconfigure('home:plays', state='normal' if plays else 'hidden')
+        self.home_switch.show(plays)
+        if plays:
+            y -= 16 + 40
+            self.home_switch.fit(pad=16)
+            c.coords(self.home_continues.item, hx, y + (40 - tall(self.home_continues.item)) // 2 - self.lift('RekText'))
+            box = c.bbox(self.home_continues.item)
+            self.home_switch.place((box[2] if box else hx) + 14, y)
+        y -= 16 + tall(self.home_text.item)
+        c.coords(self.home_text.item, hx, y)
+        y -= 10 + tall(self.home_title.item)
+        c.coords(self.home_title.item, hx, y)
+        y -= 8 + tall(self.home_status.item)
+        c.coords(self.home_status.item, hx + 22, y)
+        c.coords(self.home_dot, hx, y + tall(self.home_status.item) // 2 + self.lift('RekText'))   # on its letters' middle
 
-        below(self.home_text.item, 14)
-        rule(self.home_rules[0])
-        column = max(c.bbox(name.item)[2] - c.bbox(name.item)[0] for name, _value in self.facts) + 24
-        for name, value in self.facts:
-            c.coords(name.item, x, y)
-            c.coords(value.item, x + column, y)
-            c.itemconfigure(value.item, width=SHEET_TEXT - column)
-            y = max(c.bbox(name.item)[3], c.bbox(value.item)[3]) + 7
-        c.itemconfigure('home:comp', state='normal' if self.comp_shown else 'hidden')
-        if self.comp_shown:
-            y += 5
-            self.comp_retry.fit()
-            self.comp_retry.place(x + SHEET_TEXT - self.comp_retry.width, y)
-            c.itemconfigure(self.comp_label.item, width=SHEET_TEXT - self.comp_retry.width - 24)
-            box = c.bbox(self.comp_label.item)
-            tall = box[3] - box[1] if box else 0
-            c.coords(self.comp_label.item, x, y + max(0, (40 - tall) // 2))   # beside the plate's middle
-            y += max(tall, 40) + 7
-        y += 7
-        rule(self.home_rules[1])
-        below(self.update_label.item, 12)
-        px = x
-        for p in (self.update_now, self.update_restart, self.update_page, self.update_check):
-            p.show(p in self.update_shown)
-            if p in self.update_shown:
-                p.fit()
-                if px + p.width > x + SHEET_TEXT:   # the row is full: the rest goes under it
-                    px, y = x, y + 48
-                p.place(px, y)
-                px += p.width + 10
-        y += 40 + 8
+        # ---- the cards at the right, top down: once without the release notes, then again with as much of them as
+        # the room left above the status line takes
+        status_top, bottom = bottom, bottom - STATUS_H - 14
         view = self.shader_view()
         self.shaders_view = view
+        end = self.place_cards(cx, top + CARD_TOP, view, 0)
+        if self.notes_lines and bottom - end > 70:
+            self.place_cards(cx, top + CARD_TOP, view, bottom - end)
+
+        # ---- the status line: what the game runs on, each fact clipped to its share of the line
+        x, sy = left + EDGE, status_top - STATUS_H // 2
+        self.at_middle(self.home_version.item, right - EDGE, sy)
+        box = c.bbox(self.home_version.item)
+        stop = (box[0] if box else right - EDGE - 100) - 32   # the facts end this far before the version
+        width = stop - x - len(self.facts) * (26 + 32)
+        # each fact as wide as it needs while they all fit; else the room is shared out so the short ones stay whole
+        # and only the longest are cut, to equal widths
+        need = [self.fonts['RekText'].measure(t) for t in self.fact_texts]
+        rooms, left_over, open_ = list(need), width, sorted(range(len(need)), key=lambda i: need[i])
+        while open_:
+            fair = left_over // len(open_)
+            i = open_[0]
+            if need[i] <= fair:
+                left_over -= need[i]
+                open_.pop(0)
+            else:
+                for j in open_:
+                    rooms[j] = max(40, fair)
+                break
+        for (pic, value), room, text in zip(self.facts, rooms, self.fact_texts):
+            value.configure(text=self.clip(text, 'RekText', room))
+            c.coords(pic, x, sy)
+            self.at_middle(value.item, x + 26, sy)
+            box = c.bbox(value.item)
+            x = (box[2] if box and text else x + 26) + 32
+        self.place_cursor()
+
+    def place_cards(self, cx, y, view, notes_room):
+        """The home screen's cards at the right from y down (update, missing libraries, the frame generation mod, the
+        shaders); the update card carries up to notes_room pixels of the release's notes. Returns the last card's
+        bottom."""
+        c = self.stage
+
+        def tall(item):
+            box = c.bbox(item)
+            return box[3] - box[1] if box else 0
+
+        def buttons(plates, y):
+            """A row of plates under a card's text, wrapped where the card ends; returns the row's bottom."""
+            px = cx + CARD_PAD
+            for p in plates:
+                p.fit(pad=16)
+                if px + p.width > cx + CARD_W - CARD_PAD and px > cx + CARD_PAD:
+                    px, y = cx + CARD_PAD, y + 48
+                p.place(px, y)
+                px += p.width + 8
+            return y + 40
+
+        def card(item, kind, top, end):
+            c.itemconfigure(item, image=self.card_image(kind, end - top))
+            c.coords(item, cx, top)
+
+        top, y = y, y + CARD_PAD
+        c.coords(self.update_label.item, cx + CARD_PAD, y)
+        y += tall(self.update_label.item) + 10
+        updates = (self.update_now, self.update_restart, self.update_finish, self.update_page, self.update_check)
+        for p in updates:
+            p.show(p in self.update_shown)
+        shown = bool(self.notes_lines) and notes_room > 0
+        c.itemconfigure('home:notes', state='normal' if shown else 'hidden')
+        if shown:
+            lines, item = list(self.notes_lines), self.notes_body.item
+            c.itemconfigure(item, text='\n'.join(lines))
+            c.coords(item, cx + CARD_PAD, y)
+            while len(lines) > 1 and tall(item) > notes_room - 12:
+                lines.pop()
+                c.itemconfigure(item, text='\n'.join(lines).rstrip() + '\n\u2026')
+            y += tall(item) + 12
+        plates = [p for p in updates if p in self.update_shown]
+        if plates:
+            y = buttons(plates, y)
+        else:
+            y -= 10
+        card(self.update_card, 'card-amber' if self.update_news else 'card', top, y + CARD_PAD)
+        y += CARD_PAD + CARD_GAP
+
+        c.itemconfigure('home:comp', state='normal' if self.comp_shown else 'hidden')
+        if self.comp_shown:
+            top, y = y, y + CARD_PAD
+            c.coords(self.comp_label.item, cx + CARD_PAD, y)
+            y = buttons([self.comp_retry], y + tall(self.comp_label.item) + 10)
+            card(self.comp_card, 'card', top, y + CARD_PAD)
+            y += CARD_PAD + CARD_GAP
+
+        c.itemconfigure('home:fgmod', state='normal' if self.fgmod_state else 'hidden')
+        if self.fgmod_state:
+            top, y = y, y + CARD_PAD
+            c.coords(self.fgmod_label.item, cx + CARD_PAD, y)
+            y += tall(self.fgmod_label.item) + 10
+            has_button = self.fgmod_state != 'foreign'
+            self.fgmod_go.show(has_button)
+            if has_button:
+                y = buttons([self.fgmod_go], y)
+            else:
+                y -= 10
+            card(self.fgmod_card, 'card', top, y + CARD_PAD)
+            y += CARD_PAD + CARD_GAP
+
         c.itemconfigure('home:shaders', state='normal' if view else 'hidden')
-        c.itemconfigure(self.home_rules[2], state='normal' if view else 'hidden')
         if view:
-            rule(self.home_rules[2])
-            col = x + 100
-            c.coords(self.shaders_name.item, x, y)
-            c.coords(self.shaders_status.item, col, y)
+            top, y = y, y + CARD_PAD
+            c.coords(self.shaders_name.item, cx + CARD_PAD, y)
+            y += tall(self.shaders_name.item) + 6
+            c.coords(self.shaders_status.item, cx + CARD_PAD, y)
             c.itemconfigure(self.shaders_status.item, text=view['status'])
-            y = c.bbox(self.shaders_status.item)[3] + 8
+            y += tall(self.shaders_status.item) + 6
             if view['detail']:
-                c.coords(self.shaders_detail.item, col, y)
+                c.coords(self.shaders_detail.item, cx + CARD_PAD, y)
                 c.itemconfigure(self.shaders_detail.item, text=view['detail'], state='normal')
-                y = c.bbox(self.shaders_detail.item)[3] + 8
+                y += tall(self.shaders_detail.item) + 8
             else:
                 c.itemconfigure(self.shaders_detail.item, state='hidden')
             bar = view['fraction'] is not None
             for item in (self.shaders_bar, self.shaders_fill):
                 c.itemconfigure(item, state='normal' if bar else 'hidden')
             self.shaders_pause.show(view['button'] is not None)
-            if bar:
-                width = SHEET_TEXT - 100 - 130
-                c.coords(self.shaders_bar, col, y, col + width, y + 32)
-                c.coords(self.shaders_fill, col + 3, y + 3, col + 3 + round((width - 6) * view['fraction']), y + 29)
             if view['button'] is not None:
                 self.shaders_pause.configure(text=self.cat(view['button']))
-                self.shaders_pause.place(x + SHEET_TEXT - self.shaders_pause.width, y - 4)
+                self.shaders_pause.fit(pad=16)
+                self.shaders_pause.place(cx + CARD_W - CARD_PAD - self.shaders_pause.width, y)
+            if bar:
+                width = CARD_TEXT - (self.shaders_pause.width + 12 if view['button'] is not None else 0)
+                for item in (self.shaders_bar, self.shaders_fill):
+                    c.coords(item, cx + CARD_PAD, y + 20)
+                c.itemconfigure(self.shaders_bar, image=self.track_image(width))
+                c.itemconfigure(self.shaders_fill, image=self.fill_image(round(width * min(1.0, max(0.0, view['fraction'])))))
             if bar or view['button'] is not None:
-                y += 40
+                y += 48
             if view['note']:
                 c.itemconfigure(self.shaders_note.item, text=view['note'], state='normal')
-                c.coords(self.shaders_note.item, col, y)
-                y = c.bbox(self.shaders_note.item)[3] + 8
+                c.coords(self.shaders_note.item, cx + CARD_PAD, y)
+                y += tall(self.shaders_note.item) + 6
             else:
                 c.itemconfigure(self.shaders_note.item, state='hidden')
-        y += 14
-        # what is new in the release that is out, as much of it as the sheet has room for
-        shown = bool(self.notes_lines) and SHEET_BOTTOM - y > 90
-        c.itemconfigure('home:notes', state='normal' if shown else 'hidden')
-        if shown:
-            below(self.notes_head.item, 8)
-            lines, item = list(self.notes_lines), self.notes_body.item
-            c.coords(item, x, y)
-            c.itemconfigure(item, text='\n'.join(lines))
-            while len(lines) > 1 and c.bbox(item)[3] > SHEET_BOTTOM - 2:
-                lines.pop()
-                c.itemconfigure(item, text='\n'.join(lines).rstrip() + '\n\u2026')
-        self.place_cursor()
+            card(self.shaders_card, 'card', top, y + CARD_PAD - 6)
+            y += CARD_PAD
+        return y
+
+    forced_ready = None       # the self test's stand-in for a game folder that holds the game
 
     def refresh_home(self):
-        ready = self.game_exe().is_file()
+        ready = self.game_exe().is_file() if self.forced_ready is None else self.forced_ready
         dest = self.vars['dest'].get().strip()
         text = self.cat('ui.oot_home_text' if ready else 'ui.oot_home_missing', dest=dest)
+        title, status, colour, dot = 'ui.oot_home_ready', self.cat('ui.oot_home_status', version=self.layout.release), MOSS, 'dot-moss'
+        if not ready:
+            title, colour, dot = 'ui.oot_home_nogame', DIM, 'dot-off'
         state = self.form().installed_state() if ready else None
+        attention = False
         if state and state.get('release') and state['release'] != self.layout.release:
-            text = self.cat('ui.oot_built_by_older', dest=dest, built=state['release'], version=self.layout.release)
+            text, attention = self.cat('ui.oot_built_by_older', dest=dest, built=state['release'], version=self.layout.release), True
         problem = self.game_problem(Path(dest or '.')) if ready or self.forced_problem is not None else None
         if problem:   # what Play does about it is in start_game
-            text = self.cat(problem[0], **problem[1])
+            text, attention = self.cat(problem[0], **problem[1]), True
         elif self.start_failure:
-            text = self.cat('ui.oot_start_failed', reason=self.start_failure, log=str(Path(dest or '.') / 'logs' / 'rekarina.log'))
+            text, attention = self.cat('ui.oot_start_failed', reason=self.start_failure,
+                                       log=str(Path(dest or '.') / 'logs' / 'rekarina.log')), True
         elif ready and self.last_run_failed():   # the game stopped with an error last time: say what to send
             text += '\n\n' + self.cat('ui.oot_report_after_crash')
+        if attention:
+            title, colour, dot = 'ui.oot_home_attention', AMBER, 'dot-amber'
         self.home_text.configure(text=text)
+        self.home_title.configure(text=self.cat(title))
+        self.home_status.configure(text=status)
+        self.stage.itemconfigure(self.home_status.item, fill=colour)
+        self.stage.itemconfigure(self.home_dot, image=self.art[dot])
         self.home_play.state(['!disabled' if ready else 'disabled'])
+        self.home_continues.configure(text=self.continues_text() if ready else '')
         lacking = self.missing_groups()
-        for (_name, value), text in zip(self.facts, self.hardware_facts(lacking) + (self.mods_fact(),)):
-            value.configure(text=text)
+        self.fact_texts = self.hardware_facts(lacking) + (self.mods_fact(),)   # clipped to the line in layout_home
         self.comp_shown = bool(lacking)
+        self.fgmod_refresh()
         if lacking:
             self.comp_label.configure(text=self.cat('ui.oot_components_missing',
                                                     names=', '.join(self.cat('comp.' + g) for g in lacking)))
         self.refresh_update()
+
+    def continues_text(self):
+        """Which playthrough Play continues (saves.playthroughs: the active one comes first), with when it was saved;
+        '' where it cannot be read."""
+        if self.forced_plays is not None:
+            plays = list(self.forced_plays)
+        else:
+            try:
+                plays = saves.playthroughs(self.mods_dest()) if self.vars['dest'].get().strip() else []
+            except (OSError, saves.SaveError):
+                plays = []
+        if not plays:
+            return ''
+        t = plays[0]
+        when = self.when_text(t.played) if t.played else self.cat('ui.saves_play_unsaved')
+        return self.cat('ui.oot_home_continues', name=self.play_name(t)) + '  ·  ' + when
 
     # ---- what keeps Play from starting the game ---------------------------------------------------------------------
     # Players of 1.2.5 pressed Play and got nothing: the dump had been moved or renamed after the setup (the game ended at
@@ -1435,7 +2188,7 @@ class RekarinaApp(App):
             note = c.create_text(0, y + 24, anchor='w', fill=NOTE, font='RekSmall', tags=row_tags)
             value = c.create_text(34 + 722 + 164, y + 23, fill=DIM, font='RekText', tags=row_tags)
             self.mod_rows.append((row, mark, shade, name, note, value))
-            c.tag_bind(f'mods:row{i}', '<Button-1>', lambda e, i=i: self.click_mod(i, e.x >= 34 + 722))
+            c.tag_bind(f'mods:row{i}', '<Button-1>', lambda e, i=i: self.click_mod(i, c.canvasx(e.x) >= 34 + 722))
             c.tag_bind(f'mods:row{i}', '<Double-Button-1>', lambda _e, i=i: self.click_mod(i, True))
             c.tag_bind(f'mods:row{i}', '<Enter>', lambda _e: c.configure(cursor='hand2'))
             c.tag_bind(f'mods:row{i}', '<Leave>', lambda _e: c.configure(cursor=''))
@@ -1455,6 +2208,11 @@ class RekarinaApp(App):
         self.mods_remove = make('plate40', 'ui.mods_remove', self.remove_mod)
         self.mods_rebuild = make('go40', 'ui.mods_rebuild', self.rebuild_mods)
         self.mods_back = make('plate40', 'ui.back', self.go_home)
+        for p, name, only in ((self.mods_add_zip, 'b-zip', False), (self.mods_add_dir, 'b-folder-plus', False),
+                              (self.mods_open, 'b-folder', True), (self.mods_up, 'b-up', True), (self.mods_down, 'b-down', True),
+                              (self.mods_remove, 'b-trash', True), (self.mods_rebuild, 'b-rebuild', False),
+                              (self.mods_back, 'b-back', True)):
+            p.give_icon(name, only)
         for key, step in (('<Control-Up>', -1), ('<Control-Down>', 1)):
             c.bind(key, lambda _e, step=step: self.screen == 'mods' and self.move_mod(step))
         c.bind('<MouseWheel>', lambda e: self.screen == 'mods' and self.step_mod(-1 if e.delta > 0 else 1))
@@ -1475,11 +2233,13 @@ class RekarinaApp(App):
             return []
 
     def mods_fact(self):
-        """The home sheet's line about the mods: how many are on, and how many wait for a rebuild."""
+        """The home sheet's line about the mods: how many are on, and how many wait for a rebuild. It begins with the
+        word "Mods": in the status line its picture alone left a bare "none" a tester could not place (rc.30)."""
         total, on, waiting = mods.summary(self.scan_mods())
+        head = self.cat('ui.oot_fact_mods') + ': '
         if not total:
-            return self.cat('ui.mods_fact_none')
-        text = self.cat('ui.mods_fact', on=on, count=total)
+            return head + self.cat('ui.mods_fact_none')
+        text = head + self.cat('ui.mods_fact', on=on, count=total)
         return text + ' \u00b7 ' + self.cat('ui.mods_fact_waits', count=waiting) if waiting else text
 
     def clip(self, text, font, room):
@@ -1527,20 +2287,21 @@ class RekarinaApp(App):
             c.itemconfigure(f'mods:row{i}', state='normal' if m else 'hidden')
             if not m:
                 continue
+            self.place_row(MODS_TOP + i * STEP_PITCH, name, shade, value)
             live = m.enabled and not m.problem
             waits = live and m.waits
             hint = (self.cat('ui.mods_note_waits') if waits else self.cat('ui.mods_problem_' + m.problem) if m.problem else '')
             room = 722 - 54 - 16 - (self.fonts['RekSmall'].measure(hint) + 16 if hint else 0)
             text = self.clip(m.name, 'RekBody', room)
-            c.itemconfigure(row, image=self.art['row' if live else 'row-dim'])
+            c.itemconfigure(row, image=self.art['row-hot' if self.mod_first + i == at else 'row' if live else 'row-dim'])
             c.itemconfigure(mark, text=MODS_MARK['no' if m.problem else 'on' if m.enabled else 'off'],
                             fill=DONE_TEXT if live else DIM)
             c.itemconfigure(name, text=text, fill=CREAM if live else DIM)
             c.itemconfigure(shade, text=text if live else '')
             c.itemconfigure(note, text=hint, fill=NOTE if waits else DIM)
-            c.coords(note, 34 + 54 + self.fonts['RekBody'].measure(text) + 16, MODS_TOP + i * STEP_PITCH + 24)
+            self.at_middle(note, 34 + 54 + self.fonts['RekBody'].measure(text) + 16, MODS_TOP + i * STEP_PITCH + 23)
             c.itemconfigure(value, text=self.mod_value(m), fill=NOTE if waits else CREAM if live else DIM)
-        c.itemconfigure(self.mods_cursor, state='disabled' if found else 'hidden')
+        c.itemconfigure(self.mods_cursor, state='hidden')   # the chosen row is lit instead
         c.coords(self.mods_cursor, 34 + 722 - CURSOR_MARGIN, MODS_TOP + (at - self.mod_first) * STEP_PITCH - CURSOR_MARGIN)
         # the total line, the line under it, the plates
         total, on, waiting = mods.summary(found)
@@ -1555,9 +2316,9 @@ class RekarinaApp(App):
         for item in (self.mods_total, self.mods_count, self.mods_hint):   # nothing to count on an empty page
             c.itemconfigure(item, state='normal' if found else 'hidden')
         c.itemconfigure(self.mods_count, text=count)
-        c.coords(self.mods_count, 34 + 18, y + 22)
+        self.at_middle(self.mods_count, 34 + 18, y + 22)
         c.itemconfigure(self.mods_hint, text=hint)
-        c.coords(self.mods_hint, STAGE_W - 34 - 18, y + 22)
+        self.at_middle(self.mods_hint, STAGE_W - 34 - 18, y + 22)
         if hint and c.bbox(self.mods_hint)[0] < c.bbox(self.mods_count)[2] + 24:   # no room for both: the count stays
             c.itemconfigure(self.mods_hint, text='')
         chosen, idle = self.chosen_mod(), not self.mod_busy
@@ -1624,17 +2385,19 @@ class RekarinaApp(App):
             else:
                 self.refresh_mods(rescan=False)
 
-    def mod_action(self, work):
-        """One change of the mods folder; under the list the line it returns (colour, text), or what went wrong."""
+    def mod_action(self, work, rescan=True):
+        """One change of the mods folder; under the list the line it returns (colour, text), or what went wrong.
+        rescan False: work brought self.mod_list up to date itself (a switch or a move); the folder is scanned again
+        only when it failed."""
         self.mod_note = None
         try:
             note = work()
             self.mod_note = note if isinstance(note, tuple) else None
         except mods.ModError as e:
-            self.mod_note = (RED, self.cat(e.id, **e.params))
+            self.mod_note, rescan = (RED, self.cat(e.id, **e.params)), True
         except OSError as e:
-            self.mod_note = (RED, self.cat('mods.failed', detail=str(e)))
-        self.refresh_mods()
+            self.mod_note, rescan = (RED, self.cat('mods.failed', detail=str(e))), True
+        self.refresh_mods(rescan=rescan)
 
     def toggle_mod(self):
         m = self.chosen_mod()
@@ -1643,12 +2406,21 @@ class RekarinaApp(App):
         if m.problem:   # it cannot be switched on: the line under the list says why
             self.mod_note = (NOTE, self.cat('ui.mods_cannot_' + m.problem, name=m.name))
             return self.refresh_mods(rescan=False)
-        self.mod_action(lambda: mods.set_enabled(self.mods_dest(), m.name, not m.enabled))
+        def work():
+            mods.set_enabled(self.mods_dest(), m.name, not m.enabled)
+            m.enabled = not m.enabled   # the list as a scan would give it, without describing every mod again
+        self.mod_action(work, rescan=False)
 
     def move_mod(self, step):
         m = self.chosen_mod()
         if m and not self.mod_busy and self.forced_mods is None:
-            self.mod_action(lambda: mods.move(self.mods_dest(), m.name, step))
+            def work():
+                mods.move(self.mods_dest(), m.name, step)
+                found = self.mod_list
+                i = next((k for k, x in enumerate(found) if x.name == m.name), None)
+                if i is not None and 0 <= i + step < len(found):
+                    found[i], found[i + step] = found[i + step], found[i]
+            self.mod_action(work, rescan=False)
         return 'break'
 
     def remove_mod(self):
@@ -1661,15 +2433,15 @@ class RekarinaApp(App):
         return 'break'
 
     def add_mod(self, folder):
-        """A mod from a .zip or from a folder, copied into the mods folder off the window's thread: a large mod
-        takes a while."""
+        """A mod from a .zip, .7z or .rar, or from a folder, copied into the mods folder off the window's thread: a
+        large mod takes a while."""
         if self.mod_busy:
             return
         if folder:
             path = filedialog.askdirectory(parent=self.root, title=self.cat('ui.mods_pick_folder'), mustexist=True)
         else:
             path = filedialog.askopenfilename(parent=self.root, title=self.cat('ui.mods_pick_zip'),
-                                              filetypes=[(self.cat('ui.mods_zip_files'), '*.zip')])
+                                              filetypes=[(self.cat('ui.mods_archive_files'), '*.zip *.7z *.rar')])
         if not path:
             return
         dest, source = self.mods_dest(), Path(os.path.normpath(path))
@@ -1708,21 +2480,27 @@ class RekarinaApp(App):
         self.start()
 
     # ---- saves ----------------------------------------------------------------------------------------------------
-    # The Saves page: a row per save found on this machine (saves.py: the other ports' folders, the emulators'), where
-    # it is from on the strip, its slots and the time it was last written in the dark cell. Up and Down move the
-    # game's cursor over the list; Enter, a double click or Import copies the chosen save into the game folder. A save
-    # from anywhere else comes in through Choose folder or Choose .zip. The save the game folder held is kept
-    # (profile/save-before-import), and Restore previous brings the newest of those back. Replacing a save asks once:
-    # Import turns into Replace and the line under the list says what happens.
+    # The Saves page shows one list in three views. Playthroughs, where it opens: a row per playthrough
+    # (saves.playthroughs), the one in the game folder first and marked, its slots and when it was last saved in the
+    # dark cell. Switch puts the chosen one in the game folder and stores the one that was there; New playthrough
+    # stores it and leaves the game an empty save (its title screen, as on a fresh install); New and Rename ask for the
+    # name in a field over the band under the list; Delete moves a stored one to profile/playthroughs-deleted after a
+    # second press. Game backups: the game's own last saves of the playthrough in the game folder (save-backup, as many
+    # as rekarina.ini save_backups keeps); Restore copies the chosen one in. Import a save: a row per save found on this
+    # machine (saves.py: the other ports' folders, the emulators'), where it is from on the strip, its slots and the
+    # time it was last written in the dark cell; a save from anywhere else comes in through Choose folder or Choose
+    # .zip. A save that Restore or Import replaces is kept (profile/save-before-import), and Restore previous brings the
+    # newest of those back; replacing asks once (Import and Restore turn into Replace, the line under the list says
+    # what happens). Up and Down move the game's cursor over the list; Enter, a double click or the view's first plate
+    # acts on the chosen row. Back and Esc go from the other two views to Playthroughs and from there home. Nothing
+    # moves while the game runs (saves.game_running).
 
     def build_saves_stage(self):
         c, tags = self.stage, ('scr:saves',)
-        title = StageText(c, c.create_text(34, 78, anchor='nw', fill=CREAM, font='RekTitle', tags=tags))
-        self.bind_text(title, 'text', 'ui.saves_title')
+        self.saves_title = StageText(c, c.create_text(34, 78, anchor='nw', fill=CREAM, font='RekTitle', tags=tags))
         self.saves_path = c.create_text(STAGE_W - 34, 100, anchor='e', fill=DIM, font='RekSmall', tags=tags)
         self.saves_empty = StageText(c, c.create_text(34, MODS_TOP + 6, anchor='nw', fill=SOFT, font='RekBody',
                                                       width=STAGE_W - 68, tags=tags))
-        self.bind_text(self.saves_empty, 'text', 'ui.saves_empty')
         self.save_rows = []
         for i in range(SAVES_ROWS):
             y, row_tags = MODS_TOP + i * STEP_PITCH, tags + (f'saves:row{i}',)
@@ -1740,16 +2518,48 @@ class RekarinaApp(App):
         self.saves_cursor = c.create_image(0, 0, image=self.art['cursor-cell'], anchor='nw', state='disabled', tags=tags)
         self.saves_total = c.create_image(34, 0, image=self.art['total'], anchor='nw', tags=tags)
         self.saves_now = c.create_text(0, 0, anchor='w', fill=CREAM, font='RekBody', tags=tags)
+        # the name of a new or renamed playthrough: a dark field in the band, after its question; Enter takes it, Esc
+        # drops it (the window's own Esc would leave the page)
+        self.save_name_var = tk.StringVar()
+        self.save_name_entry = ttk.Entry(c, textvariable=self.save_name_var, font='RekText')
+        for key in ('<Return>', '<KP_Enter>'):
+            self.save_name_entry.bind(key, lambda _e: (self.confirm_name(), 'break')[1])
+        self.save_name_entry.bind('<Escape>', lambda _e: (self.cancel_name(), 'break')[1])
+        self.save_name_item = c.create_window(0, 0, window=self.save_name_entry, anchor='w', tags=tags)
         self.saves_line = c.create_text(34, 0, anchor='nw', fill=DIM, font='RekSmall', width=STAGE_W - 68, tags=tags)
         make = lambda kind, id, command: (lambda p: (self.bind_text(p, 'text', id), p)[1])(   # noqa: E731
             Plate(self, kind, 120, command, 'RekStrong', tags))
+        # made in the order the keyboard walks them, which on each view is their order from the left
         self.saves_import = make('go40', 'ui.saves_import', self.import_chosen_save)
         self.saves_replace = make('go40', 'ui.saves_replace', self.confirm_save)
         self.saves_pick_dir = make('plate40', 'ui.saves_choose_folder', lambda: self.pick_save(True))
         self.saves_pick_zip = make('plate40', 'ui.saves_choose_zip', lambda: self.pick_save(False))
         self.saves_restore = make('plate40', 'ui.saves_restore', self.restore_save)
         self.saves_open = make('plate40', 'ui.open_folder', self.open_saves_folder)
-        self.saves_back = make('plate40', 'ui.back', self.go_home)
+        self.saves_switch = make('go40', 'ui.saves_play_switch', self.switch_chosen)
+        self.saves_new = make('plate40', 'ui.saves_play_new', self.ask_new_play)
+        self.saves_rename = make('plate40', 'ui.saves_play_rename', self.ask_rename_play)
+        self.saves_delete = make('plate40', 'ui.saves_play_delete', self.ask_delete_play)
+        self.saves_delete_yes = make('go40', 'ui.saves_play_delete_yes', self.confirm_delete_play)
+        self.saves_to_backups = make('plate40', 'ui.saves_backups', lambda: self.saves_to('backups'))
+        self.saves_to_import = make('plate40', 'ui.saves_import_page', lambda: self.saves_to('import'))
+        self.saves_name_ok = make('go40', 'ui.saves_name_ok', self.confirm_name)
+        self.saves_name_cancel = make('plate40', 'ui.saves_name_cancel', self.cancel_name)
+        self.saves_backup_restore = make('go40', 'ui.saves_backup_restore', self.restore_chosen_backup)
+        self.saves_backup_yes = make('go40', 'ui.saves_replace', self.confirm_backup)
+        self.saves_backup_open = make('plate40', 'ui.open_folder', self.open_backups_folder)
+        self.saves_back = make('plate40', 'ui.back', self.saves_back_pressed)
+        for p, name, only in ((self.saves_import, 'b-import', False), (self.saves_replace, 'b-check', False),
+                              (self.saves_pick_dir, 'b-folder', False), (self.saves_pick_zip, 'b-zip', False),
+                              (self.saves_restore, 'b-history', False), (self.saves_open, 'b-folder', True),
+                              (self.saves_switch, 'b-swap', False), (self.saves_new, 'b-plus', False),
+                              (self.saves_rename, 'b-pencil', True), (self.saves_delete, 'b-trash', True),
+                              (self.saves_delete_yes, 'b-trash', False), (self.saves_to_backups, 'b-history', False),
+                              (self.saves_to_import, 'b-import', False), (self.saves_name_ok, 'b-check', False),
+                              (self.saves_backup_restore, 'b-history', False), (self.saves_backup_yes, 'b-check', False),
+                              (self.saves_backup_open, 'b-folder', True), (self.saves_back, 'b-back', True)):
+            p.give_icon(name, only)
+        self.saves_plates_all = [p for p in self.plates_made if 'scr:saves' in c.gettags(p.image)]
         c.bind('<MouseWheel>', lambda e: self.screen == 'saves' and self.step_save(-1 if e.delta > 0 else 1), add='+')
         c.itemconfigure('scr:saves', state='hidden')
 
@@ -1768,8 +2578,51 @@ class RekarinaApp(App):
         except (OSError, saves.SaveError):
             return [], None, []
 
+    def scan_plays(self):
+        """The playthroughs, once a switch a launcher left halfway is finished (saves.recover)."""
+        if self.forced_plays is not None:
+            return list(self.forced_plays)
+        if not self.vars['dest'].get().strip():
+            return []
+        dest = self.mods_dest()
+        try:
+            if saves.recover(dest):
+                self.save_note = (SOFT, self.cat('ui.saves_play_recovered'))
+        except (OSError, saves.SaveError) as e:
+            self.save_note = self.save_error(e)
+        try:
+            return saves.playthroughs(dest)
+        except (OSError, saves.SaveError) as e:
+            self.save_note = self.save_error(e)
+            return []
+
+    def scan_backups(self):
+        """(the game's backups of the playthrough in the game folder, newest first; the game folder's save now)."""
+        if self.forced_backups is not None:
+            return list(self.forced_backups[0]), self.forced_backups[1]
+        if not self.vars['dest'].get().strip():
+            return [], None
+        try:
+            return saves.game_backups(self.mods_dest()), saves.current(self.mods_dest())
+        except (OSError, saves.SaveError):
+            return [], None
+
+    def scan_view(self):
+        if self.save_view == 'play':
+            self.play_list = self.scan_plays()
+        elif self.save_view == 'backups':
+            self.backup_list, self.save_own = self.scan_backups()
+        else:
+            self.save_list, self.save_own, self.save_backups = self.scan_saves()
+
+    def view_list(self):
+        return {'play': self.play_list, 'backups': self.backup_list}.get(self.save_view, self.save_list)
+
+    def when_text(self, t):
+        return time.strftime('%Y-%m-%d %H:%M', time.localtime(t)) if t else ''
+
     def save_when(self, s):
-        return time.strftime('%Y-%m-%d %H:%M', time.localtime(s.modified)) if s.modified else ''
+        return self.when_text(s.modified)
 
     def save_value(self, s):
         return self.cat('ui.saves_cell', slots=s.slots, when=self.save_when(s))
@@ -1779,63 +2632,132 @@ class RekarinaApp(App):
             return RED, self.cat('saves.' + e.code, **e.detail)
         return RED, self.cat('saves.failed', detail=str(e))
 
+    def play_name(self, t):
+        """A playthrough's name; the one a game folder had before playthroughs has none and is called the first."""
+        return t.name or self.cat('ui.saves_play_unnamed')
+
+    def profile_path(self, name):
+        """A folder of the game folder's profile, as the line under the list names it."""
+        return saves.profile_dir(self.mods_dest()) / name
+
+    def view_rows(self):
+        """The view's rows: (mark, name, the small print after it, the dark cell's text)."""
+        if self.save_view == 'play':
+            return [('\u25c6' if t.active else '\u25c7', self.play_name(t),
+                     self.cat('ui.saves_play_here') if t.active else '',
+                     self.cat('ui.saves_cell', slots=t.slots, when=self.when_text(t.played)) if t.slots
+                     else self.cat('ui.saves_play_unsaved')) for t in self.play_list]
+        if self.save_view == 'backups':
+            return [('\u25cb', self.save_when(s) or s.path.name, s.path.name, self.cat('ui.saves_slots', slots=s.slots))
+                    for s in self.backup_list]
+        return [(SAVES_MARK.get(s.source, '\u25cb'), s.name or s.path.name, str(s.path), self.save_value(s))
+                for s in self.save_list]
+
+    def band_text(self):
+        """The band under the list: the question of a name while one is asked; else what Play continues."""
+        if self.save_naming is not None:
+            return self.cat('ui.saves_name_new' if self.save_naming[0] == 'new' else 'ui.saves_name_rename')
+        if self.save_view == 'play':
+            here = self.play_list[0] if self.play_list else None
+            return (self.cat('ui.saves_play_now', name=self.play_name(here), count=here.backups) if here
+                    else self.cat('ui.saves_now_none'))
+        own = self.save_own
+        return self.cat('ui.saves_now', slots=own.slots, when=self.save_when(own)) if own else self.cat('ui.saves_now_none')
+
+    def view_hint(self):
+        if self.save_view == 'play':
+            return self.cat('ui.saves_play_hint')
+        if self.save_view == 'backups':
+            dest = self.vars['dest'].get().strip() and self.forced_backups is None
+            count = saves.backup_count(self.mods_dest()) if dest else saves.GAME_BACKUPS_DEFAULT
+            return self.cat('ui.saves_backups_hint', count=count)
+        return self.cat('ui.saves_hint')
+
     def refresh_saves(self, rescan=True):
         """The page from what is on the machine now. Only while it is shown: showing a screen shows all its items."""
         if getattr(self, 'screen', None) != 'saves':
             return
-        c = self.stage
+        c, view = self.stage, self.save_view
         if rescan:
-            self.save_list, self.save_own, self.save_backups = self.scan_saves()
-        found = self.save_list
-        at = self.save_at = max(0, min(self.save_at, len(found) - 1))
-        self.save_first = max(0, min(self.save_first, len(found) - SAVES_ROWS, at), at - SAVES_ROWS + 1)
-        own_dir = None
+            self.scan_view()
+        rows = self.view_rows()
+        at = self.save_at = max(0, min(self.save_at, len(rows) - 1))
+        self.save_first = max(0, min(self.save_first, len(rows) - SAVES_ROWS, at), at - SAVES_ROWS + 1)
+        self.saves_title.configure(text=self.cat({'play': 'ui.saves_title', 'backups': 'ui.saves_backups_title'}
+                                                 .get(view, 'ui.saves_import_title')))
+        folder = None
         if self.forced_saves is None and self.vars['dest'].get().strip():
-            own_dir = saves.profile_dir(self.mods_dest()) / saves.SAVE
-        c.itemconfigure(self.saves_path, text=self.clip(str(own_dir), 'RekSmall', 760) if own_dir else '')
-        c.itemconfigure(self.saves_empty.item, state='hidden' if found else 'normal')
+            folder = self.profile_path({'play': saves.PLAYS, 'backups': saves.GAME_BACKUP}.get(view, saves.SAVE))
+        c.itemconfigure(self.saves_path, text=self.clip(str(folder), 'RekSmall', 760) if folder else '')
+        empty = {'play': 'ui.saves_now_none', 'backups': 'ui.saves_backups_empty'}.get(view, 'ui.saves_empty')
+        c.itemconfigure(self.saves_empty.item, text=self.cat(empty), state='hidden' if rows else 'normal')
         for i, (row, mark, shade, name, note, value) in enumerate(self.save_rows):
-            s = found[self.save_first + i] if self.save_first + i < len(found) else None
-            c.itemconfigure(f'saves:row{i}', state='normal' if s else 'hidden')
-            if not s:
+            self.place_row(MODS_TOP + i * STEP_PITCH, name, shade, value)
+            c.itemconfigure(row, image=self.art['row-hot' if self.save_first + i == at else 'row'])
+            item = rows[self.save_first + i] if self.save_first + i < len(rows) else None
+            c.itemconfigure(f'saves:row{i}', state='normal' if item else 'hidden')
+            if not item:
                 continue
-            label = s.name or s.path.name
-            where = self.clip(str(s.path), 'RekSmall', 722 - 54 - 32 - self.fonts['RekBody'].measure(label))
-            c.itemconfigure(mark, text=SAVES_MARK.get(s.source, '\u25cb'))
+            sign, label, small, cell = item
+            small = self.clip(small, 'RekSmall', 722 - 54 - 32 - self.fonts['RekBody'].measure(label))
+            c.itemconfigure(mark, text=sign)
             c.itemconfigure(name, text=label)
             c.itemconfigure(shade, text=label)
-            c.itemconfigure(note, text=where)
-            c.coords(note, 34 + 54 + self.fonts['RekBody'].measure(label) + 16, MODS_TOP + i * STEP_PITCH + 24)
-            c.itemconfigure(value, text=self.clip(self.save_value(s), 'RekText',
+            c.itemconfigure(note, text=small)
+            self.at_middle(note, 34 + 54 + self.fonts['RekBody'].measure(label) + 16, MODS_TOP + i * STEP_PITCH + 23)
+            c.itemconfigure(value, text=self.clip(cell, 'RekText',
                                                   self.art['cursor-cell'].width() - 2 * CURSOR_MARGIN - 24))
-        c.itemconfigure(self.saves_cursor, state='disabled' if found else 'hidden')
+        c.itemconfigure(self.saves_cursor, state='hidden')   # the chosen row is lit instead
         c.coords(self.saves_cursor, 34 + 722 - CURSOR_MARGIN, MODS_TOP + (at - self.save_first) * STEP_PITCH - CURSOR_MARGIN)
-        # the game folder's own save, the line under it, the plates
-        y = MODS_TOP + max(2, min(len(found), SAVES_ROWS)) * STEP_PITCH + 6
-        own = self.save_own
-        now = (self.cat('ui.saves_now', slots=own.slots, when=self.save_when(own)) if own
-               else self.cat('ui.saves_now_none'))
+        # the band under the list (or the name asked for in it), the line under it, the plates
+        y = MODS_TOP + max(2, min(len(rows), SAVES_ROWS)) * STEP_PITCH + 6
+        band = self.band_text()
         c.coords(self.saves_total, 34, y)
-        c.itemconfigure(self.saves_now, text=now)
-        c.coords(self.saves_now, 34 + 18, y + 22)
-        fill, line = self.save_note or (DIM, self.cat('ui.saves_hint'))
+        c.itemconfigure(self.saves_now, text=band)
+        self.at_middle(self.saves_now, 34 + 18, y + 22)
+        if self.save_naming is not None:
+            x = 34 + 18 + self.fonts['RekBody'].measure(band) + 14
+            c.coords(self.save_name_item, x, y + 22)
+            c.itemconfigure(self.save_name_item, width=max(200, min(480, 34 + self.art['total'].width() - 18 - x)))
+        c.itemconfigure(self.save_name_item, state='normal' if self.save_naming is not None else 'hidden')
+        fill, line = self.save_note or (DIM, self.view_hint())
         c.itemconfigure(self.saves_line, text=line, fill=fill)
         c.coords(self.saves_line, 34, y + 44 + 12)
-        idle, asked = not self.save_busy, self.save_asked is not None
-        self.saves_import.show(not asked)
-        self.saves_replace.show(asked)
-        for p, on in ((self.saves_import, idle and bool(found)), (self.saves_replace, idle),
-                      (self.saves_pick_dir, idle), (self.saves_pick_zip, idle),
-                      (self.saves_restore, idle and bool(self.save_backups))):
-            p.state(['!disabled' if on else 'disabled'])
+        self.show_save_plates()
         self.place_save_plates()
         self.place_cursor()
 
+    def show_save_plates(self):
+        """The view's plates and which of them can be pressed now; the others are hidden."""
+        idle, view, chosen = not self.save_busy, self.save_view, self.chosen_play()
+        stored = chosen is not None and not chosen.active
+        if view == 'play' and self.save_naming is not None:
+            on = {self.saves_name_ok: idle, self.saves_name_cancel: idle}
+        elif view == 'play':
+            asked = self.play_asked is not None
+            on = {self.saves_switch: idle and stored, self.saves_new: idle,
+                  self.saves_rename: idle and chosen is not None,
+                  (self.saves_delete_yes if asked else self.saves_delete): idle and (asked or stored),
+                  self.saves_to_backups: idle, self.saves_to_import: idle}
+        elif view == 'backups':
+            asked = self.play_asked is not None
+            on = {(self.saves_backup_yes if asked else self.saves_backup_restore): idle and (asked or bool(self.backup_list)),
+                  self.saves_backup_open: True}
+        else:
+            asked = self.save_asked is not None
+            on = {(self.saves_replace if asked else self.saves_import): idle and (asked or bool(self.save_list)),
+                  self.saves_pick_dir: idle, self.saves_pick_zip: idle,
+                  self.saves_restore: idle and bool(self.save_backups), self.saves_open: True}
+        on[self.saves_back] = True
+        for p in self.saves_plates_all:
+            p.show(p in on)
+            if p in on:
+                p.state(['!disabled' if on[p] else 'disabled'])
+
     def place_save_plates(self):
-        """The plates in one row above the window's lower edge, as on the Mods page: what brings a save in from the
-        left, Back at the right end."""
-        left = [p for p in (self.saves_import, self.saves_replace) if p.shown]
-        left += [self.saves_pick_dir, self.saves_pick_zip, self.saves_restore, self.saves_open]
+        """The plates in one row above the window's lower edge, as on the Mods page: the view's own from the left, Back
+        at the right end."""
+        left = [p for p in self.saves_plates_all if p.shown and p is not self.saves_back]
         right = [self.saves_back]
         for pad, gap in ((22, 10), (14, 8), (9, 6)):
             for p in left + right:
@@ -1848,32 +2770,71 @@ class RekarinaApp(App):
             x += p.width + gap
         self.saves_back.place(STAGE_W - 34 - self.saves_back.width, y)
 
+    def reset_saves_view(self):
+        self.save_note, self.save_asked, self.play_asked, self.save_naming = None, None, None, None
+        self.save_at, self.save_first = 0, 0
+
     def open_saves(self):
-        self.save_note, self.save_asked, self.save_at, self.save_first = None, None, 0, 0
+        self.save_view = 'play'
+        self.reset_saves_view()
         self.show('saves')
 
-    def step_save(self, step):
-        """The list's cursor one row on or back; the plates' cursor steps aside, and a waiting Replace is dropped."""
+    def saves_to(self, view):
+        """Another view of the page, its cursor on the first row."""
+        if self.save_busy:
+            return 'break'
+        self.save_view = view
+        self.reset_saves_view()
         self.cursor_keys = False
         self.set_cursor(None)
-        if self.save_list and not self.save_busy:
-            self.save_at = max(0, min(len(self.save_list) - 1, self.save_at + step))
-            self.save_asked, self.save_note = None, None
+        self.stage.focus_set()
+        self.refresh_saves()
+        return 'break'
+
+    def saves_back_pressed(self):
+        """Back and Esc: a name asked for is dropped; the other views go back to Playthroughs, that one home."""
+        if self.save_naming is not None:
+            return self.cancel_name()
+        if self.save_view != 'play':
+            return self.saves_to('play')
+        self.go_home()
+        return 'break'
+
+    def step_save(self, step):
+        """The list's cursor one row on or back; the plates' cursor steps aside, and a waiting question is dropped."""
+        self.cursor_keys = False
+        self.set_cursor(None)
+        rows = self.view_list()
+        if rows and not self.save_busy and self.save_naming is None:
+            self.save_at = max(0, min(len(rows) - 1, self.save_at + step))
+            self.save_asked = self.play_asked = self.save_note = None
             self.refresh_saves(rescan=False)
         return 'break'
 
     def click_save(self, row, bring):
-        """A click on a row chooses its save; a double click also brings it in."""
-        if self.save_first + row < len(self.save_list) and not self.save_busy:
+        """A click on a row chooses it; a double click also acts on it (Switch, Restore, Import)."""
+        if self.save_first + row < len(self.view_list()) and not self.save_busy:
+            if self.save_naming is not None:
+                self.save_naming = None
             self.stage.focus_set()
             self.cursor_keys = False
             self.set_cursor(None)
             self.save_at = self.save_first + row
-            self.save_asked, self.save_note = None, None
+            self.save_asked = self.play_asked = self.save_note = None
             if bring:
-                self.import_chosen_save()
+                self.press_saves_row()
             else:
                 self.refresh_saves(rescan=False)
+
+    def press_saves_row(self):
+        """Enter on the list: the view's first plate."""
+        if self.save_view == 'play':
+            return self.switch_chosen()
+        if self.save_view == 'backups':
+            return self.confirm_backup() if self.play_asked else self.restore_chosen_backup()
+        return self.import_chosen_save()
+
+    # the import view
 
     def import_chosen_save(self):
         if self.save_asked is not None:
@@ -1951,6 +2912,367 @@ class RekarinaApp(App):
         self.refresh_saves()
         return 'break'
 
+    # the playthroughs view
+
+    def chosen_play(self):
+        at = self.save_at
+        return self.play_list[at] if self.save_view == 'play' and 0 <= at < len(self.play_list) else None
+
+    def play_act(self, work, done, at=None):
+        """A playthrough's or a game backup's action: renames on one disk (a backup is a copy of a few hundred
+        kilobytes), quick enough for the window's thread. The line under the list says what happened, or why not.
+        True when it was done."""
+        if self.save_busy or self.forced_plays is not None or self.forced_backups is not None:
+            return False
+        try:
+            value = work(self.mods_dest())
+        except (saves.SaveError, OSError) as e:
+            self.save_note, self.play_asked = self.save_error(e), None
+            self.refresh_saves()
+            return False
+        self.save_note, self.play_asked = (SOFT, done(value)), None
+        if at is not None:
+            self.save_at = at
+        self.refresh_saves()
+        return True
+
+    def switch_chosen(self):
+        t = self.chosen_play()
+        if t is not None and not t.active:
+            name = self.play_name(t)
+            self.play_act(lambda dest: saves.switch_playthrough(dest, t.id, self.cat('ui.saves_play_unnamed')),
+                          lambda _v: self.cat('ui.saves_play_switched', name=name), at=0)
+        return 'break'
+
+    def ask_new_play(self):
+        """New playthrough: the field offers "Playthrough <n>", a number no playthrough's name has."""
+        names, n = {self.play_name(t).casefold() for t in self.play_list}, len(self.play_list) + 1
+        while self.cat('ui.saves_play_default', n=n).casefold() in names:
+            n += 1
+        return self.start_naming(('new', ''), self.cat('ui.saves_play_default', n=n))
+
+    def ask_rename_play(self):
+        t = self.chosen_play()
+        if t is not None:
+            self.start_naming(('rename', t.id), self.play_name(t))
+        return 'break'
+
+    def start_naming(self, what, text):
+        """The band asks for a name: the field holds text, chosen whole, and takes the keyboard."""
+        if self.save_busy:
+            return 'break'
+        self.save_naming, self.play_asked, self.save_note = what, None, None
+        self.save_name_var.set(text)
+        self.cursor_keys = False
+        self.set_cursor(None)
+        self.refresh_saves(rescan=False)
+        self.save_name_entry.focus_set()
+        self.save_name_entry.select_range(0, 'end')
+        self.save_name_entry.icursor('end')
+        return 'break'
+
+    def confirm_name(self):
+        if self.save_naming is None or self.save_busy:
+            return 'break'
+        (kind, pid), unnamed = self.save_naming, self.cat('ui.saves_play_unnamed')
+        try:
+            name = saves.clean_name(self.save_name_var.get())
+        except saves.SaveError as e:
+            self.save_note = self.save_error(e)
+            self.refresh_saves(rescan=False)
+            return 'break'
+        if kind == 'new':
+            work = lambda dest: saves.new_playthrough(dest, name, unnamed)   # noqa: E731
+            done = lambda _v: self.cat('ui.saves_play_created', name=name)   # noqa: E731
+        else:
+            work = lambda dest: saves.rename_playthrough(dest, pid, name, unnamed)   # noqa: E731
+            done = lambda _v: self.cat('ui.saves_play_renamed', name=name)   # noqa: E731
+        asked, self.save_naming = self.save_naming, None
+        if self.play_act(work, done, at=0 if kind == 'new' else None):
+            self.stage.focus_set()
+        else:   # the field stays for another name; the line says what was wrong with this one
+            self.save_naming = asked
+            self.refresh_saves(rescan=False)
+            self.save_name_entry.focus_set()
+        return 'break'
+
+    def cancel_name(self):
+        if self.save_naming is not None:
+            self.save_naming = None
+            self.stage.focus_set()
+            self.refresh_saves(rescan=False)
+        return 'break'
+
+    def ask_delete_play(self):
+        """Delete asks once: it turns into "Yes, delete" and the line says where the playthrough goes."""
+        t = self.chosen_play()
+        if t is None or t.active or self.save_busy:
+            return 'break'
+        self.play_asked = ('delete', t.id, self.play_name(t))
+        self.save_note = (NOTE, self.cat('ui.saves_play_delete_ask', name=self.play_name(t),
+                                         path=str(self.profile_path(saves.DELETED))))
+        self.refresh_saves(rescan=False)
+        self.cursor_keys = True
+        self.set_cursor(self.saves_delete_yes)
+        return 'break'
+
+    def confirm_delete_play(self):
+        if self.play_asked and self.play_asked[0] == 'delete':
+            _kind, pid, name = self.play_asked
+            self.play_act(lambda dest: saves.delete_playthrough(dest, pid),
+                          lambda path: self.cat('ui.saves_play_deleted', name=name, path=str(path)), at=0)
+        return 'break'
+
+    # the game backups view
+
+    def restore_chosen_backup(self):
+        """Restore asks once where it replaces a save, as Import does."""
+        if self.save_busy or not self.backup_list or self.save_view != 'backups':
+            return 'break'
+        s = self.backup_list[self.save_at]
+        self.play_asked = ('restore', s.path, self.save_when(s) or s.path.name)
+        if self.save_own is None:
+            return self.confirm_backup()
+        self.save_note = (NOTE, self.cat('ui.saves_backup_ask', when=self.play_asked[2],
+                                         path=str(self.profile_path(saves.BEFORE))))
+        self.refresh_saves(rescan=False)
+        self.cursor_keys = True
+        self.set_cursor(self.saves_backup_yes)
+        return 'break'
+
+    def confirm_backup(self):
+        if self.play_asked and self.play_asked[0] == 'restore':
+            _kind, path, when = self.play_asked
+
+            def done(kept):
+                text = self.cat('ui.saves_backup_restored', when=when)
+                return text + ' ' + self.cat('ui.saves_kept', path=str(kept)) if kept else text
+
+            self.play_act(lambda dest: saves.restore_game_backup(dest, path), done)
+        return 'break'
+
+    def open_backups_folder(self):
+        folder = saves.profile_dir(self.mods_dest()) / saves.GAME_BACKUP
+        open_folder_window(folder if folder.is_dir() else folder.parent)
+
+    # ---- versions -------------------------------------------------------------------------------------------------
+    # The Versions page (Earlier versions... on the home screen, beside Check for updates): a row per release of the
+    # project (update.list_releases: the site's releases.json, else GitHub's list), the one this folder runs marked; its
+    # date and size in the dark cell. Up and Down move the cursor over the list; Enter, a double click or Install
+    # installs the chosen release as an update is installed (update.install_version: the same download, signature check
+    # and staging), and an earlier one is kept: no update is offered while the folder runs it, until Check for updates.
+    # The note under a row says whether the shaders are prepared again (another translator than this folder's).
+
+    def build_versions_stage(self):
+        c, tags = self.stage, ('scr:versions',)
+        title = StageText(c, c.create_text(34, 78, anchor='nw', fill=CREAM, font='RekTitle', tags=tags))
+        self.bind_text(title, 'text', 'ui.versions_title')
+        self.versions_empty = c.create_text(34, MODS_TOP + 6, anchor='nw', fill=SOFT, font='RekBody', width=STAGE_W - 68,
+                                            tags=tags)
+        self.version_rows = []
+        for i in range(SAVES_ROWS):
+            y, row_tags = MODS_TOP + i * STEP_PITCH, tags + (f'versions:row{i}',)
+            row = c.create_image(34, y, image=self.art['row'], anchor='nw', tags=row_tags)
+            mark = c.create_text(34 + 28, y + 23, fill=DONE_TEXT, font='RekMark', tags=row_tags)
+            shade = c.create_text(34 + 55, y + 24, anchor='w', fill=PLATE_SHADE, font='RekBody', tags=row_tags)
+            name = c.create_text(34 + 54, y + 23, anchor='w', fill=CREAM, font='RekBody', tags=row_tags)
+            note = c.create_text(0, y + 24, anchor='w', fill=DIM, font='RekSmall', tags=row_tags)
+            value = c.create_text(34 + 722 + 164, y + 23, fill=CREAM, font='RekText', tags=row_tags)
+            self.version_rows.append((row, mark, shade, name, note, value))
+            c.tag_bind(f'versions:row{i}', '<Button-1>', lambda _e, i=i: self.click_version(i, False))
+            c.tag_bind(f'versions:row{i}', '<Double-Button-1>', lambda _e, i=i: self.click_version(i, True))
+            c.tag_bind(f'versions:row{i}', '<Enter>', lambda _e: c.configure(cursor='hand2'))
+            c.tag_bind(f'versions:row{i}', '<Leave>', lambda _e: c.configure(cursor=''))
+        self.versions_cursor = c.create_image(0, 0, image=self.art['cursor-cell'], anchor='nw', state='disabled',
+                                              tags=tags)
+        self.versions_total = c.create_image(34, 0, image=self.art['total'], anchor='nw', tags=tags)
+        self.versions_now = c.create_text(0, 0, anchor='w', fill=CREAM, font='RekBody', tags=tags)
+        self.versions_line = c.create_text(34, 0, anchor='nw', fill=SOFT, font='RekSmall', width=STAGE_W - 68, tags=tags)
+        self.versions_install = Plate(self, 'go40', 120, self.install_chosen_version, 'RekStrong', tags)
+        self.versions_notes = Plate(self, 'plate40', 120, self.open_version_page, 'RekStrong', tags)
+        self.bind_text(self.versions_notes, 'text', 'ui.versions_notes')
+        # the test channel's switch (update.set_channel): its label says whether test builds are on
+        self.versions_channel = Plate(self, 'plate40', 120, self.toggle_test_builds, 'RekStrong', tags)
+        self.versions_back = Plate(self, 'plate40', 120, self.go_home, 'RekStrong', tags)
+        self.bind_text(self.versions_back, 'text', 'ui.back')
+        for p, name, only in ((self.versions_install, 'b-download', False), (self.versions_notes, 'b-external', False),
+                              (self.versions_back, 'b-back', True)):
+            p.give_icon(name, only)
+        c.bind('<MouseWheel>', lambda e: self.screen == 'versions' and self.step_version(-1 if e.delta > 0 else 1),
+               add='+')
+        c.itemconfigure('scr:versions', state='hidden')
+
+    def open_versions(self):
+        """The page at once, the list as soon as the releases are known (asked in the background, as the update is)."""
+        self.version_at, self.version_first = 0, 0
+        if self.forced_versions is not None:
+            self.versions = self.forced_versions
+            found = self.versions.get('releases') or []
+            self.version_at = next((i for i, r in enumerate(found) if not r['installed']), 0)
+        else:
+            self.versions, self.versions_busy = None, True
+            root = self.layout.root
+            self.background(lambda: update.list_releases(root), self.got_versions)
+        self.show('versions')
+
+    def got_versions(self, value):
+        self.versions_busy = False
+        self.versions = value if isinstance(value, dict) else {'status': 'unknown', 'reason': str(value), 'releases': []}
+        found = self.versions.get('releases') or []
+        self.version_at = next((i for i, r in enumerate(found) if not r['installed']), 0)   # the newest other one
+        self.refresh_versions()
+
+    def version_size(self, r):
+        """The download's size: the Windows setup's, so none on Linux, where the page listed it for an AppImage
+        player (a tester's rc.30) and installing another version from it is a Windows feature (update.can_apply)."""
+        size = (r.get('asset') or {}).get('size') or 0 if os.name == 'nt' else 0
+        return f'{size / 1e6:.0f} MB' if size else ''
+
+    def refresh_versions(self):
+        """The page from the list. Only while it is shown: showing a screen shows all its items."""
+        if getattr(self, 'screen', None) != 'versions':
+            return
+        c, info = self.stage, self.versions
+        found = (info or {}).get('releases') or []
+        at = self.version_at = max(0, min(self.version_at, len(found) - 1))
+        self.version_first = max(0, min(self.version_first, len(found) - SAVES_ROWS, at), at - SAVES_ROWS + 1)
+        if info is None:
+            empty = self.cat('ui.versions_loading')
+        elif not found:
+            empty = self.cat('ui.versions_unknown', reason=info.get('reason') or '')
+        else:
+            empty = ''
+        c.itemconfigure(self.versions_empty, text=empty, state='normal' if empty else 'hidden')
+        newest = found[0]['version'] if found else ''
+        for i, (row, mark, shade, name, note, value) in enumerate(self.version_rows):
+            self.place_row(MODS_TOP + i * STEP_PITCH, name, shade, value)
+            c.itemconfigure(row, image=self.art['row-hot' if self.version_first + i == at else 'row'])
+            r = found[self.version_first + i] if self.version_first + i < len(found) else None
+            c.itemconfigure(f'versions:row{i}', state='normal' if r else 'hidden')
+            if not r:
+                continue
+            label = self.cat('ui.versions_row', version=r['version'])
+            if r['installed']:
+                said = self.cat('ui.versions_installed')
+            elif r['shaders'] == 'other':
+                said = self.cat('ui.versions_shaders_other')
+            elif r['shaders'] == 'same':
+                said = self.cat('ui.versions_shaders_same')
+            else:
+                said = self.cat('ui.versions_shaders_unknown')
+            if r['version'] == newest and not r['installed']:
+                said = self.cat('ui.versions_newest') + '  ·  ' + said
+            if r.get('test'):
+                said = self.cat('ui.versions_test_row') + '  ·  ' + said
+            c.itemconfigure(mark, text='◆' if r['installed'] else '◇', fill=DONE_TEXT if r['installed'] else DIM)
+            c.itemconfigure(name, text=label)
+            c.itemconfigure(shade, text=label)
+            c.itemconfigure(note, text=self.clip(said, 'RekSmall', 722 - 54 - 32 - self.fonts['RekBody'].measure(label)))
+            self.at_middle(note, 34 + 54 + self.fonts['RekBody'].measure(label) + 16, MODS_TOP + i * STEP_PITCH + 23)
+            cell = '  ·  '.join(x for x in (r.get('date') or '', self.version_size(r)) if x)
+            c.itemconfigure(value, text=cell)
+        c.itemconfigure(self.versions_cursor, state='hidden')   # the chosen row is lit instead
+        c.coords(self.versions_cursor, 34 + 722 - CURSOR_MARGIN,
+                 MODS_TOP + (at - self.version_first) * STEP_PITCH - CURSOR_MARGIN)
+        y = MODS_TOP + max(2, min(len(found), SAVES_ROWS)) * STEP_PITCH + 6
+        current = (info or {}).get('current') or net.local_version(self.layout.root)
+        c.coords(self.versions_total, 34, y)
+        built = self.built_older()   # the launcher is current's, the game in the folder is not: its rebuild did not run
+        band = (self.cat('ui.versions_band_unfinished', version=current, built=built) if built
+                else self.cat('ui.versions_band', version=current))
+        c.itemconfigure(self.versions_now, text=self.clip(band, 'RekBody', STAGE_W - 68 - 36))   # one line, in the band
+        self.at_middle(self.versions_now, 34 + 18, y + 22)
+        testing = update.channel(self.layout.root) == 'test'
+        line = self.cat('ui.versions_test_note') if testing else self.cat('ui.versions_note')
+        if info and info.get('kept'):
+            line = self.cat('ui.versions_kept', version=current) + '\n' + line
+        c.itemconfigure(self.versions_line, text=line)
+        c.coords(self.versions_line, 34, y + 44 + 12)
+        chosen = found[at] if found else None
+        # the version this folder runs: the button says so rather than only going grey (a tester read a grey
+        # "Install 2.0.0-rc.1" as the build being unavailable)
+        done = bool(chosen and chosen['installed'])
+        label = 'ui.versions_install_finish' if done and built else 'ui.versions_install_done' if done else 'ui.versions_install'
+        self.versions_install.configure(text=self.cat(label, version=chosen['version'] if chosen else ''))
+        can = bool(chosen and (built if done else chosen.get('asset') and chosen.get('can_apply'))
+                   and not self.job and not self.process)
+        self.versions_install.state(['!disabled' if can else 'disabled'])
+        self.versions_notes.state(['!disabled' if chosen and (chosen.get('page') or '').startswith('https://')
+                                   else 'disabled'])
+        self.versions_channel.configure(text=self.cat('ui.versions_test_on' if testing else 'ui.versions_test_off'))
+        self.versions_channel.state(['!disabled' if not self.job and not self.process else 'disabled'])
+        x, yb = 34, STAGE_H - 58
+        for p in (self.versions_install, self.versions_notes, self.versions_channel):
+            p.fit(pad=22, least=64)
+            p.place(x, yb)
+            x += p.width + 10
+        self.versions_back.fit(pad=22, least=64)
+        self.versions_back.place(STAGE_W - 34 - self.versions_back.width, yb)
+        self.place_cursor()
+
+    def step_version(self, step):
+        self.cursor_keys = False
+        self.set_cursor(None)
+        found = (self.versions or {}).get('releases') or []
+        if found:
+            self.version_at = max(0, min(len(found) - 1, self.version_at + step))
+            self.refresh_versions()
+        return 'break'
+
+    def click_version(self, row, install):
+        found = (self.versions or {}).get('releases') or []
+        if self.version_first + row < len(found):
+            self.stage.focus_set()
+            self.cursor_keys = False
+            self.set_cursor(None)
+            self.version_at = self.version_first + row
+            if install:
+                self.install_chosen_version()
+            else:
+                self.refresh_versions()
+
+    def toggle_test_builds(self):
+        """Test builds on or off (update.set_channel): the list is asked for again with or without them, and the update
+        check asks the chosen channel at once."""
+        if self.job or self.process:
+            return
+        update.set_channel('stable' if update.channel(self.layout.root) == 'test' else 'test')
+        if self.forced_versions is None:
+            self.open_versions()
+        else:
+            self.refresh_versions()
+        self.check_updates(force=True)
+
+    def open_version_page(self):
+        found = (self.versions or {}).get('releases') or []
+        page = found[self.version_at].get('page') or '' if found else ''
+        if page.startswith('https://'):
+            webbrowser.open(page)
+
+    def install_chosen_version(self):
+        """The chosen release as an update: downloaded, checked, staged; then the launcher's restart swaps it in."""
+        found = (self.versions or {}).get('releases') or []
+        if not found or self.job or self.process or self.forced_versions is not None:
+            return 'break'
+        chosen = found[self.version_at]
+        if chosen['installed'] and self.built_older():   # its rebuild did not run: "Finish" rebuilds the game
+            return self.finish_update()
+        if chosen['installed'] or not chosen.get('asset') or not chosen.get('can_apply'):
+            return 'break'
+        entry, root = {**chosen, 'newest': chosen['version'] == found[0]['version']}, self.layout.root
+
+        def work(emit, cancelled):
+            def report(step, state, done, total):
+                if state == 'progress':
+                    emit({'type': 'progress', 'step': step, 'phase': 'download' if step == 'update_download' else 'unpack',
+                          'done': done, 'total': total, 'unit': 'bytes'})
+                else:
+                    emit({'type': 'step', 'step': step, 'state': state})
+            return update.install_version(entry, root, report, cancelled)
+
+        self.begin_job('update', update.STEPS, ('ui.oot_installing_version', {'version': chosen['version']}), work)
+        return 'break'
+
     # ---- the Uninstall page -----------------------------------------------------------------------------------------
     # What uninstall.ps1 would remove (installer/uninstall.py plan), with the space each takes, and a clear choice: Keep
     # my saves (the cursor's, the default: everything of ours but the game folder's profile\, which a new install into
@@ -1979,6 +3301,8 @@ class RekarinaApp(App):
         self.un_all = make('plate40', 'ui.uninstall_all', self.ask_uninstall_all)
         self.un_all_yes = make('plate40', 'ui.uninstall_all_yes', lambda: self.do_uninstall(False))
         self.un_back = make('plate40', 'ui.back', self.go_home)
+        for p, name, only in ((self.un_all, 'b-trash', False), (self.un_all_yes, 'b-trash', False), (self.un_back, 'b-back', True)):
+            p.give_icon(name, only)
         c.itemconfigure('scr:uninstall', state='hidden')
 
     def open_uninstall(self):
@@ -2012,6 +3336,7 @@ class RekarinaApp(App):
             shown[-1] = {'kind': 'more', 'path': self.cat('ui.uninstall_more', n=len(rest)),
                          'bytes': sum(i['bytes'] for i in rest)}
         for i, (row, shade, name, note, value) in enumerate(self.un_rows):
+            self.place_row(MODS_TOP + i * STEP_PITCH, name, shade, value, x=34 + 24)
             it = shown[i] if i < len(shown) else None
             c.itemconfigure(f'un:row{i}', state='normal' if it else 'hidden')
             if not it:
@@ -2021,13 +3346,14 @@ class RekarinaApp(App):
             c.itemconfigure(name, text=label)
             c.itemconfigure(shade, text=label)
             c.itemconfigure(note, text=self.clip(str(it['path']), 'RekSmall', room))
-            c.coords(note, 34 + 24 + (self.fonts['RekBody'].measure(label) + 16 if label else 0), MODS_TOP + i * STEP_PITCH + 24)
+            self.at_middle(note, 34 + 24 + (self.fonts['RekBody'].measure(label) + 16 if label else 0),
+                           MODS_TOP + i * STEP_PITCH + 23)
             c.itemconfigure(value, text=self.size_text(it['bytes']))
         y = MODS_TOP + max(1, len(shown)) * STEP_PITCH + 6
         c.coords(self.un_total, 34, y)
         free = self.cat('ui.uninstall_free', size=self.size_text(plan['total_bytes'])) if items else ''
         c.itemconfigure(self.un_free, text=free)
-        c.coords(self.un_free, 34 + 18, y + 22)
+        self.at_middle(self.un_free, 34 + 18, y + 22)
         if self.un_error is not None:
             fill, line = RED, self.cat('ui.uninstall_failed', detail=self.un_error)
         elif plan is None:
@@ -2110,11 +3436,14 @@ class RekarinaApp(App):
         info, root = self.update_info, self.layout.root
         version = net.local_version(root)
         staged = update.staged_version(root) if self.args and update.can_apply(root) else ''
+        built = '' if staged else self.built_older()
         shown, news, notes = [], False, ''
         if staged:      # downloaded, but the swap has not happened: the launcher exe does it at its next start
             text, news, shown = self.cat('ui.oot_update_staged', version=staged), True, [self.update_restart]
         elif self.checking:
             text = self.cat('ui.oot_update_checking')
+        elif built and not (info and info['available']):   # the update's rebuild did not run: not up to date
+            text, news = self.cat('ui.oot_update_unfinished', version=version, built=built), True
         elif info and info['available']:
             news = True
             page = [self.update_page] if info['page'].startswith('https://') else []
@@ -2125,18 +3454,25 @@ class RekarinaApp(App):
                                 version=info['version'])
                 shown = page
             notes = notes_text(info.get('notes') or '') or self.cat('ui.oot_update_no_notes')
+        elif info and info['status'] == 'kept':   # an earlier version from the Versions page
+            text = self.cat('ui.oot_update_kept', version=version)
         elif info and info['status'] == 'current':
             text = self.cat('ui.oot_update_current', version=version)
         else:
             text = self.cat('ui.oot_update_unknown', version=version)
+        if not staged and not self.checking and update.channel(root) == 'test':   # the Versions page's switch is on
+            text += '  ·  ' + self.cat('ui.oot_test_on')
         self.update_label.configure(text=text)
-        # "update available": darker, and bold where the face has a bold
-        self.stage.itemconfigure(self.update_label.item, fill=INK_WARN if news else INK_DIM,
+        # "update available": amber and strong, on a card with an amber edge
+        self.update_news = news
+        self.stage.itemconfigure(self.update_label.item, fill=AMBER if news else SOFT,
                                  font='RekStrong' if news else 'RekText')
         available = bool(info and info['available']) and not staged
-        self.stage.itemconfigure(self.band_note, text=self.cat('ui.oot_update_available', version=info['version'])
-                                 if available else '')
-        self.update_shown = shown + [self.update_check]
+        self.band_full = self.cat('ui.oot_update_available', version=info['version']) if available else ''
+        self.fit_band_note()
+        if built and not staged and not (info and info['available']):
+            shown = [self.update_finish]
+        self.update_shown = shown if shown else [self.update_check]
         self.update_check.state(['disabled' if self.checking else '!disabled'])
         self.notes_lines = notes.split('\n') if notes else []
         self.layout_home()
@@ -2196,12 +3532,73 @@ class RekarinaApp(App):
             finally:
                 shutil.rmtree(temp, ignore_errors=True)
             if result['failed']:
-                raise JobFailed('oot.components_failed', files=', '.join(result['failed']),
-                                detail=next(iter(result['failed'].values()))[:300])
+                id, params = oot.components_failure(result['failed'], result.get('untrusted', []))
+                raise JobFailed(id, **params)
             emit({'type': 'step', 'step': step, 'state': 'done'})
             return card
 
         self.begin_job('components', ('oot_components',), ('ui.oot_components_title', {}), work)
+
+    # ---- the RTX 30 frame generation mod (installer/fgmod.py) -------------------------------------------------------
+    # A third-party add-on in its own repository, never part of a release: the home screen offers it on Windows for an
+    # RTX 20 or 30 card once its package's address is pinned. The first press arms the offer and says what it is (a
+    # community mod that loads into the game); the second installs it as a job. Installed, the button removes it.
+
+    forced_fgmod = None   # the self test's stand-in for the mod's state ('none', 'installed', ...)
+
+    def fgmod_refresh(self):
+        gpu = self.gpu if self.gpu_known else None
+        folder = self.game_exe().parent
+        if self.forced_fgmod is None and not (fgmod.available() and fgmod.offered(gpu) and self.game_exe().is_file()):
+            self.fgmod_state = None
+            return
+        self.fgmod_state = st = self.forced_fgmod or fgmod.status(folder)
+        if st == 'installed':
+            text, button = 'ui.oot_fgmod_installed', 'ui.oot_fgmod_remove'
+        elif st == 'foreign':
+            text, button = 'ui.oot_fgmod_foreign', None
+        elif st == 'changed':
+            text, button = 'ui.oot_fgmod_changed', 'ui.oot_fgmod_reinstall'
+        elif self.fgmod_armed:
+            text, button = 'ui.oot_fgmod_confirm', 'ui.oot_fgmod_yes'
+        else:
+            text, button = 'ui.oot_fgmod_offer', 'ui.oot_fgmod_install'
+        self.fgmod_label.configure(text=self.cat(text))
+        if button:
+            self.fgmod_go.configure(text=self.cat(button))
+
+    def fgmod_pressed(self):
+        st = self.fgmod_state
+        if self.job or self.process or not st or st == 'foreign':
+            return
+        folder = self.game_exe().parent
+        if st == 'installed':
+            fgmod.remove(folder)
+            self.fgmod_armed = False
+        elif st == 'none' and not self.fgmod_armed:
+            self.fgmod_armed = True
+        else:
+            self.fgmod_armed = False
+            return self.install_fgmod(folder)
+        self.refresh_home()
+        self.layout_home()
+
+    def install_fgmod(self, folder):
+        def work(emit, cancelled):
+            step = 'oot_fgmod'
+            emit({'type': 'step', 'step': step, 'state': 'started'})
+            temp = folder / '.fgmod-temp'
+            try:
+                fgmod.install(folder, temp, cancel=cancelled, progress=lambda done, total: emit(
+                    {'type': 'progress', 'step': step, 'phase': 'download', 'done': done, 'total': total, 'unit': 'bytes'}))
+            except fgmod.ModError as e:
+                raise JobFailed('fgmod.' + e.id, **e.params) from None
+            finally:
+                shutil.rmtree(temp, ignore_errors=True)
+            emit({'type': 'step', 'step': step, 'state': 'done'})
+            return None
+
+        self.begin_job('fgmod', ('oot_fgmod',), ('ui.oot_fgmod_title', {}), work)
 
     # ---- jobs: the launcher's own work on the run screen ----------------------------------------------------------
 
@@ -2274,6 +3671,15 @@ class RekarinaApp(App):
         super().cancel()
 
     def on_close(self):
+        job = self.shader_job
+        if job is not None and job.active and not self.job and not self.process:
+            # The background preparation is asked to end as Play asks it (the libraries in the driver's hands finished
+            # first, oot.BACKGROUND_STOP_WAIT at most), with the window already gone: stopping it on the window's
+            # thread held a closed launcher on screen as "not responding" for seconds.
+            self.root.withdraw()
+            job.stop_begin()
+            self.close_when_stopped()
+            return
         self.shader_stop()   # no question: the preparation goes on at the next start
         if self.job:
             if not messagebox.askyesno(self.cat('ui.oot_title'), self.cat('ui.confirm_cancel')):
@@ -2281,9 +3687,47 @@ class RekarinaApp(App):
             self.closing = True
             self.cancel()
             return
-        super().on_close()
+        self.close_now()
+
+    def close_when_stopped(self):
+        job = self.shader_job
+        if job is not None and not job.stop_poll(oot.BACKGROUND_STOP_WAIT):
+            self.root.after(100, self.close_when_stopped)
+            return
+        self.close_now()
+
+    def close_now(self):
+        """The window closes for good. With no setup run to cancel first, the process ends at once, without Tk's
+        teardown (end_now): a tester's rc.31 launcher ended in Tcl's alloc: invalid block box at both of its closes
+        after an update (not caught here; its daemon threads and Tk objects outlived the window being taken apart and
+        Python's shutdown); after Play it already ended that way."""
+        if self.process:
+            return super().on_close()
+        end_now()
 
     # ---- the setup run --------------------------------------------------------------------------------------------
+
+    def built_older(self):
+        """The release the game in this folder was built by when it is not the launcher's, else '': an update whose
+        rebuild did not run (the launcher swapped itself in, closed before its restart rebuilt the game), so the
+        game is the old one while the launcher is the new release. A tester's launcher then said up to date, its
+        Versions page showed the new release installed, and Play started the old game."""
+        if self.forced_built is not None:
+            return self.forced_built
+        if not self.game_exe().is_file():
+            return ''
+        built = (self.form().installed_state() or {}).get('release') or ''
+        return built if built != self.layout.release else ''
+
+    forced_built = None   # the self test's stand-in for built_older
+
+    def finish_update(self):
+        """Rebuilds the game in this folder for the launcher's release, as the restart after an update does."""
+        if self.job or self.process:
+            return 'break'
+        self.pending_title = ('ui.oot_after_update', {'version': net.local_version(self.layout.root)})
+        self.start()
+        return 'break'
 
     def start(self):
         self.shader_stop()
@@ -2307,12 +3751,16 @@ class RekarinaApp(App):
         self.stage_rows, self.steps_top, self.run_view = {}, STEPS_TOP, None
         self.run_title = c.create_text(34, 78, anchor='nw', fill=CREAM, font='RekTitle', width=STAGE_W - 68, tags=tags)
         self.run_cursor = c.create_image(0, 0, image=self.art['cursor-cell'], anchor='nw', tags=tags)
-        self.run_phase = c.create_text(34, 0, anchor='nw', fill=SOFT, font='RekSmall', width=STAGE_W - 68, tags=tags)
         # the total line: the step's number at the left, the time left in the menu's note colour and the time gone
         # by at the right
         self.run_total = c.create_image(34, 0, image=self.art['total'], anchor='nw', tags=tags)
-        self.run_step = c.create_text(0, 0, anchor='w', fill=CREAM, font='RekBody', tags=tags)
-        self.run_left = c.create_text(0, 0, anchor='e', fill=NOTE, font='RekBody', tags=tags)
+        # the whole run's progress, along the total line's bottom: its track and its amber share
+        self.run_track = c.create_image(34 + 18, 0, anchor='nw', tags=tags)
+        self.run_fill = c.create_image(34 + 18, 0, anchor='nw', tags=tags)
+        # the panel's texts over its glass (made after it, so drawn above it)
+        self.run_phase = c.create_text(34, 0, anchor='w', fill=SOFT, font='RekText', tags=tags)
+        self.run_step = c.create_text(0, 0, anchor='w', fill=CREAM, font='RekStrong', tags=tags)
+        self.run_left = c.create_text(0, 0, anchor='e', fill=NOTE, font='RekStrong', tags=tags)
         self.run_elapsed = c.create_text(0, 0, anchor='e', fill=SOFT, font='RekText', tags=tags)
         self.run_warn = c.create_text(34, 0, anchor='nw', fill=NOTE, font='RekSmall', width=STAGE_W - 68, tags=tags)
         self.run_space = c.create_text(34, 0, anchor='nw', fill=DIM, font='RekSmall', width=STAGE_W - 68, tags=tags)
@@ -2321,19 +3769,23 @@ class RekarinaApp(App):
         # the problem report while the setup runs: a player whose setup seems stuck sends its logs (make_report)
         self.run_report_plate = Plate(self, 'plate40', 200, self.make_report, 'RekStrong', tags)
         self.bind_text(self.run_report_plate, 'text', 'ui.oot_home_report')
+        for p, name in ((self.run_log_plate, 'b-log'), (self.run_report_plate, 'b-report'), (self.run_cancel_plate, 'b-close')):
+            p.give_icon(name)
         c.itemconfigure('scr:run', state='hidden')
 
     def build_stage_rows(self, steps):
-        """A row per step on the stage: the strip with its mark and name, the value in the dark cell at its right, and
-        an amber bar in the cell of the step that runs."""
+        """A row per step on the stage: the strip with its mark and name, the value in the dark cell at its right;
+        the step that runs is lit, its name amber, and its cell carries the counter over a thin amber bar."""
         c, tags = self.stage, ('scr:run', 'steps')
         c.delete('steps')
         self.stage_rows = {}
         for i, s in enumerate(steps):
             y = self.steps_top + i * STEP_PITCH
             row = c.create_image(34, y, image=self.art['row'], anchor='nw', tags=tags)
-            fill = c.create_rectangle(0, 0, 0, 0, fill=AMBER, outline='', tags=tags)
-            mark = c.create_text(34 + 28, y + 23, fill=CREAM, font='RekMark', tags=tags)
+            # the running step's bar: its track (the image) and its fill (fill), in the cell under the counter
+            fill = (c.create_image(RUN_BAR_X, y + 31, image=self.art['bar-track'], anchor='nw', tags=tags),
+                    c.create_image(RUN_BAR_X, y + 31, anchor='nw', tags=tags))
+            mark = c.create_image(34 + 28, y + 23, anchor='center', tags=tags)
             shade = c.create_text(34 + 55, y + 24, anchor='w', fill=PLATE_SHADE, font='RekBody', tags=tags)
             name = c.create_text(34 + 54, y + 23, anchor='w', fill=CREAM, font='RekBody', tags=tags)
             value = c.create_text(34 + 722 + 164, y + 23, fill=DIM, font='RekText', tags=tags)
@@ -2365,19 +3817,25 @@ class RekarinaApp(App):
             state = m.states.get(s, 'pending')
             waiting = state in ('pending', 'skipped')
             text = self.step_rows[s][1].cget('text') if s in self.step_rows else ''
-            c.itemconfigure(row, image=self.art['row-dim' if waiting else 'row'])
-            c.itemconfigure(mark, text=GLYPH[state], fill={'done': DONE_TEXT, 'failed': RED}.get(state, DIM if waiting else CREAM))
-            c.itemconfigure(name, text=text, fill=DIM if waiting else CREAM, font='RekPlate' if state == 'running' else 'RekBody')
-            c.itemconfigure(shade, text='' if waiting else text, font='RekPlate' if state == 'running' else 'RekBody')
+            run = state == 'running'
+            c.itemconfigure(row, image=self.art['row-hot' if run else 'row-dim' if waiting else 'row'])
+            c.itemconfigure(mark, image=self.art['step-' + (state if state in ('done', 'running', 'failed') else 'waiting')])
+            c.itemconfigure(name, text=text, fill=AMBER if run else DIM if waiting else CREAM, font='RekPlate' if run else 'RekBody')
+            c.itemconfigure(shade, text='' if waiting else text, font='RekPlate' if run else 'RekBody')
             c.itemconfigure(value, text=self.step_times[s].cget('text') if s in self.step_times else '',
                             fill={'done': DONE_TEXT, 'running': CREAM, 'failed': RED}.get(state, DIM))
-            if state == 'running':
+            self.place_row(y, name, shade, value)
+            # the counter in the cell's upper part over the bar while the step runs; else in the cell's middle
+            self.at_middle(value, 34 + 722 + 164, y + (16 if run else 23))
+            if run:
                 running = y
-                c.coords(fill, 34 + 725, y + 6, 34 + 725 + round(321 * step_share(times.get(s))), y + 40)
-            c.itemconfigure(fill, state='normal' if state == 'running' else 'hidden')
-        c.itemconfigure(self.run_cursor, state='normal' if running is not None and not self.log_open else 'hidden')
-        if running is not None:
-            c.coords(self.run_cursor, 34 + 722 - 14, running - 14)
+                c.coords(fill[0], RUN_BAR_X, y + 31)
+                c.coords(fill[1], RUN_BAR_X, y + 31)
+                c.itemconfigure(fill[0], image=self.track_image(RUN_BAR_W))
+                c.itemconfigure(fill[1], image=self.fill_image(round(RUN_BAR_W * step_share(times.get(s)))))
+            for item in fill:
+                c.itemconfigure(item, state='normal' if run and not self.log_open else 'hidden')
+        c.itemconfigure(self.run_cursor, state='hidden')   # the lit row says which step runs
         count = len(self.stage_rows)
         if self.log_open:
             count = max(count, 7)
@@ -2385,41 +3843,69 @@ class RekarinaApp(App):
             c.coords(self.log_item, 34, top)
             c.itemconfigure(self.log_item, height=count * STEP_PITCH - 8)
         c.itemconfigure(self.log_item, state='normal' if self.log_open else 'hidden')
-        y = top + count * STEP_PITCH - 8 + 10
-        phase = self.phase_label.cget('text')
+        y = top + count * STEP_PITCH - 8 + GAP
+        phase, counter = self.phase_label.cget('text'), ''
         if m.current and m.phase and m.total:   # the counter stays in one piece where the line wraps
-            phase = (self.cat(f'phase.{m.current}.{m.phase}') + '  ' +
-                     amount(self.cat, m.done, m.total, m.unit).replace(' ', ' '))
-        c.itemconfigure(self.run_phase, text=phase)
-        c.coords(self.run_phase, 34, y)
-        if phase:
-            y = c.bbox(self.run_phase)[3] + 8
+            phase = self.cat(f'phase.{m.current}.{m.phase}')
+            counter = amount(self.cat, m.done, m.total, m.unit).replace(' ', '\u00a0')
         timed = bool(view['steps'])
-        for item in (self.run_total, self.run_step, self.run_left, self.run_elapsed):
-            c.itemconfigure(item, state='normal' if timed else 'hidden')
-        if timed:
-            going = bool(view['running'])
+        going = timed and bool(view['running'])
+        step = self.cat('eta.step_of', index=view['index'], count=view['count']) if going and view['index'] else ''
+        shown = timed or bool(phase)
+        for item in (self.run_total, self.run_step, self.run_phase, self.run_left, self.run_elapsed, self.run_track,
+                     self.run_fill):
+            c.itemconfigure(item, state='normal' if shown else 'hidden')
+        if shown:
+            mid, right = y + 21, STAGE_W - 34 - RUN_PAD
+            c.itemconfigure(self.run_total, image=self.card_image('total', RUN_PANEL_H))
             c.coords(self.run_total, 34, y)
-            c.itemconfigure(self.run_step, text=self.cat('eta.step_of', index=view['index'], count=view['count'])
-                            if going and view['index'] else '')
+            # the times at the right: the time gone by at the edge, the time left before it
+            c.itemconfigure(self.run_elapsed, text=self.cat('eta.elapsed', time=eta.clock_text(view['elapsed'])) if timed else '')
             c.itemconfigure(self.run_left, text=eta.about_text(self.cat, view['remaining'], total=True) if going else '')
-            c.itemconfigure(self.run_elapsed, text=self.cat('eta.elapsed', time=eta.clock_text(view['elapsed'])))
-            c.coords(self.run_step, 34 + 18, y + 22)
-            c.coords(self.run_elapsed, STAGE_W - 34 - 18, y + 22)
-            c.coords(self.run_left, c.bbox(self.run_elapsed)[0] - 22, y + 22)
-            y += 44 + 8
+            self.at_middle(self.run_elapsed, right, mid)
+            box = c.bbox(self.run_elapsed)
+            self.at_middle(self.run_left, (box[0] - 20) if box else right, mid)
+            box = c.bbox(self.run_left) if going else box
+            room_end = (box[0] if box else right) - 28
+            # the step and what it does now at the left, cut where they would reach the times
+            x = 34 + RUN_PAD
+            c.itemconfigure(self.run_step, text=step)
+            self.at_middle(self.run_step, x, mid)
+            if step:
+                x = c.bbox(self.run_step)[2] + 14
+            # where the line is short of room the step's name gives way, not its counter: cut from the end, the
+            # "x / y" went first and a tester saw the count vanish whenever the time left got longer ("about a minute
+            # left", rc.30 on Linux, whose faces are wider)
+            room = max(0, room_end - x)
+            tail = '  ' + counter if counter else ''
+            need = self.fonts['RekText'].measure(tail)
+            if counter and need < room:
+                line = self.clip(phase, 'RekText', room - need) + tail
+            else:
+                line = self.clip(phase + tail if counter else phase, 'RekText', room)
+            c.itemconfigure(self.run_phase, text=line if phase or counter else '')
+            self.at_middle(self.run_phase, x, mid)
+            # the whole run's share: the time gone by against the time gone by and the time left
+            total = (view['elapsed'] or 0) + (view['remaining'] or 0)
+            share = (view['elapsed'] or 0) / total if going and total > 0 else (1.0 if timed and not going else 0.0)
+            width = STAGE_W - 68 - 2 * RUN_PAD
+            c.coords(self.run_track, 34 + RUN_PAD, y + RUN_PANEL_H - 22)
+            c.coords(self.run_fill, 34 + RUN_PAD, y + RUN_PANEL_H - 22)
+            c.itemconfigure(self.run_track, image=self.track_image(width))
+            c.itemconfigure(self.run_fill, image=self.fill_image(round(width * min(1.0, max(0.0, share)))))
+            y += RUN_PANEL_H + 12
         self.run_log_plate.configure(text=self.log_toggle.cget('text'))
         self.run_log_plate.fit(least=170)
-        self.run_log_plate.place(34, STAGE_H - 58)
+        self.run_log_plate.place(34, BOTTOM_Y)
         self.run_cancel_plate.configure(text=self.cancel_button.cget('text'))
         self.run_cancel_plate.fit(least=150)
-        self.run_cancel_plate.place(STAGE_W - 34 - self.run_cancel_plate.width, STAGE_H - 58)
+        self.run_cancel_plate.place(STAGE_W - 34 - self.run_cancel_plate.width, BOTTOM_Y)
         self.run_report_plate.fit(least=170)
-        self.run_report_plate.place(34 + self.run_log_plate.width + 12, STAGE_H - 58)
+        self.run_report_plate.place(34 + self.run_log_plate.width + 10, BOTTOM_Y)
         self.run_cancel_plate.state(['disabled' if self.cancel_button.instate(['disabled']) else '!disabled'])
         # the warnings, then the free space, in the room that is left above the buttons: the oldest warnings give
         # way first (the log has them all), then the space line
-        limit = STAGE_H - 58 - 6
+        limit = BOTTOM_Y - 8
         warnings = [line for line in self.warn_label.cget('text').split('\n') if line]
         c.coords(self.run_warn, 34, y)
         c.itemconfigure(self.run_warn, text='\n'.join(warnings))
@@ -2434,6 +3920,12 @@ class RekarinaApp(App):
         if box and box[3] > limit:
             c.itemconfigure(self.run_space, text='')
         self.place_cursor()
+
+    def track_image(self, width):
+        key = ('track', int(width))
+        if key not in self.cursors:
+            self.cursors[key] = bar_image(self.art['bar-track'], width)
+        return self.cursors[key]
 
     def build_step_rows(self, steps):
         """A row per step, like a setting in the game: its mark and name on a strip, and at the right, in the dark
@@ -2462,6 +3954,8 @@ class RekarinaApp(App):
 
     def retext(self):
         self.fonts = set_fonts(self.root, self.cat.lang, self.menu_font, self.base_font)   # the new language's letters
+        self.lifts = {}
+        lift_field_text(self.root)
         super().retext()
         self.root.title(self.cat('ui.oot_title'))
         self.fill_prompts()
@@ -2469,6 +3963,9 @@ class RekarinaApp(App):
         self.fill_desktop()
         self.refresh_home()
         self.refresh_mods(rescan=False)
+        self.refresh_saves(rescan=False)
+        if hasattr(self, 'nav'):   # the top bar's plates are as wide as their words in the new language
+            self.show_chrome(self.screen)
 
     def notice(self, parent):
         w = ttk.Label(parent, style='Notice.TLabel', wraplength=WRAP - 28, justify='left')
@@ -2478,41 +3975,37 @@ class RekarinaApp(App):
     # ---- form -----------------------------------------------------------------------------------------------------
 
     def build_form(self):
-        """The form: every entry is a row of the game's settings screen, its name on a khaki strip and its value in
-        a dark cell at the strip's right end, a folder's cell with Browse beside it."""
-        f = ttk.Frame(self.body)
-        bar = ttk.Frame(f)
-        bar.pack(side='bottom', fill='x', pady=(16, 0))
-        self.start_button = self.button(bar, 'ui.start', self.start, style='Go.TButton')
-        self.start_button.pack(side='right')
-        self.home_button = self.button(bar, 'ui.back', self.go_home)   # to the home screen, once there is a game
-        self.home_button.pack(side='left')
-        self.form_intro = self.label(f, 'ui.oot_intro', wraplength=WRAP, justify='left')
-        self.form_intro.pack(anchor='w', pady=(0, 12))
-        rows = ttk.Frame(f)
-        rows.pack(fill='x')
+        """The form, drawn on the stage as the other screens are: a title and a line about what the setup does, a
+        row per choice (its name on a strip of dark glass, its value in the strip's darker cell, a folder's cell with
+        Browse beside it), the lines under the rows that say something only now and then, and Back and Start at the
+        bottom. The fields themselves are the toolkit's, put in the cells (gui.py made the form before the stage, so
+        the stage is made here: ensure_stage). Returns a stand-in frame: the window keeps a frame per screen."""
+        c, tags = self.ensure_stage(), ('scr:form',)
+        text = lambda fill, font, width=FORM_ROW_W: StageText(   # noqa: E731
+            c, c.create_text(FORM_X, 0, anchor='nw', width=width, fill=fill, font=font, tags=tags))
+        self.form_title = text(CREAM, 'RekTitle')
+        self.bind_text(self.form_title, 'text', 'ui.oot_form_title')
+        self.form_intro = text(SOFT, 'RekBody')
+        self.bind_text(self.form_intro, 'text', 'ui.oot_intro')
+        self.form_rows = []
 
         def row(label_id, pick=None, **params):
-            """One row; returns the cell its value goes into. All cells are one size, so the values stand in a
-            column; a name too long for its strip takes a second line."""
-            strip = tk.Frame(rows, background=ROW, highlightbackground=ROW_EDGE, highlightthickness=1)
-            strip.pack(fill='x', pady=(0, 6))
-            cell = tk.Frame(strip, background=ROW, width=FORM_VALUE_W, height=32)
-            cell.pack(side='right', padx=3, pady=3)
-            cell.pack_propagate(False)
+            """One row: its strip, its name, and the toolkit's widgets of its cell (made by entry or choice)."""
+            r = {'img': c.create_image(FORM_X, 0, anchor='nw', image=self.art['form-row'], tags=tags),
+                 'name': StageText(c, c.create_text(FORM_X + 18, 0, anchor='w', fill=CREAM, font='RekBody',
+                                                    width=FORM_ROW_W - FORM_CELL - 40, tags=tags)),
+                 'value': None, 'browse': None}
+            self.bind_text(r['name'], 'text', label_id, **params)
             if pick:
-                self.button(cell, 'ui.browse', pick, style='Cell.TButton').pack(side='right', fill='y', padx=(3, 0))
-            name = ttk.Label(strip, style='Row.TLabel', wraplength=WRAP - FORM_VALUE_W - 36, justify='left')
-            self.bind_text(name, 'text', label_id, **params)
-            name.pack(side='left', padx=(14, 10), pady=4)
-            return cell
+                r['browse'] = self.button(c, 'ui.browse', pick, style='Cell.TButton')
+            self.form_rows.append(r)
+            return r
 
-        def entry(cell, var):
-            ttk.Entry(cell, textvariable=var, font='RekText').pack(side='left', fill='both', expand=True)
+        def entry(r, var):
+            r['value'] = ttk.Entry(c, textvariable=var, font='RekText')
 
-        def choice(cell, var):
-            box = ttk.Combobox(cell, textvariable=var, state='readonly', font='RekText', height=16)
-            box.pack(side='left', fill='both', expand=True)
+        def choice(r, var):
+            r['value'] = box = ttk.Combobox(c, textvariable=var, state='readonly', font='RekText', height=16)
             return box
 
         entry(row('ui.oot_game', self.pick_game), self.extra['game'])
@@ -2539,89 +4032,136 @@ class RekarinaApp(App):
         self.desktop_box.bind('<<ComboboxSelected>>', self.pick_desktop)
         self.fill_desktop()
         entry(row('ui.oot_dlls', self.pick_dlls), self.extra['dlls'])
-        self.dlls_help = self.label(f, 'ui.oot_dlls_help', wraplength=WRAP, justify='left', style='Dim.TLabel')
-        self.dlls_help.pack(anchor='w', pady=(2, 0))
+        for i, r in enumerate(self.form_rows):
+            for part in ('value', 'browse'):
+                if r[part] is not None:
+                    r['win_' + part] = c.create_window(0, 0, window=r[part], anchor='nw', tags=tags)
+            # the row lit as a whole while the pointer is anywhere on it: its strip, its name, its field, Browse
+            for item in (r['img'], r['name'].item):
+                c.tag_bind(item, '<Enter>', lambda _e, i=i: self.row_pointer(i, True))
+                c.tag_bind(item, '<Leave>', lambda _e, i=i: self.row_pointer(i, False))
+            for w in (r['value'], r['browse']):
+                if w is not None:
+                    w.bind('<Enter>', lambda _e, i=i: self.row_pointer(i, True), add='+')
+                    w.bind('<Leave>', lambda _e, i=i: self.row_pointer(i, False), add='+')
+        self.dlls_help = text(DIM, 'RekSmall')
+        self.bind_text(self.dlls_help, 'text', 'ui.oot_dlls_help')
         # The paragraph under the rows explains the libraries' row; while the texture row has the focus (opened, chosen
         # from, or reached with Tab) it explains that row instead, the one other row whose choice needs a sentence.
         self.textures_box.bind('<FocusIn>', lambda _e: self.form_help('ui.oot_textures_help'), add='+')
         self.textures_box.bind('<FocusOut>', lambda _e: self.form_help('ui.oot_dlls_help'), add='+')
-        # lines that are empty most of the time: place_form_lines gives each its room only while it says something
-        self.form_hw = ttk.Label(f, style='Dim.TLabel', wraplength=WRAP, justify='left')   # the card and its preset
-        self.form_space = ttk.Label(f, style='Hint.TLabel', wraplength=WRAP, justify='left')   # room for the textures
-        self.update_hint = ttk.Label(f, style='Hint.TLabel', wraplength=WRAP, justify='left')
-        self.form_error = ttk.Label(f, style='Err.TLabel', wraplength=WRAP, justify='left')
-        self.form_notice = self.notice(f)
-        self.form_notice.pack(fill='x', pady=(12, 0))
-        self.hover_rows(rows.winfo_children())
-        return f
+        # lines that are empty most of the time: layout_form gives each its room only while it says something
+        self.form_hw = text(SOFT, 'RekSmall')        # the card and its preset
+        self.form_space = text(AMBER, 'RekSmall')    # room for the textures
+        self.update_hint = text(AMBER, 'RekSmall')
+        self.form_error = text(RED, 'RekText')
+        self.form_notice = text(DIM, 'RekSmall', FORM_ROW_W - 420)
+        self.bind_text(self.form_notice, 'text', 'ui.oot_notice')
+        self.home_button = Plate(self, 'plate40', 120, self.go_home, 'RekStrong', tags)   # to the home screen, once there is a game
+        self.bind_text(self.home_button, 'text', 'ui.back')
+        self.start_button = Plate(self, 'go40', 180, self.start, 'RekStrong', tags)
+        self.bind_text(self.start_button, 'text', 'ui.start')
+        self.home_button.give_icon('b-back', only=True)
+        self.start_button.give_icon('b-play')
+        return ttk.Frame(self.body)
 
     row_hot = row_leaving = None   # the form's row under the pointer; the row the pointer may have just left
 
-    def hover_rows(self, strips):
-        """Each row of the form is lighter as a whole while the pointer is anywhere on it, as a setting of the game's
-        menu is under the pointer (option_rows.cpp, kRowHot): the strip, its name, the cell and the values in it.
-        The row is made of several windows (the strip, the name, the cell, the field, Browse), and the pointer going
-        from one to another gives Tk a Leave of the one and an Enter of the other. So a Leave only asks for the row to
-        be put out once the events at hand are through (after_idle); the Enter that comes with it keeps it lit, and
-        the row neither blinks nor goes out while the pointer is still on it."""
-        def tree(w):
-            yield w
-            for child in w.winfo_children():
-                yield from tree(child)
-
-        for strip in strips:
-            tag = f'RekRow{strip.winfo_id()}'
-            for w in tree(strip):
-                w.bindtags((tag,) + w.bindtags())   # first, and the widget's own bindings still run after it
-            self.root.bind_class(tag, '<Enter>', lambda _e, s=strip: self.row_pointer(s, True))
-            self.root.bind_class(tag, '<Leave>', lambda _e, s=strip: self.row_pointer(s, False))
-
-    def row_pointer(self, strip, inside):
+    def row_pointer(self, i, inside):
+        """A row of the form is lighter as a whole while the pointer is anywhere on it, as a setting of the game's
+        menu is under the pointer. The row is made of several pieces (the strip, the name, the field, Browse), and the
+        pointer going from one to another gives a Leave of the one and an Enter of the other: so a Leave only puts
+        the row out once the events at hand are through (after_idle), and the Enter that comes with it keeps it lit."""
         if inside:
             self.row_leaving = None
-            self.light_row(strip)
+            self.light_row(i)
         else:
-            self.row_leaving = strip
+            self.row_leaving = i
             self.root.after_idle(self.row_left)
 
     def row_left(self):
-        if self.row_leaving is not None and self.row_leaving is self.row_hot:
+        if self.row_leaving is not None and self.row_leaving == self.row_hot:
             self.light_row(None)
         self.row_leaving = None
 
-    def light_row(self, strip):
-        """The row `strip` lighter and the one lit before back to its colours; None puts the lit one out."""
-        if strip is self.row_hot:
+    def light_row(self, i):
+        if i == self.row_hot:
             return
-        for row, hot in ((self.row_hot, False), (strip, True)):
-            if row is None or not row.winfo_exists():
+        for row, hot in ((self.row_hot, False), (i, True)):
+            if row is not None:
+                self.stage.itemconfigure(self.form_rows[row]['img'], image=self.art['form-row-hot' if hot else 'form-row'])
+                for w in (self.form_rows[row]['value'], self.form_rows[row]['browse']):
+                    if w is not None:
+                        w.state(['user1' if hot else '!user1'])
+        self.row_hot = i
+
+    def layout_form(self):
+        """The form from the top down, each line under the one before, as tall as its text came out; the lines that
+        say nothing now take no room, and the libraries' help steps back when the lines under the rows would reach
+        the buttons."""
+        if getattr(self, 'screen', None) != 'form':
+            return
+        c = self.stage
+
+        def tall(item):
+            box = c.bbox(item)
+            return box[3] - box[1] if box else 0
+
+        c.coords(self.form_title.item, FORM_X, TITLE_Y)
+        box = c.bbox(self.form_title.item)
+        ix = (box[2] if box else FORM_X + 200) + 28
+        c.itemconfigure(self.form_intro.item, width=FORM_X + FORM_ROW_W - ix)
+        c.coords(self.form_intro.item, ix, TITLE_Y + 2)
+        y = max(MODS_TOP, TITLE_Y + max(tall(self.form_title.item), tall(self.form_intro.item)) + GAP)
+        cell = FORM_X + FORM_ROW_W - FORM_CELL - 4
+        for r in self.form_rows:
+            c.coords(r['img'], FORM_X, y)
+            self.at_middle(r['name'].item, FORM_X + 18, y + 23)
+            browse = 104 if r['browse'] is not None else 0
+            c.coords(r['win_value'], cell + 3, y + 6)
+            c.itemconfigure(r['win_value'], width=FORM_CELL - 6 - (browse + 4 if browse else 0), height=34)
+            if browse:
+                c.coords(r['win_browse'], cell + FORM_CELL - 3 - browse, y + 6)
+                c.itemconfigure(r['win_browse'], width=browse, height=34)
+            y += FORM_PITCH
+        y += GAP - (FORM_PITCH - 46)
+        buttons_y = BOTTOM_Y
+        # under the rows, two columns: the help of a row at the left; at the right what is said only now and then
+        # (the card and its preset, the drive's room, "this folder is updated", what keeps the setup from starting).
+        # A canvas measures only what it shows, so every line is shown first and hidden after when it says nothing.
+        lines = [self.form_hw, self.form_space, self.update_hint, self.form_error]
+        right_x = FORM_X + FORM_HELP_W + 24
+        for w in lines + [self.dlls_help]:
+            c.itemconfigure(w.item, state='normal')
+        c.itemconfigure(self.dlls_help.item, width=FORM_HELP_W)
+        c.coords(self.dlls_help.item, FORM_X, y)
+        help_shown = not self.form_space.cget('text') and y + tall(self.dlls_help.item) <= buttons_y - GAP
+        if not help_shown:   # no help: its column takes the card's line, the others stay at the right
+            c.itemconfigure(self.dlls_help.item, state='hidden')
+        columns = {'left': y, 'right': y}
+        for w in lines:
+            if not w.cget('text'):
+                c.itemconfigure(w.item, state='hidden')
                 continue
-            stack = [row]
-            while stack:
-                w = stack.pop()
-                stack.extend(w.winfo_children())
-                if isinstance(w, ttk.Widget):
-                    w.state(['user1' if hot else '!user1'])
-                elif isinstance(w, tk.Frame):
-                    w.configure(background=ROW_HOT if hot else ROW)
-        self.row_hot = strip
+            side = 'left' if not help_shown and w is self.form_hw else 'right'
+            c.itemconfigure(w.item, width=FORM_HELP_W if side == 'left' else FORM_ROW_W - FORM_HELP_W - 24)
+            c.coords(w.item, FORM_X if side == 'left' else right_x, columns[side])
+            columns[side] += tall(w.item) + 8
+        self.home_button.fit(pad=20)
+        self.home_button.place(FORM_X, buttons_y)
+        self.start_button.fit(pad=32, least=180)
+        self.start_button.place(FORM_X + FORM_ROW_W - self.start_button.width, buttons_y)
+        # the notice between Back and Start, in the middle of their height
+        nx = self.home_button.x + self.home_button.width + 24
+        c.itemconfigure(self.form_notice.item, width=self.start_button.x - 24 - nx)
+        c.coords(self.form_notice.item, nx, buttons_y + (self.start_button.height - tall(self.form_notice.item)) // 2)
+        self.place_cursor()
 
     def form_help(self, id):
         """The form's help paragraph says the text of `id`, and keeps saying it after a language change."""
         self.bound = [(w, o, id if w is self.dlls_help else i, p) for w, o, i, p in self.bound]
         self.dlls_help.configure(text=self.cat(id))
-
-    def place_form_lines(self):
-        """The card's line, the "this folder is updated" line and the error line of the form, each in its place
-        above the notice while it has text and gone while it has none (an empty label would still take a line)."""
-        # a short drive's line takes the place of the libraries' help, which the window has no room for beside it
-        self.dlls_help.pack_forget()
-        if not self.form_space.cget('text'):
-            self.dlls_help.pack(anchor='w', pady=(2, 0), before=self.form_notice)
-        for w in (self.form_hw, self.form_space, self.update_hint, self.form_error):
-            w.pack_forget()
-            if w.cget('text'):
-                w.pack(anchor='w', pady=(8, 0), before=self.form_notice)
+        self.layout_form()
 
     def fill_prompts(self):
         labels = [self.cat('ui.oot_prompts_' + p) for p in PROMPTS]
@@ -2689,7 +4229,7 @@ class RekarinaApp(App):
         self.home_button.state(['!disabled' if self.game_exe().is_file() else 'disabled'])
         self.form_hw.configure(text=self.hardware_text())
         self.form_space.configure(text=self.textures_space_text())
-        self.fit()
+        self.layout_form()
 
     def go_home(self):
         """Back to Play when there is a game, else to the form."""
@@ -2746,9 +4286,98 @@ class RekarinaApp(App):
         self.play_button.state(['!disabled' if exe.is_file() else 'disabled'])
         # amber is the one thing to press next: Play after a run that worked, else nothing here is
         self.play_button.configure(style='Go.TButton' if result == 'ok' else 'TButton')
-        self.fit()
+        self.refresh_stage_finish()
         if self.screen == 'finish':
             self.panel_focus()
+
+    # ---- the finish screen, drawn ----------------------------------------------------------------------------------
+    # gui.py's finish frame stays what the run's end writes to (its title, its text, the notice, a line per step and the
+    # buttons' states, refresh_finish); the stage draws it: the title and the text at the left, the steps on a card at
+    # the right, the buttons along the bottom (refresh_stage_finish reads the frame's widgets, as the run screen does).
+
+    def build_finish_stage(self):
+        c, tags = self.stage, ('scr:finish',)
+        self.fin_title = c.create_text(FORM_X, 0, anchor='nw', fill=CREAM, font='RekHero', width=FIN_TEXT_W, tags=tags)
+        self.fin_text = c.create_text(FORM_X, 0, anchor='nw', fill=SOFT, font='RekBody', width=FIN_TEXT_W, tags=tags)
+        self.fin_notice = c.create_text(FORM_X, 0, anchor='nw', fill=DIM, font='RekSmall', width=FIN_TEXT_W, tags=tags)
+        self.fin_card = c.create_image(STAGE_W - FORM_X - FIN_CARD_W, 0, anchor='nw', tags=tags)
+        self.fin_steps = []
+        plate = lambda kind, command: Plate(self, kind, 120, command, 'RekStrong', tags)   # noqa: E731
+        self.fin_plates = [(plate('plate40', lambda: self.back_button.invoke()), self.back_button),
+                           (plate('plate40', lambda: self.report_button.invoke()), self.report_button),
+                           (plate('go40', lambda: self.play_button.invoke()), self.play_button),
+                           (plate('plate40', lambda: self.open_button.invoke()), self.open_button)]
+        # Close after one of the launcher's own jobs (an update, a rebuild) goes back to the home screen, where the
+        # window came from; it closed the launcher there (a tester's rc.30). After a setup run it still closes it.
+        self.fin_close = plate('plate40', lambda: self.go_home() if self.finish_kind else self.on_close())
+        self.bind_text(self.fin_close, 'text', 'ui.close')
+        for (p, _b), name, only in zip(self.fin_plates, ('b-back', 'b-report', 'b-play', 'b-folder'), (True, False, False, False)):
+            p.give_icon(name, only)
+
+    def refresh_stage_finish(self):
+        if not getattr(self, 'stage_ready', False):
+            return
+        c = self.stage
+
+        def tall(item):
+            box = c.bbox(item)
+            return box[3] - box[1] if box else 0
+
+        top = TITLE_Y
+        c.itemconfigure(self.fin_title, text=self.finish_title.cget('text'))
+        c.itemconfigure(self.fin_text, text=self.finish_text.cget('text'))
+        noticed = bool(self.finish_notice.winfo_manager())   # refresh_finish packs it after a setup that worked
+        c.itemconfigure(self.fin_notice, text=self.finish_notice.cget('text') if noticed else '')
+        y = top
+        for item, gap in ((self.fin_title, GAP), (self.fin_text, GAP), (self.fin_notice, 0)):
+            c.coords(item, FORM_X, y)
+            y += tall(item) + gap
+        # the steps on the card at the right, in their colours (done, failed, waiting)
+        for item in self.fin_steps:
+            c.delete(item)
+        self.fin_steps = []
+        x, y = STAGE_W - FORM_X - FIN_CARD_W + CARD_PAD, top + CARD_PAD
+        line = self.fonts['RekText'].metrics('linespace')
+        for w in self.finish_steps.winfo_children():
+            colour = str(w.cget('foreground')) or SOFT
+            mark, _, name = w.cget('text').partition('  ')   # gui.py's label: the mark, two spaces, the step
+            # the mark on the middle of the name's first line; a name that wraps goes on under itself, not the mark
+            self.fin_steps.append(c.create_text(x + 7, y + line // 2 + self.lift('RekText'), text=mark, fill=colour,
+                                                font='RekMark', tags=('scr:finish',)))
+            item = c.create_text(x + 22, y, anchor='nw', text=name, fill=colour, font='RekText',
+                                 width=FIN_CARD_W - 2 * CARD_PAD - 22, tags=('scr:finish',))
+            self.fin_steps.append(item)
+            y += tall(item) + 6
+        shown = bool(self.fin_steps)
+        c.itemconfigure(self.fin_card, state='normal' if shown and self.screen == 'finish' else 'hidden')
+        if shown:
+            key = ('fin-card', y + CARD_PAD - 6 - top)
+            if key not in self.cursors:
+                self.cursors[key] = tall_plate(self.art['card-steps'], y + CARD_PAD - 6 - top)
+            c.itemconfigure(self.fin_card, image=self.cursors[key])
+            c.coords(self.fin_card, STAGE_W - FORM_X - FIN_CARD_W, top)
+            c.tag_raise('scr:finish')
+            for item in self.fin_steps:
+                c.tag_raise(item, self.fin_card)
+        # the buttons: Back and the report at the left; Close, then Play (amber after a run that worked) and the folder
+        play_amber = str(self.play_button.cget('style')) == 'Go.TButton'
+        for p, b in self.fin_plates:
+            p.configure(text=b.cget('text'))
+            if b is self.play_button:
+                p.set_kind('go40' if play_amber else 'plate40')
+            p.state(['disabled' if b.instate(['disabled']) else '!disabled'])
+            p.fit(pad=20)
+        self.fin_close.fit(pad=20)
+        x = FORM_X
+        for p, b in self.fin_plates[:2]:
+            p.place(x, BOTTOM_Y)
+            x += p.width + 10
+        x = STAGE_W - FORM_X
+        for p in (self.fin_close, self.fin_plates[3][0], self.fin_plates[2][0]):
+            x -= p.width
+            p.place(x, BOTTOM_Y)
+            x -= 10
+        self.place_cursor()
 
     def start_game(self):
         if self.shader_job is not None and self.shader_job.stopping:
@@ -2768,6 +4397,19 @@ class RekarinaApp(App):
             if problem and problem[0] == 'ui.oot_dump_online' and not messagebox.askokcancel(
                     self.cat('ui.oot_title'), self.cat('ui.oot_dump_online_ask', path=problem[1]['path']), parent=self.root):
                 return
+            built = self.built_older()
+            if built:   # an update whose rebuild did not run: offer it, or play the old game as it is
+                answer = messagebox.askyesnocancel(self.cat('ui.oot_title'), self.cat(
+                    'ui.oot_play_rebuild_ask', built=built, version=self.layout.release), parent=self.root)
+                if answer is None:
+                    return
+                if answer:
+                    self.finish_update()
+                    return
+            try:   # a switch of playthroughs a launcher left halfway ends before the game reads the save
+                saves.recover(dest)
+            except (OSError, saves.SaveError):
+                pass
             save_settings(game=self.extra['game'].get().strip(), dest=str(dest))
             pending = self.shader_wanted() and not (self.shader_job is not None and self.shader_job.paused)
             # Nothing of the preparation runs while the game does, and the game starts only once the background work
@@ -2861,9 +4503,10 @@ SAMPLE_NOTES = ('Rekarina 1.0.1\n\n- Shorter loading between areas.\n- The water
                 '- New button prompt set for PlayStation pads.\n- The setup downloads DLSS and FSR 3.1 by itself.\n\n'
                 'The update keeps your saves, settings and shader caches. After it the setup rebuilds the game from the '
                 'dump you already have; that takes a few minutes.')
-SCREENS = ('form', 'form-textures-help', 'form-space', 'home', 'home-update', 'home-shaders-running', 'home-shaders-waiting', 'home-shaders-done',
-           'home-dump-missing', 'home-dump-online', 'home-exe-launcher', 'home-start-failed', 'mods', 'mods-empty', 'saves', 'saves-ask', 'saves-empty',
-           'uninstall', 'uninstall-ask', 'update', 'run', 'components', 'ok', 'failed')
+SCREENS = ('form', 'form-textures-help', 'form-space', 'home', 'home-languages', 'home-more', 'home-update', 'home-update-test', 'home-update-unfinished', 'home-shaders-running', 'home-shaders-waiting',
+           'home-shaders-done', 'home-dump-missing', 'home-dump-online', 'home-exe-launcher', 'home-start-failed', 'home-fgmod-offer',
+           'home-fgmod-confirm', 'home-fgmod-installed', 'mods', 'mods-tip', 'mods-empty', 'saves',
+           'saves-delete', 'saves-name', 'saves-backups', 'saves-import', 'saves-ask', 'saves-empty', 'versions', 'versions-installed', 'versions-unfinished', 'versions-test', 'uninstall', 'uninstall-ask', 'update', 'run', 'components', 'ok', 'failed')
 
 
 def sample_uninstall():
@@ -2902,6 +4545,41 @@ def sample_saves():
     return found, make(saves.OWN, '', 'C:/Games/Rekarina/profile/save/7ac0f61a', 1, 1794700000)
 
 
+def sample_plays():
+    """Playthroughs for the pictures: the one in the game folder (from before playthroughs, so without a name of its
+    own: the page calls it the first), two stored, one of them never saved."""
+    home = Path('C:/Games/Rekarina/profile')
+    return [saves.Playthrough('', home / 'save' / '7ac0f61a', '', True, 1, 1794700000, 0, 3),
+            saves.Playthrough('Hard way', home / 'playthroughs' / 'Hard way' / 'save', 'Hard way', False, 1, 1794300000,
+                              1794000000, 2),
+            saves.Playthrough('For my sister', home / 'playthroughs' / 'For my sister' / 'save', 'For my sister', False,
+                              0, 0, 1794500000, 0)]
+
+
+def sample_backups():
+    """The game's backups for the pictures, newest first, and the game folder's save they would replace."""
+    home = Path('C:/Games/Rekarina/profile/save-backup')
+    found = [saves.Save(home / name, saves.OWN, '', slots, 2 + 2 * slots, 160_000 * slots, when)
+             for name, slots, when in (('20261115-004011-208', 3, 1794699600), ('20261114-221530-017', 3, 1794690900),
+                                       ('20261114-203302-554', 2, 1794684800))]
+    return found, sample_saves()[1]
+
+
+def sample_versions(test=False):
+    """update.list_releases() for the pictures: the folder runs 1.2.10, two earlier releases with another translator;
+    test: on the test channel, with two test builds above them."""
+    def release(version, date, installed, shaders, is_test=False):
+        return {'version': version, 'date': date, 'notes': '', 'page': f'https://rekarina.dev/releases/{version}/',
+                'asset': {'name': update.asset_name(version), 'url': '', 'size': 561_000_000, 'digest': ''},
+                'sums_url': '', 'sig_url': '', 'installed': installed, 'shaders': shaders, 'can_apply': True,
+                'test': is_test}
+    tests = [release('2.0.0-rc.2', '2026-11-25', False, 'other', True),
+             release('2.0.0-rc.1', '2026-11-24', False, 'other', True)] if test else []
+    return {'status': 'listed', 'reason': '', 'current': '1.2.10', 'kept': False, 'channel': 'test' if test else 'stable',
+            'releases': tests + [release('1.2.10', '2026-11-22', True, 'same'), release('1.2.9', '2026-11-21', False, 'other'),
+                                 release('1.2.8', '2026-11-21', False, 'other'), release('1.2.7', '2026-11-20', False, '')]}
+
+
 def sample_update(version, available):
     return {'status': 'available' if available else 'current', 'available': available, 'current': '1.0.0',
             'version': version, 'notes': SAMPLE_NOTES if available else '', 'page': 'https://github.com/' + update.REPO,
@@ -2917,6 +4595,7 @@ def selftest(layout, shots=None):
     unseen = screenshots.AVAILABLE
     root = screenshots.unseen_root() if unseen else tk.Tk()
     drawn = []
+    nlangs = [2]
 
     def shot(name):
         if shots and not unseen:   # the picture is taken off the screen: the window has to be on top of what is open
@@ -2942,7 +4621,11 @@ def selftest(layout, shots=None):
         app.model.dest = events[0]['dest']
 
     def run_all():
-        for lang in ('en', 'ru'):
+        # REKARINA_SELFTEST_LANGS=<code,...> (or all): those launcher languages instead of English and Russian
+        want = os.environ.get('REKARINA_SELFTEST_LANGS', '')
+        langs = UI_LANGUAGES if want == 'all' else [c for c in want.split(',') if c in UI_LANGUAGES] or ['en', 'ru']
+        nlangs[0] = len(langs)
+        for lang in langs:
             app = RekarinaApp(root, lang, layout)
             app.extra['game'].set('C:\\Dumps\\OoT')
             app.vars['dest'].set('C:\\Games\\Rekarina')
@@ -2962,16 +4645,40 @@ def selftest(layout, shots=None):
             app.textures_on = False
             app.fill_textures()
             app.update_info = sample_update('1.0.0', False)
+            app.forced_ready, app.forced_plays = True, sample_plays()   # a built game folder, with its playthroughs
             app.refresh_home()
             app.home_play.state(['!disabled'])
             app.home_text.configure(text=app.cat('ui.oot_home_text', dest=app.vars['dest'].get()))
             app.show('home')
             shot(f'oot-home-{lang}')
+            app.toggle_languages()   # the lists that open from the top bar: the languages, then the ⋯ menu
+            shot(f'oot-home-languages-{lang}')
+            app.toggle_more()
+            shot(f'oot-home-more-{lang}')
+            app.close_popups()
             app.update_info, app.forced_missing = sample_update('1.0.1', True), ['dlssg']
+            app.forced_versions = sample_versions()   # the Versions plate, which a release folder shows (a checkout does not)
             app.refresh_home()
             app.home_play.state(['!disabled'])
             app.home_text.configure(text=app.cat('ui.oot_home_text', dest=app.vars['dest'].get()))
             shot(f'oot-home-update-{lang}')
+            saved_channel = os.environ.get('REKARINA_UPDATE_CHANNEL')
+            os.environ['REKARINA_UPDATE_CHANNEL'] = 'test'   # a tester: the next test build offered, the switch named
+            app.update_info = sample_update('2.0.0-rc.2', True)
+            app.refresh_home()
+            shot(f'oot-home-update-test-{lang}')
+            if saved_channel is None:
+                os.environ.pop('REKARINA_UPDATE_CHANNEL', None)
+            else:
+                os.environ['REKARINA_UPDATE_CHANNEL'] = saved_channel
+            app.update_info = sample_update('1.0.1', False)   # current, but the update's rebuild did not run
+            app.forced_built = '1.2.9'
+            app.refresh_home()
+            shot(f'oot-home-update-unfinished-{lang}')
+            app.forced_built = None
+            app.update_info = sample_update('1.0.1', True)
+            app.refresh_home()
+            app.forced_versions = None
             for name, view in (('running', {'status': app.cat('ui.oot_bg_ready'), 'fraction': 0.38, 'button': 'ui.oot_shaders_pause',
                                             'note': app.cat('ui.oot_shaders_note'),
                                             'detail': app.cat('ui.oot_bg_libraries', done='18 240', total='56 402', minutes=22)}),
@@ -2998,14 +4705,38 @@ def selftest(layout, shots=None):
             app.home_play.state(['!disabled'])
             shot(f'oot-home-start-failed-{lang}')
             app.start_failure = ''
+            for name, st, armed in (('offer', 'none', False), ('confirm', 'none', True), ('installed', 'installed', False)):
+                app.forced_fgmod, app.fgmod_armed = st, armed   # the RTX 30 frame generation mod's row
+                app.refresh_home()
+                app.layout_home()
+                shot(f'oot-home-fgmod-{name}-{lang}')
+            app.forced_fgmod, app.fgmod_armed = None, False
+            app.refresh_home()
             app.open_mods()
             shot(f'oot-mods-{lang}')
+            app.cursor_keys = True        # the keys or the pad on a plate that shows only its picture: its name over it
+            app.set_cursor(app.mods_remove)
+            shot(f'oot-mods-tip-{lang}')
+            app.cursor_keys = False
+            app.set_cursor(None)
             app.forced_mods = []
             app.refresh_mods()
             shot(f'oot-mods-empty-{lang}')
-            app.forced_saves = sample_saves()
+            app.forced_saves, app.forced_plays, app.forced_backups = sample_saves(), sample_plays(), sample_backups()
             app.open_saves()
             shot(f'oot-saves-{lang}')
+            app.step_save(1)   # a stored playthrough chosen, Delete pressed once
+            app.ask_delete_play()
+            shot(f'oot-saves-delete-{lang}')
+            app.step_save(-1)
+            app.ask_new_play()   # the band asks for the new one's name
+            shot(f'oot-saves-name-{lang}')
+            app.cancel_name()
+            app.saves_to('backups')
+            app.step_save(1)
+            shot(f'oot-saves-backups-{lang}')
+            app.saves_to('import')
+            shot(f'oot-saves-import-{lang}')
             app.save_asked = (app.save_list[0].path, False, app.save_list[0].name)
             app.save_note = (NOTE, app.cat('ui.saves_confirm', name=app.save_list[0].name,
                                            path='C:\\Games\\Rekarina\\profile\\save-before-import'))
@@ -3015,6 +4746,27 @@ def selftest(layout, shots=None):
             app.save_asked, app.save_note = None, None
             app.refresh_saves()
             shot(f'oot-saves-empty-{lang}')
+            app.forced_plays = app.forced_backups = None
+            app.forced_versions = sample_versions()
+            app.open_versions()
+            app.step_version(1)   # the cursor on 1.2.8, as the page's picture for the owner had it
+            shot(f'oot-versions-{lang}')
+            app.step_version(-2)   # on 1.2.10, the version the folder runs: the button says it is installed
+            shot(f'oot-versions-installed-{lang}')
+            app.forced_built = '1.2.9'   # the launcher is 1.2.10, the game still 1.2.9: the band and Finish say so
+            app.refresh_versions()
+            shot(f'oot-versions-unfinished-{lang}')
+            app.forced_built = None
+            saved_channel = os.environ.get('REKARINA_UPDATE_CHANNEL')
+            os.environ['REKARINA_UPDATE_CHANNEL'] = 'test'   # the switch on, the test builds listed
+            app.forced_versions = sample_versions(test=True)
+            app.open_versions()
+            shot(f'oot-versions-test-{lang}')
+            if saved_channel is None:
+                os.environ.pop('REKARINA_UPDATE_CHANNEL', None)
+            else:
+                os.environ['REKARINA_UPDATE_CHANNEL'] = saved_channel
+            app.forced_versions = None
             app.forced_uninstall = sample_uninstall()
             app.open_uninstall()
             shot(f'oot-uninstall-{lang}')
@@ -3041,7 +4793,7 @@ def selftest(layout, shots=None):
     root.after(50, run_all)
     root.mainloop()
     print(f'gui_oot selftest: {len(drawn)} screens drawn: {", ".join(drawn)}')
-    return 0 if len(drawn) == 2 * len(SCREENS) else 1
+    return 0 if len(drawn) == nlangs[0] * len(SCREENS) else 1
 
 
 def fit_small_screen():
@@ -3082,9 +4834,15 @@ def main(argv=None):
         return selftest(layout, args.shots)
     fix_tcl_paths()
     fit_small_screen()
-    root = tk.Tk()
+    # the window's class is Rekarina (WM_CLASS on Linux), so a tiling window manager's rule can float it at its size:
+    # on Hyprland it was tiled to about 480 pixels across and the pages were cut (a tester's rc.30)
+    root = tk.Tk(className='Rekarina')
     RekarinaApp(root, args.lang or windows_ui_language(), layout, args)
     root.mainloop()
+    # The window is gone (closed, an update's restart, an uninstall): the process ends at once, as after Play
+    # (end_now). Python's own shutdown ran with the launcher's daemon threads still alive and its Tk objects collected
+    # after the window, and a tester's launcher ended in Tcl's "alloc: invalid block" box at a close (rc.31).
+    end_now()
     return 0
 
 

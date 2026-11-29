@@ -1,6 +1,7 @@
 // REKARINA_FLIGHT=1 flight recorder (flight.c): the last frames' timing and event counts plus a thumbnail each, written to
 // disk on F8 or after a slow frame, so a glitch or stutter seen in play can be read after the fact.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 // The thumbnail size: 320x180, or REKARINA_FLIGHT_THUMB=<w>x<h> (up to 1280x720; read by flight_init) to look at a
@@ -9,7 +10,12 @@ extern uint32_t flight_thumb_w, flight_thumb_h;
 #define FLIGHT_THUMB_W flight_thumb_w
 #define FLIGHT_THUMB_H flight_thumb_h
 
-extern int flight_on;   // REKARINA_FLIGHT=1, set once by flight_init before the first present
+extern int flight_on;
+
+// One fixed-Huffman deflate block of src (flight.c): zlib 1 wraps it as a zlib stream (the thumbnails' PNG), 0 leaves
+// it raw (report.c's ZIP members). out holds flight_deflate_bound(n) bytes, head 1 << 15 int32_t of scratch.
+size_t flight_deflate_bound(size_t n);
+size_t flight_deflate(const uint8_t *src, size_t n, uint8_t *out, int32_t *head, int zlib);   // REKARINA_FLIGHT=1, set once by flight_init before the first present
 
 void flight_init(void);   // prof_start calls it
 // perf_present, once per present on the render thread: the interval since the previous present, the render thread's

@@ -390,6 +390,20 @@ static void render_thread(void *p) {
             audio_mixer_render(r, frame);
             for (int i = 0; i < r->param.voice_count; i++) advance_voice(r, &r->voices[i]);
             r->elapsed_frames++;
+            {   // DEBUG-VOICES: REKARINA_VOICE_LOG=1: every 6000 render frames (about 30 s), the voices the game has in use and
+                // playing, and the most in use so far: a count that only climbs is sounds the game never lets go
+                static int on = -1;
+                static int most;
+                if (on < 0) on = rt_knob("VOICE_LOG", "0") != 0;
+                if (on && r->elapsed_frames % 6000 == 0) {
+                    int used = 0, playing = 0;
+                    for (int i = 0; i < r->param.voice_count; i++)
+                        if (r->voices[i].in.in_use) used++, playing += r->voices[i].state == SV_STARTED;
+                    if (used > most) most = used;
+                    rt_log("VOICES audio frame %llu: %d of %d in use, %d playing, at most %d in use so far",
+                           (unsigned long long)r->elapsed_frames, used, r->param.voice_count, playing, most);
+                }
+            }
             uint64_t given = r->stop_released + r->empty_played + r->flushed;
             if ((rt_trace & RT_TRACE_IPC) && given != r->logged_released && r->elapsed_frames % 1000 == 0) {
                 r->logged_released = given;

@@ -79,6 +79,7 @@ struct RtThread {
     // virtual core
     int cur_core;              // core held while running guest code, -1 while blocked
     uint64_t cseq;
+    uint64_t cw_at;            // as a core waiter: when its wait began (REKARINA_YIELD_BUDGET_US only)
     RtThread *cnext;
     int soft;                  // in kern_core_away_soft's host work: its core, while still held, is the host work's slot
     uint8_t *tlr, *tls;
@@ -529,6 +530,21 @@ static int g_slots = NCORE;
 // main thread's wait for a core 8-9 % of the time against 16-17 % (2026-11-19). Against fixed pairs (FOLD_MAP=1): the
 // village 62.7 against 57.0 fps (1 % low 33.3 / 25.1), the square 48.5 against 50.0 (both 26.8) on a busier machine.
 static int g_budget = NCORE;
+// The yield in budget mode (REKARINA_YIELD_BUDGET_US=<us>, 50 by default in budget mode; 0: as before). A yield hands the core to a waiter
+// of equal priority whenever that waiter would run if the core came free (waiter_gains), so with the budget also to one
+// that waits for another core of its own and only for the budget. The game's job workers yield ~1,700 times a frame
+// while they look for work; with four processors (0x55, the Market, 2026-11-24) the workers' cores changed hands about
+// 100 times a frame per worker against under once with sixteen, each hand-over a host sleep and wake of both threads
+// (the game's threads 50-130 thousand context switches a second, the Windows kernel 30 % of the game's processor
+// time). With the switch a yield hands its core to a waiter for that same core at once, as Horizon does, to a better
+// waiter at once, and to an equal one that waits only for the budget once that one has waited the given time
+// (rt_spin_gate hands a spinning thread's core over after 50 us the same way).
+// Measured 2026-11-28 with the process on four processors (0x55, 1080p base, the tour's field and Market, three runs
+// each way): 50 us gave the Market 64.9-66.0 fps against 60.8-62.6 and the field 68.8-69.3 against 65.7-67.6, the 1 %
+// low the same (34-41); 200 us less (63.2 / 68.8). So 50 us is the budget mode's default.
+static uint64_t g_ybudget_ns;
+static uint64_t g_y_own, g_y_budget, g_y_young, g_cw_n;   // holding G: yields that gave the core to a waiter for it,
+                                                         // to a budget waiter, kept from a younger one; core waits
 #define AP_FIRST_NS 250000ull   // a core waiter spins this long before it interrupts the owner (most waits end sooner)
 #define AP_FOLD_NS 20000ull     // the same with folded cores, where the spin takes a processor a slot holder needs
 // With fewer processors than cores (REKARINA_FOLD_* settings, each 0 off, 1 on; unset: on with fewer, off without):
@@ -552,6 +568,8 @@ static void slots_init(void) {
     int fewer = n != NCORE;
     g_soft = fold_knob("REKARINA_FOLD_SUBMIT_SLOT", fewer);
     g_fold_sleep = fold_knob("REKARINA_FOLD_SLEEP", fewer);
+    const char *yb = cfg_get("REKARINA_YIELD_BUDGET_US");
+    g_ybudget_ns = yb && *yb ? (atoll(yb) > 0 ? (uint64_t)atoll(yb) * 1000 : 0) : fewer ? 50000 : 0;
     const char *sp = cfg_get("REKARINA_AP_SPIN_US");
     g_ap_first_ns = sp && *sp ? (uint64_t)atoll(sp) * 1000 : fewer && fold_knob("REKARINA_FOLD_AP_SPIN", 1) ? AP_FOLD_NS : AP_FIRST_NS;
     // REKARINA_FOLD_MAP: 2 (default) the budget above; 1 cores 0 and 1 a slot each and the workers' cores 2 and up
@@ -588,6 +606,10 @@ static void slots_init(void) {
         rt_log("kernel: the replay keeps its core %s, short sleeps keep theirs %s, a core waiter spins %llu us before it "
                "interrupts (REKARINA_FOLD_SUBMIT_SLOT, REKARINA_FOLD_SLEEP, REKARINA_AP_SPIN_US)", g_soft ? "on" : "off",
                g_fold_sleep ? "on" : "off", (unsigned long long)(g_ap_first_ns / 1000));
+    if (g_ybudget_ns)
+        rt_log("kernel: a yield hands its core to an equal waiter that waits only for the budget once that one has waited "
+               "%llu us (REKARINA_YIELD_BUDGET_US)%s", (unsigned long long)(g_ybudget_ns / 1000),
+               mode == 2 ? "" : "; no budget here: no effect");
 }
 
 static int cores_held(void) {
@@ -1178,6 +1200,18 @@ void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
                __atomic_load_n(&g_woc_ns, __ATOMIC_RELAXED) / 1e6,
                (unsigned long long)__atomic_load_n(&g_woc_spin, __ATOMIC_RELAXED),
                (unsigned long long)__atomic_load_n(&g_woc_fall, __ATOMIC_RELAXED), OFF_CORE_TRIES);
+    if (g_budget < NCORE && frame && frame % 600 == 0) {   // the budget's hand-overs, the last 600 frames
+        static uint64_t last[4];
+        lock();
+        uint64_t v[4] = {g_cw_n, g_y_own, g_y_budget, g_y_young};
+        unlock();
+        double d[4];
+        for (int i = 0; i < 4; i++) d[i] = (double)(v[i] - last[i]) / 600, last[i] = v[i];
+        rt_log("kernel: frame %llu: %.1f core waits a frame; yields that handed the core over: %.1f a frame to a waiter for "
+               "that core, %.1f to one waiting for the budget; %.1f kept from a budget waiter that had waited under %llu us "
+               "(REKARINA_YIELD_BUDGET_US)", (unsigned long long)frame, d[0], d[1], d[2], d[3],
+               (unsigned long long)(g_ybudget_ns / 1000));
+    }
     if (g_diag <= 0) return;
     DgWindow w;
     uint64_t f[DG_N], fr[DG_N], s36, s36f;
@@ -1441,6 +1475,8 @@ static void core_take(RtThread *t) {
     }
     acct(t, S_CORE);
     t->cseq = ++g_wseq;
+    if (g_ybudget_ns) t->cw_at = kern_now_ns();
+    g_cw_n++;
     t->cnext = g_core_wait;
     g_core_wait = t;
     t->target = NULL;
@@ -2301,15 +2337,38 @@ void kern_run_on_guest_main(void (*fn)(Cpu *c)) {
 // SDK's 20 us polling sleeps, main thread and job workers, about 1.5 per frame each, took 460-515 us). Sleeps up to
 // twice that spin on the clock instead (1 ms on Windows, 120 us on Linux); the virtual core is already given up.
 #define SLEEP_SPIN_NS (2 * PLAT_WAIT_LATE_NS)
+// REKARINA_SLEEP_SPIN (read once): pause spins on pauses; yield gives the processor to another ready thread at every
+// pass (plat_yield) and comes back at once when none is ready. Unset: yield with at most 8 usable logical processors,
+// pause above. Where the game's job workers, its render threads and the replay outnumber the hardware threads (four
+// cores, the Steam Deck's eight threads), a spinning worker takes time from the threads with work. Measured 2026-11-28
+// (scratch\n28\ys.sh, two runs each, the tour's field and Market): eight logical processors at 720p Market 96.0 / 98.3
+// against 95.1 fps (1 % low 66.6 / 71.0 against 64.9), field the same; four at 1080p field 80.9 / 80.7 against 77.8 /
+// 81.7 with fewer frames over 25 ms; sixteen at 1440p Market 101.5 / 102.5 against 103.5 / 106.0 and a worse 1 % low,
+// hence pause there.
+static int sleep_yield = -1;
+static int sleep_yield_on(void) {
+    if (sleep_yield < 0) {
+        const char *e = cfg_get("REKARINA_SLEEP_SPIN");
+        int cpus = (int)plat_cpu_usable();
+        sleep_yield = e && *e ? !strcmp(e, "yield") : cpus <= 8;
+        rt_log("kernel: short sleeps %s while they wait (%d logical processors; REKARINA_SLEEP_SPIN=pause|yield)",
+               sleep_yield ? "yield the processor" : "spin on pauses", cpus);
+    }
+    return sleep_yield;
+}
 static void sleep_ns(RtThread *t, int64_t ns) {
     (void)t;
     if (ns <= SLEEP_SPIN_NS) {
+        sleep_yield_on();
         // The clock is read once per eight pauses. Read at every pass, it was a tenth of the running time of OoT's
         // threads (RtlQueryPerformanceCounter, 2026-11-11): its job workers poll for work with 20 us sleeps, some
         // 35 a frame each, and a pause leaves the core's other hardware thread more than a clock read does.
         uint64_t end = kern_now_ns() + (uint64_t)ns;
-        while (kern_now_ns() < end)
-            for (int i = 0; i < 8; i++) plat_pause();
+        if (sleep_yield)
+            while (kern_now_ns() < end) plat_yield();
+        else
+            while (kern_now_ns() < end)
+                for (int i = 0; i < 8; i++) plat_pause();
         return;
     }
     plat_wait_ns((uint64_t)ns);
@@ -2334,7 +2393,7 @@ static void sleep_short(RtThread *t, int64_t ns) {
             unlock();
             gave = 1;
         }
-        if (gave) plat_yield();
+        if (gave || sleep_yield_on()) plat_yield();   // REKARINA_SLEEP_SPIN=yield (sleep_ns): the host threads get the processor
         else for (int i = 0; i < 8; i++) plat_pause();
         now = kern_now_ns();
     }
@@ -2420,8 +2479,41 @@ static void cv_hook(void) {
 // call's number * 256, b = its length in microseconds, c = the caller's return address. Shows what a guest thread
 // waited for inside a frame.
 #include "ftrace.h"
+
+// The pause (kern_pause_set): the player's Pause key (KERN_PAUSE_KEY) or the window in the background with the
+// setting on (KERN_PAUSE_BG). Every guest thread stops at its next kernel call and waits there until no reason is
+// left, as a console stops the whole process of a game that sets focus handling mode 2 while the HOME menu is shown
+// (ov_system.c): cutscenes and the game's time stop with it. The window thread sets it, so the game's own threads are
+// never needed to take it back. The game's sound stops with its threads (the mixer plays silence when nothing comes);
+// the game's clock jumps by the pause on resume, and a long step is cut as any slow frame's (frame_rate.c).
+static volatile int32_t pause_bits;
+static PlatMutex pause_lk = PLAT_MUTEX_INIT;
+static PlatCond pause_cv = PLAT_COND_INIT;
+void gfx_window_paused(int on);   // the window's title says it (gfx_window_win.c, gfx_window_sdl.c)
+int kern_pause_set(int bit, int on) {
+    plat_mutex_lock(&pause_lk);
+    int was = pause_bits, now = on ? was | bit : was & ~bit;
+    pause_bits = now;
+    if (was && !now) plat_cond_broadcast(&pause_cv);
+    plat_mutex_unlock(&pause_lk);
+    if (!was != !now) {
+        rt_log("kernel: the game is %s (%s)", now ? "paused" : "running again",
+               (now | was) & KERN_PAUSE_KEY ? "the Pause key" : "the window in the background");
+        gfx_window_paused(now != 0);
+    }
+    return now != 0;
+}
+int kern_pause_toggle(int bit) { return kern_pause_set(bit, !(pause_bits & bit)); }
+int kern_paused(void) { return pause_bits != 0; }
+static void __attribute__((noinline, cold)) pause_wait(void) {
+    plat_mutex_lock(&pause_lk);
+    while (pause_bits) plat_cond_wait(&pause_cv, &pause_lk);
+    plat_mutex_unlock(&pause_lk);
+}
+
 static int kern_svc_(Cpu *c, uint32_t imm);
 int kern_svc(Cpu *c, uint32_t imm) {
+    if (__builtin_expect(pause_bits != 0, 0)) pause_wait();
     if (__builtin_expect(!ftrace_on, 1)) return kern_svc_(c, imm);
     uint64_t lr = c->x[30], t0 = plat_now_ns();
     uint64_t tmo = imm == 0x34 || imm == 0x1c || imm == 0x18 ? c->x[3] : imm == 0x0b ? c->x[0] : 0, key = c->x[0];
@@ -2500,6 +2592,17 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
             if (ns >= 500000 && ns <= 2000000 && x[30] == 0x7000570520ull && gfx_replay_async()) ns = 50000;
         }
 #endif
+        {   // DEBUG-POLLSLEEP: REKARINA_POLL_SLEEP_US=<us> (0 off, read once): the polling sleeps of 10-40 us (the SDK's job
+            // workers and the main thread look for work every 20 us: REKARINA_CORE_DIAG "sleep N asked avg 20.0 us") last
+            // that long instead; a test of how much of the game's cycle waits in them
+            static int ps = -1;
+            if (ps < 0) {
+                const char *e = cfg_get("REKARINA_POLL_SLEEP_US");
+                ps = e && *e ? atoi(e) : 0;
+                if (ps > 0) rt_log("kernel: polling sleeps of 10-40 us last %d us (REKARINA_POLL_SLEEP_US)", ps);
+            }
+            if (ps > 0 && ns >= 10000 && ns <= 40000) ns = (int64_t)ps * 1000;
+        }
         if (ns > 0 && ns <= (int64_t)SLEEP_SPIN_NS && g_fold_sleep && t->cur_core >= 0) {
             uint64_t t0 = kern_now_ns();
             sleep_short(t, ns);
@@ -2534,10 +2637,19 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
             return 1;
         }
         lock();
-        int give = 0;
+        int give = 0, young = 0;
         int tp = prio_of(t);
-        for (RtThread *w = g_core_wait; w && !give; w = w->cnext)
-            give = t->cur_core >= 0 && waiter_gains(w, t->cur_core) && prio_of(w) <= tp;
+        uint64_t now = g_ybudget_ns && g_budget < NCORE ? kern_now_ns() : 0;
+        for (RtThread *w = g_core_wait; w && !give; w = w->cnext) {
+            int wp = prio_of(w);
+            if (t->cur_core < 0 || wp > tp || !waiter_gains(w, t->cur_core)) continue;
+            if (core_allowed(w, t->cur_core)) give = 1;   // it waits for this very core
+            else if (!now || wp < tp || now - w->cw_at >= g_ybudget_ns) give = 2;   // only the budget holds it back
+            else young = 1;   // REKARINA_YIELD_BUDGET_US: an equal budget waiter that has not waited long enough
+        }
+        if (give == 1) g_y_own++;
+        else if (give == 2) g_y_budget++;
+        else if (young) g_y_young++;
         if (give) {
             core_put(t);
             core_take(t);

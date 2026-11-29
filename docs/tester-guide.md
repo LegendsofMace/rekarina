@@ -129,6 +129,20 @@ does not have, try `REKARINA_SHADOW_LAZY=0` and say so in the report. The Deck's
 handheld mode (`operation_mode = handheld`: the console's 1920x1080 picture, about 30 % less GPU time than docked) and
 quarter textures (`tex_quality = quarter`: the 16 GB are the GPU's memory too).
 
+The Linux Deck profile also sets (2026-11-24, 1.2.10, an LCD Deck on SteamOS 3.7 with Mesa 24.3 RADV, the scripted walk from a
+new game into the forest, the limiter off): `game_res = 720`, `dlaa = 1`, `taa = fsr1`, `dlss = performance` (the 3D scene at
+half the picture's size, scaled up by FSR 1), `replay_async = 1` (the frame's replay on its own thread, so the GPU is not left
+waiting for the CPU), `replay_threads = 6` and `mesh_emulate = 1`. The forest ran at 10.5 and 10.8 fps with the profile's older
+keys and at 27 to 32 with these (two runs each; the GPU time of a frame fell from about 60 to about 32 ms). `mesh_emulate = 1`
+(the compute emulation of mesh draws, `vk_exec_draw.c`) is there because one mesh draw of the forest's lighting pass cost a fixed
+14 ms on RADV whatever its size (scissored to a sixteenth of its pixels it took as long), and under 3 ms emulated. Neither it nor the
+other keys alone helps (10.6 and 10.7 fps); together they do. **The price: the emulation changes the forest's fog and light shafts,
+which come out darker than the mesh draw's.** It is on because 10 fps is not playable; set `mesh_emulate = 0` in `rekarina.ini` to
+get the original picture back at the old speed. The frame is then limited by the processor again (about 30 fps). `replay_async` adds
+up to a frame of latency. A key set in `rekarina.ini` or the menu wins over the profile.
+Not settled: in the forest the GPU can still fault (amdgpu page fault, reading an address in the 0x8002... range; 0 of 5 runs
+on 1.2.10 with the stock profile, 1 of 2 with these keys), and the Deck is near its memory limit (GTT 7.4 of 8 GiB used).
+
 A Windows handheld (ROG Ally and Ally X, ROG Xbox Ally, Legion Go, MSI Claw, by the BIOS's product name) gets the
 `handheld` profile: fullscreen, handheld mode and a 60 fps limit; textures stay on auto. `device_profile = handheld`
 turns it on elsewhere. Neither profile has run on its device yet: the frame rate in the forest, the field and the

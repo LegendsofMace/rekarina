@@ -87,10 +87,13 @@ def textures(data):
             target, depth = NVN_TARGET_2D, 1
         head = b'TXPR' + struct.pack('<7IQ', nf, target, w, h, depth, levels, layout0, size)
         shapes = 0   # half and quarter (runtime/vk_texture.c texq_shape), an upper bound: the tile checks are left out
-        if target == NVN_TARGET_2D and levels >= 2 and (w >= 512 or h >= 512):
-            shapes += bc3_bytes(max(1, w >> 1), max(1, h >> 1), 1, levels - 1, 1, False)
+        # (texq_array: arrays of 16 layers and more, the same sizes)
+        if (target == NVN_TARGET_2D or (target == NVN_TARGET_2D_ARRAY and layers >= 16)) and levels >= 2 and \
+                (w >= 512 or h >= 512):
+            n = layers if target == NVN_TARGET_2D_ARRAY else 1
+            shapes += bc3_bytes(max(1, w >> 1), max(1, h >> 1), 1, levels - 1, n, False)
             if levels >= 3 and (w >= 1024 or h >= 1024):
-                shapes += bc3_bytes(max(1, w >> 2), max(1, h >> 2), 1, levels - 2, 1, False)
+                shapes += bc3_bytes(max(1, w >> 2), max(1, h >> 2), 1, levels - 2, n, False)
         yield head, data[first:first + size], (bc3_bytes(w, h, d, levels, layers, is3d), shapes)
 
 

@@ -25,7 +25,7 @@ int vk_fg_generating(void);                  // ... and the last frame had gener
 // first: the plain swapchain path stays; after vk_fg_failed: the caller releases AMD's and makes a plain one.
 VkResult vk_fg_create_swapchain(const VkSwapchainCreateInfoKHR *ci, VkSwapchainKHR *sc);
 VkResult vk_fg_get_images(VkSwapchainKHR sc, uint32_t *n, VkImage *img);
-VkResult vk_fg_acquire(VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, uint32_t *idx);
+VkResult vk_fg_acquire(VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx);
 VkResult vk_fg_present(const VkPresentInfoKHR *pi);   // on the game's queue, its lock held by the caller
 // Each present, before its command buffer is submitted: configures generation for this frame and records its
 // preparation (the frame's depth and motion vectors, vk_dlaa_fg_inputs) into cb.

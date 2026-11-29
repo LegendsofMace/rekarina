@@ -42,6 +42,9 @@ int vk_dlaa_available(void);
 int vk_dlaa_dlss_offered(void);
 void vk_dlaa_warm(void);          // boot: the first DLSS feature, before the guest starts
 int vk_dlaa_sharpens(void);        // DLSS's picture is sharpened at the present on every frame (vk_fsr.c)
+// The upscalers' own sharpness, 0..100 (REKARINA_UPSCALER_SHARPNESS), sharpening their 3D before the HUD; -1 (auto):
+// each takes the Sharpness row where it did before (vk_dlaa.c).
+int vk_dlaa_up_sharpness(void);
 // vk_exec.c vk_exec_pass_begin, once the pass's targets are resolved and before its barrier: arms the frame on the
 // scene's light target or, at the first quarter-width pass after it, runs DLAA on that target. Each present ends the
 // frame (vk_dlaa_frame).
@@ -51,10 +54,15 @@ void vk_dlaa_frame(void);
 // vk_exec_draw.c, each draw before its fixed state is recorded: notes the scene camera block (vk_dlaa_draw), and moves
 // the viewport of the scene's draws by the frame's jitter (vk_dlaa_viewport, when the viewport is recorded).
 void vk_dlaa_draw(VkExec *ex);
+// OoT's view-projection from rows 0-10 of its scene context block (row-major, double), and a 4x4 inverse (0: singular);
+// for the shadow mask's temporal filter (vk_maskfilter.c)
+void vk_dlaa_ocam_vp(const float *rows, double out[16]);
+int vk_dlaa_inv4(const double m[16], double out[16]);
 void vk_dlaa_pjitter(VkExec *ex, int stage);   // the scene camera block's projection jitter (REKARINA_DLAA_PJITTER)
 // vk_exec.c, at the start of a submission's recording: the projection jitter in the game's own scene context blocks
 // (REKARINA_DLAA_PJITTER=2), before the uniform and mirror copies are taken
 void vk_dlaa_scene_jitter(VkExec *ex, const uint64_t *handles, int n);
+int vk_dlaa_scene_jitter_live(void);   // 1 while vk_dlaa_scene_jitter may change the game's camera blocks
 int vk_dlaa_pathlog(void);   // DEBUG-PATHLOG
 // vk_exec_draw.c, a compute dispatch about to be recorded: 1 when it is the game's scaling dispatch and DLSS took its place
 int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs);

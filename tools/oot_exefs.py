@@ -23,7 +23,7 @@ try:
 except ImportError:   # the release's Python 3.14: its own compression.zstd behind the package's name (tools/py314)
     sys.path.insert(0, str(ROOT / 'tools' / 'py314'))
 from nup import access  # noqa: E402
-from nup.read import NupReader  # noqa: E402
+from nup_ranges import NupFile as NupReader  # noqa: E402  (reads by range where the .nup cannot be mapped)
 
 TITLE = 0x0400486024DEC000   # OoT (Switch 2)
 

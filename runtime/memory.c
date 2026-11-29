@@ -8,6 +8,7 @@
 // come back zeroed, so no stale-page bookkeeping is needed. The stack and heap block and the alias region are
 // reserved write-watched (platform.h plat_mem_reserve): mem_written_pages reports the pages the CPU wrote, which
 // the Vulkan back end uploads again.
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,11 +114,11 @@ static void thaw_locked(uint64_t r, int why) {
     uint64_t a = r << FRZ_SHIFT, end = a + FRZ_SIZE, b;
     if (st == FRZ_WHOLE) {
         if (!plat_mem_protect(a, FRZ_SIZE, PLAT_PROT_RW))
-            rt_fatal("memory: thawing %#llx+%#llx failed", (unsigned long long)a, (unsigned long long)FRZ_SIZE);
+            rt_fatal("memory: thawing %#llx+%#llx failed (%s)", (unsigned long long)a, (unsigned long long)FRZ_SIZE, strerror(errno));
     } else {
         for (; a < end; a = b)
             if (plat_mem_state_walk(a, end, &b) == PLAT_PROT_READ && !plat_mem_protect(a, b - a, PLAT_PROT_RW))
-                rt_fatal("memory: thawing %#llx+%#llx failed", (unsigned long long)a, (unsigned long long)(b - a));
+                rt_fatal("memory: thawing %#llx+%#llx failed (%s)", (unsigned long long)a, (unsigned long long)(b - a), strerror(errno));
     }
     __atomic_store_n(&frz[r], 0, __ATOMIC_RELEASE);
     plat_dec32(&nfrz);
@@ -133,6 +134,7 @@ static void thaw_range_locked(uint64_t a, uint64_t n, int why) {
 
 static void lazy_touch_range(uint64_t addr, uint64_t n);
 void mem_thaw(uint64_t a, uint64_t n) {
+    mem_heap_need(a, n);   // a kernel write fails on a reserved page too: the heap's regions under it are committed
     plat_mutex_lock(&frz_lock);   // also when nothing is frozen: the hold keeps a read's buffer writable
     thaw_range_locked(a, n, 2);
     plat_mutex_unlock(&frz_lock);
@@ -324,6 +326,24 @@ static void commit(uint64_t a, uint64_t n, const char *what) {
     thaw_range_locked(a, n, 3);
     int ok = !n || plat_mem_commit(a, n);
     plat_mutex_unlock(&frz_lock);
+    // Refused at the system's commit limit (RAM plus page file): a page file that Windows manages grows in steps, and a
+    // commit asked for while it grows is refused for that moment. A player's 16 GB PC ended here at "the system 34580 of
+    // 34594 MB" (2026-11-23). Asked again in pauses for up to 3 s before the game ends.
+    uint64_t t0 = ok ? 0 : plat_now_ns();
+    int tries = 0;
+    for (; !ok && tries < 14; tries++) {
+        plat_sleep_ms(tries < 4 ? 50 : 250);
+        plat_mutex_lock(&frz_lock);
+        ok = plat_mem_commit(a, n);
+        plat_mutex_unlock(&frz_lock);
+    }
+    if (t0) {
+        static volatile int32_t said;
+        if (plat_inc32(&said) <= 16)
+            rt_log("memory: commit %s %#llx+%#llx refused by the system: %s after %d more tries in %.0f ms", what,
+                   (unsigned long long)a, (unsigned long long)n, ok ? "made" : "still refused", tries,
+                   (plat_now_ns() - t0) / 1e6);
+    }
     if (!ok) rt_fatal("memory: commit %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
 }
 
@@ -342,6 +362,65 @@ static void protect(uint64_t a, uint64_t n, int prot, const char *what) {
     int ok = !n || plat_mem_protect(a, n, prot);
     plat_mutex_unlock(&frz_lock);
     if (!ok) rt_fatal("memory: protect %s %#llx+%#llx failed", what, (unsigned long long)a, (unsigned long long)n);
+}
+
+// ---- the heap committed at its first use
+// The game sets its heap once at boot to what its pool leaves (OoT: about 7.4 GiB) and touches a part of it: 4.5 of
+// 7.4 GiB were in the working set after a tour on a 62 GB PC (2026-11-14). Windows charges every committed page against
+// the system's commit limit (RAM plus page file), touched or not, and players' 16 GB PCs reached that limit with the
+// process at 21 to 23 GB of commit. So a grown heap stays reserved and is committed by 2 MiB region at the first access
+// to it: a read or write of a reserved heap page faults, heap_fault commits the region and the access runs again. A
+// buffer the kernel or the driver uses cannot fault (a file read into it, a file write from it, a host pointer import),
+// so mem_thaw and mem_heap_need commit its regions first. REKARINA_HEAP_COMMIT=all commits the heap whole at
+// SetHeapSize, as before, and so does a platform without the fault hook (Linux charges no commit for untouched pages).
+#define HZ_SHIFT 21
+static volatile uint8_t hz_made[HEAP_CAP >> HZ_SHIFT];   // 1: the region is committed
+static int hz_on;
+static volatile uint64_t hz_size;                         // heap_size for the fault hook, which takes no lock
+static volatile int64_t hz_regions, hz_by_fault;
+
+// Commits region r of the heap (its part below hz_size). No lock: two threads may commit the same region at once, and a
+// commit of committed pages leaves them as they are.
+static int hz_commit(uint64_t r) {
+    uint64_t size = __atomic_load_n(&hz_size, __ATOMIC_ACQUIRE), off = r << HZ_SHIFT;
+    if (off >= size) return 0;
+    uint64_t n = size - off < (1ull << HZ_SHIFT) ? size - off : 1ull << HZ_SHIFT;
+    int ok = plat_mem_commit(L.heap.base + off, (size_t)n);
+    for (int tries = 0; !ok && tries < 14; tries++) {   // refused while Windows grows the page file: as commit() does
+        plat_sleep_ms(tries < 4 ? 50 : 250);
+        ok = plat_mem_commit(L.heap.base + off, (size_t)n);
+    }
+    if (!ok) rt_fatal("memory: commit heap %#llx+%#llx failed", (unsigned long long)(L.heap.base + off), (unsigned long long)n);
+    if (!__atomic_exchange_n(&hz_made[r], 1, __ATOMIC_ACQ_REL)) plat_inc64(&hz_regions);
+    return 1;
+}
+
+// plat_mem_commit_hook: an access to a reserved page of the heap commits its region. A region committed meanwhile by
+// another thread: the access runs again if it would pass now (a write to a frozen page goes on to thaw_fault).
+static int heap_fault(uint64_t a) {
+    uint64_t off = a - L.heap.base;
+    if (a < L.heap.base || off >= __atomic_load_n(&hz_size, __ATOMIC_ACQUIRE)) return 0;
+    if (__atomic_load_n(&hz_made[off >> HZ_SHIFT], __ATOMIC_ACQUIRE)) {
+        uint64_t end;
+        return plat_mem_state(a & ~(PAGE - 1), (a & ~(PAGE - 1)) + PAGE, &end) == PLAT_PROT_RW;
+    }
+    plat_inc64(&hz_by_fault);
+    return hz_commit(off >> HZ_SHIFT);
+}
+
+void mem_heap_need(uint64_t a, uint64_t n) {
+    if (!hz_on || !n) return;
+    uint64_t size = __atomic_load_n(&hz_size, __ATOMIC_ACQUIRE), b = L.heap.base;
+    if (a + n <= b || a >= b + size) return;
+    uint64_t lo = a > b ? a - b : 0, hi = a + n - b < size ? a + n - b : size;
+    for (uint64_t r = lo >> HZ_SHIFT; r <= (hi - 1) >> HZ_SHIFT; r++)
+        if (!__atomic_load_n(&hz_made[r], __ATOMIC_ACQUIRE)) hz_commit(r);
+}
+
+void mem_heap_commit(uint64_t *committed, uint64_t *size) {
+    *size = __atomic_load_n(&hz_size, __ATOMIC_ACQUIRE);
+    uint64_t c = (uint64_t)__atomic_load_n(&hz_regions, __ATOMIC_RELAXED) << HZ_SHIFT;
+    *committed = hz_on ? (c < *size ? c : *size) : *size;
 }
 
 // The process is re-run when a region is taken: Windows places DLLs, heaps and thread stacks at random addresses,
@@ -397,6 +476,8 @@ void mem_init(void) {
         .pool = pool ? strtoull(pool, NULL, 0) : DEFAULT_POOL + res_heap_extra_bytes(),   // resolution.c
     };
     if (!L.pool) rt_fatal("memory: REKARINA_APP_POOL is 0");
+    const char *hc = cfg_get("REKARINA_HEAP_COMMIT");
+    hz_on = !(hc && !strcmp(hc, "all")) && plat_mem_commit_hook(heap_fault);
 }
 
 const RtGuestLayout *mem_layout(void) { return &L; }
@@ -786,9 +867,21 @@ uint32_t mem_set_heap_size(uint64_t size, uint64_t *addr) {
         plat_mutex_unlock(&lock);
         return R_INVALID_STATE;
     }
-    if (size > heap_size) commit(L.heap.base + heap_size, size - heap_size, "heap");
-    if (size < heap_size) decommit(L.heap.base + size, heap_size - size, "heap");
+    if (size > heap_size && !hz_on) commit(L.heap.base + heap_size, size - heap_size, "heap");
+    if (size > heap_size && hz_on) {
+        static int said;
+        if (!said++)
+            rt_log("memory: the heap (%llu MiB) is committed by 2 MiB region at its first use (REKARINA_HEAP_COMMIT=all: "
+                   "whole)", (unsigned long long)(size >> 20));
+    }
+    if (size < heap_size) {
+        __atomic_store_n(&hz_size, size, __ATOMIC_RELEASE);   // the fault hook commits nothing above it from here on
+        decommit(L.heap.base + size, heap_size - size, "heap");
+        for (uint64_t r = size >> HZ_SHIFT; r < (heap_size + (1ull << HZ_SHIFT) - 1) >> HZ_SHIFT; r++)
+            if (__atomic_exchange_n(&hz_made[r], 0, __ATOMIC_ACQ_REL)) plat_dec64(&hz_regions);
+    }
     heap_size = size;
+    __atomic_store_n(&hz_size, size, __ATOMIC_RELEASE);
     plat_mutex_unlock(&lock);
     if (addr) *addr = L.heap.base;
     return R_OK;
@@ -1180,4 +1273,180 @@ void mem_kernel_free(void *p, uint64_t size) {
     f->next = kfree_list[k];
     kfree_list[k] = f;
     plat_mutex_unlock(&klock);
+}
+
+// ---- Cold memory given back (REKARINA_COLD_TRIM=auto|1|0, REKARINA_COLD_TRIM_MB; Windows)
+// The game holds far more memory than it uses at any moment. Standing in the Market as a 16 GB PC with a 4 GB card
+// would run it (1080p), the process's working set was 9,789 MiB; emptied whole from outside, 747 MiB of it had come
+// back after 40 s and no frame showed the emptying (2026-11-25). The rest is the heap's and the pools' data of what
+// is loaded: every model, sound and texture source of the map, read once when it loaded (a texture's bytes went to
+// the card then). Windows takes such pages only when the PC has run out, and then from every program at once while
+// the next map waits for the page file: a 16 GB laptop sat at 15.0 to 15.3 of 15.4 GB with frames of 27 to 122 ms in
+// play and of half a second at the title (2.0.0-rc.5).
+// So while the PC is short of memory (under a quarter of it, 4 GiB at most, available; until half as much again is)
+// a thread takes resident memory out of the working set (plat_mem_trim: contents kept, the system writes the pages
+// to the page file when it likes and has them to hand out from then on; a page that is used after all comes back at
+// that touch, from memory). Two kinds, and nothing a frame reads while the game is played:
+// - Texture storage, every 2 s: the pools the texture code alone reads (vk_mem_cold_pools), 256 MiB a pass. One that
+//   came back (a texture made again from its source) waits twice as long each time.
+// - Everything, once when a loading screen comes up: the heap and the alias region in 2 MiB pieces. What the
+//   loading and the game's own threads use comes back behind the screen; the pieces seen back within 20 s are the
+//   ones in use and sit out the next 2, 4, 8... loading screens, so the working core settles and is left alone.
+// The first form of this walked all of it every 2 s in play and cost 5 to 9 % of the frame rate with frames over 25 ms
+// three to five times as many (the Market and the field, 2026-11-26): pieces a frame reads were taken again and
+// again. Nothing here changes what any page holds.
+// REKARINA_COLD_TRIM=auto (the default since 2.0.0-rc.6, on the owner's word: the testers with 16 GB are who can say
+// what it gives): by the line above; pools: the texture storage alone, by the line; 1: always, a test on a PC with
+// room; 0: never; REKARINA_COLD_TRIM_MB: the line. What it frees is measured: as a 16 GB PC the
+// process's working set in the Market was 4.7 to 4.9 GiB against 9.8, the heap's resident part 1.4 GiB against 4.1
+// and the alias region's 0.45 against 2.7 (2,646 MiB of texture storage taken in play, twelve pools came back).
+// What it costs is not: three stays of one pair read 75.7 / 81.1 / 79.9 fps against 79.3 / 88.3 / 75.1 with 11 / 7 /
+// 30 frames over 25 ms against 8 / 1 / 16 on a PC whose two runs without it differed by more than that, and a PC
+// that is really short of memory, where the gain would show, is not one a run here can stand in for.
+#define COLD_CHUNK (2ull << 20)
+#define COLD_TICK_MS 250
+#define COLD_PASS_TICKS 8         // the pools' pass and the look at what came back: every 2 s
+#define COLD_POOL_MB 256          // texture storage taken a pass
+#define COLD_WATCH 10             // passes after a loading screen's sweep in which a piece back in use is seen
+#define COLD_BACK_MAX 6
+#define COLD_POOLS 8192
+static volatile int cold_stop;
+__attribute__((weak)) uint32_t vk_mem_cold_pools(uint64_t *lo, uint64_t *size, uint32_t max) {
+    (void)lo, (void)size, (void)max;
+    return 0;
+}
+
+// [a, a + n): whole, or run by run of its resident pages when it has holes (512 pages at most)
+static void cold_take(uint64_t a, uint64_t n) {
+    if (plat_mem_trim(a, n) || n > COLD_CHUNK) return;
+    static uint64_t pg[512];
+    static uint8_t in[512];
+    uint32_t k = (uint32_t)(n >> 12);
+    for (uint32_t i = 0; i < k; i++) pg[i] = a + ((uint64_t)i << 12);
+    if (!plat_mem_resident(pg, k, in)) return;
+    for (uint32_t i = 0; i < k;) {
+        if (!in[i]) { i++; continue; }
+        uint32_t j = i;
+        while (j < k && in[j]) j++;
+        plat_mem_trim(pg[i], (uint64_t)(j - i) << 12);
+        i = j;
+    }
+}
+
+typedef struct { uint64_t lo; uint32_t due; uint8_t st, back; } ColdPool;   // by the pool's address (open addressing)
+
+static void cold_main(void *arg) {
+    (void)arg;
+    plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
+    const char *e = cfg_get("REKARINA_COLD_TRIM"), *lm = cfg_get("REKARINA_COLD_TRIM_MB");
+    int force = e && *e == '1', pools_only = e && *e == 'p', active = 0, said = 0, was_loading = 0, watch = 0;
+    uint32_t nheap = (uint32_t)(L.heap.size / COLD_CHUNK), nall = nheap + (uint32_t)(L.alias.size / COLD_CHUNK);
+    uint8_t *st = calloc(nall, 1), *back = calloc(nall, 1), *got = malloc((size_t)nall * 2);
+    uint32_t *due = calloc(nall, sizeof *due), *who = malloc((size_t)nall * 2 * sizeof *who);
+    uint64_t *pg = malloc((size_t)nall * 2 * sizeof *pg);
+    ColdPool *ht = calloc(COLD_POOLS * 2, sizeof *ht);
+    uint64_t *plo = malloc(COLD_POOLS * sizeof *plo), *psz = malloc(COLD_POOLS * sizeof *psz);
+    if (!st || !back || !got || !due || !who || !pg || !ht || !plo || !psz) return;
+    uint64_t sweep_mb = 0, pool_mb = 0, returned = 0, pool_returned = 0;
+    uint32_t sweeps = 0, pass = 0, ht_n = 0;
+    float used = 0, total = 0, proc = 0;
+    for (uint32_t tick = 1; !cold_stop; tick++) {
+        plat_sleep_ms(COLD_TICK_MS);
+        int do_pass = tick % COLD_PASS_TICKS == 0;
+        if (do_pass) {
+            plat_mem_info(&used, &total, &proc);
+            if (total <= 0 || used < 0) continue;
+            float line = lm && *lm ? (float)atof(lm) : total / 4 < 4096 ? total / 4 : 4096;
+            int was = active;
+            active = force || total - used < line * (was ? 1.5f : 1.0f);
+            if (active != was && said < 16) {
+                said++;
+                rt_log("mem: cold memory %s: the PC has %.0f of %.0f MiB in use, this process %.0f MiB of it (the line: "
+                       "under %.0f MiB available); taken so far: texture storage %llu MiB, at %u loading screens %llu MiB "
+                       "(REKARINA_COLD_TRIM)", active ? "is given back from here on" : "stays again", used, total, proc,
+                       line, (unsigned long long)pool_mb, sweeps, (unsigned long long)sweep_mb);
+            }
+            pass++;
+        }
+        int loading = perf_scene_frames_ago() >= 30;
+        int edge = loading && !was_loading && !pools_only;
+        was_loading = loading;
+        if (!active) continue;
+        if (edge || (do_pass && watch)) {
+            // two sample pages of each piece: the heap up to its size, the alias region where a sample is mapped
+            uint32_t n = 0;
+            uint64_t hs = heap_size / COLD_CHUNK;
+            for (uint32_t c = 0; c < nheap && c < hs; c++)
+                for (uint32_t k = 0; k < 2; k++) who[n] = c, pg[n++] = L.heap.base + c * COLD_CHUNK + ((128ull + 256 * k) << 12);
+            for (uint32_t c = 0; c < nall - nheap; c++)
+                for (uint32_t k = 0; k < 2; k++) {
+                    uint64_t p = (uint64_t)c * 512 + 128 + 256 * k;
+                    if (alias_pages[p]) who[n] = nheap + c, pg[n++] = L.alias.base + (p << 12);
+                }
+            if (n && !plat_mem_resident(pg, n, got)) {
+                rt_log("mem: cold memory: the working set cannot be asked here; nothing is given back");
+                return;
+            }
+            if (edge) sweeps++, watch = COLD_WATCH;
+            else watch--;
+            for (uint32_t i = 0; i < n;) {
+                uint32_t c = who[i], r = 0;
+                for (; i < n && who[i] == c; i++) r += got[i];
+                if (st[c] && r) {   // taken at a sweep and here again: in use
+                    st[c] = 0, returned++;
+                    back[c] = back[c] < 3 ? 3 : back[c] < COLD_BACK_MAX ? back[c] + 1 : back[c];   // 8, 16, 32, 64 sweeps
+                    due[c] = sweeps + (1u << back[c]);
+                }
+                if (!edge || !r || sweeps < due[c]) continue;
+                cold_take(c < nheap ? L.heap.base + c * COLD_CHUNK : L.alias.base + (uint64_t)(c - nheap) * COLD_CHUNK, COLD_CHUNK);
+                st[c] = 1, sweep_mb += 2;
+            }
+            if (!watch)   // what stayed out is cold and done with: only a piece seen back counts as in use
+                for (uint32_t c = 0; c < nall; c++) st[c] = 0;
+        }
+        if (do_pass && !loading) {
+            uint32_t np = vk_mem_cold_pools(plo, psz, COLD_POOLS), n = 0;
+            for (uint32_t i = 0; i < np; i++) {
+                uint64_t a = (plo[i] + 0xfff) & ~0xfffull, b = (plo[i] + psz[i]) & ~0xfffull;
+                plo[i] = a, psz[i] = b > a ? b - a : 0;
+                pg[n++] = a, pg[n++] = a + ((psz[i] / 2) & ~0xfffull);
+            }
+            if (np && plat_mem_resident(pg, n, got)) {
+                uint64_t left = (uint64_t)COLD_POOL_MB << 20;
+                for (uint32_t i = 0; i < np && left; i++) {
+                    if (!psz[i]) continue;
+                    uint32_t h = (uint32_t)((plo[i] >> 12) * 0x9E3779B1u) & (COLD_POOLS * 2 - 1);
+                    while (ht[h].lo && ht[h].lo != plo[i]) h = (h + 1) & (COLD_POOLS * 2 - 1);
+                    if (!ht[h].lo) {
+                        if (ht_n >= COLD_POOLS) continue;   // the table full: the pools it knows
+                        ht[h].lo = plo[i], ht_n++;
+                    }
+                    int r = got[2 * i] || got[2 * i + 1];
+                    if (ht[h].st && r) {
+                        ht[h].st = 0, pool_returned++;
+                        if (ht[h].back < COLD_BACK_MAX + 3) ht[h].back++;
+                        ht[h].due = pass + (2u << ht[h].back);
+                    }
+                    if (!r || pass < ht[h].due) continue;
+                    for (uint64_t a = plo[i]; a < plo[i] + psz[i]; a += COLD_CHUNK)
+                        cold_take(a, plo[i] + psz[i] - a < COLD_CHUNK ? plo[i] + psz[i] - a : COLD_CHUNK);
+                    ht[h].st = 1, pool_mb += psz[i] >> 20, left = left > psz[i] ? left - psz[i] : 0;
+                }
+            }
+        }
+        if (do_pass && pass % ((rt_trace & RT_TRACE_PERF) ? 15 : 300) == 0)
+            rt_log("mem: cold memory: texture storage %llu MiB taken (%llu pools came back), at %u loading screens %llu MiB "
+                   "(%llu pieces came back); the PC %.0f of %.0f MiB in use, this process %.0f MiB",
+                   (unsigned long long)pool_mb, (unsigned long long)pool_returned, sweeps, (unsigned long long)sweep_mb,
+                   (unsigned long long)returned, used, total, proc);
+    }
+}
+
+void mem_cold_start(void) {
+    const char *e = cfg_get("REKARINA_COLD_TRIM");
+    if (e && *e == '0') return;
+    uint64_t probe = (uint64_t)(uintptr_t)&cold_stop & ~0xfffull;
+    uint8_t in;
+    if (!plat_mem_resident(&probe, 1, &in)) return;   // a platform without the calls
+    plat_thread_spawn(cold_main, NULL, "cold memory", 0);
 }

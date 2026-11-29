@@ -15,6 +15,7 @@
 #include "fs.h"
 #include "gfx.h"
 #include "host.h"
+#include "mic.h"
 #include "ov.h"
 #include "platform/platform.h"
 
@@ -148,13 +149,16 @@ static void oe_display_version(Cpu *c) {   // void GetDisplayVersion(DisplayVers
 // main+0x336dd78 GetInputStreamFilledFrameCount, ReadInputStream). The host has no microphone. Until 1.2.2 it listed
 // none, so no stream was opened and every stream call answered for a stream that does not exist; with the option on
 // the game still froze when the instrument came out (player report 2026-11-19, on 1.2.2). Now there is one device of
-// each kind, as a console always has, and their streams record silence at their own rate, so the game listens as on
-// a console in a quiet room. REKARINA_MIC=none lists no device, as before (a test of the old way).
+// each kind, as a console always has. A started stream records from the PC's microphone (mic.c, REKARINA_MIC picks
+// it, the menu's Microphone row), so humming a song plays it as on the console; with the microphone off, or one that
+// does not open, it records silence at its own rate, and the game listens as on a console in a quiet room.
+// REKARINA_MIC=none lists no device, as before 1.2.2 (a test of the old way).
 #define R_AUDIO_NO_INPUT (153u | 1u << 9)   // a failure of the audio module; the game tests these results for zero only
 enum { MIC_STREAMS = 4, MIC_STOPPED = 1, MIC_STARTED = 2 };
 #define MIC_MAGIC 0x52454b41ull   // "REKA": the high word of the handle in the stream's first word
 static struct {
-    int used, state, frame_bytes, rate;
+    int used, state, frame_bytes, rate, bytes, channels;
+    int cap;                   // the microphone's capture while started (mic.c), -1: silence
     int64_t capacity, taken;   // the frames the stream holds at most; the frames read or dropped since its start
     uint64_t since;            // plat_now_ns at its start
 } mic[MIC_STREAMS];
@@ -179,6 +183,11 @@ static int mic_slot(Cpu *c) {   // the stream in x0 as one of ours, -1 when it i
 }
 static int64_t mic_filled(int s) {   // holding mic_lock: the frames recorded and not read, the oldest overwritten
     if (mic[s].state != MIC_STARTED) return 0;
+    if (mic[s].cap >= 0) {   // the microphone: what it captured, the oldest dropped past the stream's size
+        int64_t have = mic_capture_available(mic[s].cap);
+        if (have > mic[s].capacity) mic_capture_drop(mic[s].cap, (int)(have - mic[s].capacity)), have = mic[s].capacity;
+        return have;
+    }
     int64_t made = (int64_t)((plat_now_ns() - mic[s].since) / 1000) * mic[s].rate / 1000000;
     if (made - mic[s].taken > mic[s].capacity) mic[s].taken = made - mic[s].capacity;
     return made - mic[s].taken;
@@ -215,13 +224,13 @@ static void mic_open(Cpu *c, int at) {
     while (s < MIC_STREAMS && mic[s].used) s++;
     if (s < MIC_STREAMS) {
         mic[s].used = 1, mic[s].state = MIC_STOPPED, mic[s].frame_bytes = bytes * channels, mic[s].rate = rate;
+        mic[s].bytes = bytes, mic[s].channels = channels, mic[s].cap = -1;
         mic[s].capacity = frames > 0 ? frames : rate / 10, mic[s].taken = 0, mic[s].since = 0;
         *stream = MIC_MAGIC << 32 | (uint64_t)s;
     }
     plat_mutex_unlock(&mic_lock);
     if (s == MIC_STREAMS) { ret_x(c, R_AUDIO_NO_INPUT); return; }
-    rt_log("audio input: stream %d of silence: %d channel(s) of %d bytes at %d Hz, %d frames held", s, channels, bytes,
-           rate, frames);
+    rt_log("audio input: stream %d: %d channel(s) of %d bytes at %d Hz, %d frames held", s, channels, bytes, rate, frames);
     ret_x(c, 0);
 }
 static void audin_open(Cpu *c) { mic_open(c, 1); }
@@ -230,25 +239,45 @@ static void audin_start(Cpu *c) {   // Result StartInputStream(InputStreamType *
     int s = mic_slot(c);
     audin_log("StartInputStream");
     if (s < 0) { ret_x(c, R_AUDIO_NO_INPUT); return; }
+    int open_now = 0;
     plat_mutex_lock(&mic_lock);
-    if (mic[s].state != MIC_STARTED) mic[s].state = MIC_STARTED, mic[s].since = plat_now_ns(), mic[s].taken = 0;
+    if (mic[s].state != MIC_STARTED)
+        mic[s].state = MIC_STARTED, mic[s].since = plat_now_ns(), mic[s].taken = 0, open_now = mic[s].cap < 0;
     plat_mutex_unlock(&mic_lock);
+    if (open_now) {   // the microphone opens as the game starts to listen (outside the lock: a device can take a while)
+        int h = mic_capture_open(mic[s].rate, mic[s].channels, mic[s].bytes);
+        plat_mutex_lock(&mic_lock);
+        if (h >= 0 && mic[s].used && mic[s].state == MIC_STARTED && mic[s].cap < 0) mic[s].cap = h, h = -1;
+        plat_mutex_unlock(&mic_lock);
+        if (h >= 0) mic_capture_close(h);   // stopped or closed meanwhile
+    }
     ret_x(c, 0);
+}
+static void mic_release(int s) {   // the stream's microphone closes (the game stopped listening)
+    plat_mutex_lock(&mic_lock);
+    int h = mic[s].cap;
+    mic[s].cap = -1;
+    plat_mutex_unlock(&mic_lock);
+    if (h >= 0) mic_capture_close(h);
 }
 static void audin_stop(Cpu *c) {   // void StopInputStream(InputStreamType *)
     int s = mic_slot(c);
-    if (s >= 0) mic[s].state = MIC_STOPPED;
+    if (s < 0) return;
+    mic[s].state = MIC_STOPPED;
+    mic_release(s);
 }
 static void audin_purge(Cpu *c) {   // void PurgeInputStream(InputStreamType *): what it holds is dropped
     int s = mic_slot(c);
     if (s < 0) return;
     plat_mutex_lock(&mic_lock);
-    mic[s].taken += mic_filled(s);
+    if (mic[s].cap >= 0) mic_capture_drop(mic[s].cap, mic_capture_available(mic[s].cap));
+    else mic[s].taken += mic_filled(s);
     plat_mutex_unlock(&mic_lock);
 }
 static void audin_close(Cpu *c) {   // void CloseInputStream(InputStreamType *)
     int s = mic_slot(c);
     if (s < 0) return;
+    mic_release(s);
     mic[s].used = 0;
     *(uint64_t *)arg_p(c, 0) = 0;
 }
@@ -264,7 +293,7 @@ static void audin_filled(Cpu *c) {   // int GetInputStreamFilledFrameCount(const
     plat_mutex_unlock(&mic_lock);
     ret_x(c, (uint64_t)n);
 }
-static void audin_read(Cpu *c) {   // int ReadInputStream(InputStreamType *, void *buffer, int frames): silence
+static void audin_read(Cpu *c) {   // int ReadInputStream(InputStreamType *, void *buffer, int frames)
     int s = mic_slot(c);
     uint8_t *out = arg_p(c, 1);
     int want = (int)arg_x(c, 2);
@@ -272,9 +301,11 @@ static void audin_read(Cpu *c) {   // int ReadInputStream(InputStreamType *, voi
     plat_mutex_lock(&mic_lock);
     int64_t n = mic_filled(s);
     if (n > want) n = want;
-    mic[s].taken += n;
+    int real = mic[s].cap >= 0;
+    if (real) n = mic_capture_read(mic[s].cap, out, (int)n);   // the microphone's sound
+    else mic[s].taken += n;
     plat_mutex_unlock(&mic_lock);
-    memset(out, 0, (size_t)n * (size_t)mic[s].frame_bytes);
+    if (!real) memset(out, 0, (size_t)n * (size_t)mic[s].frame_bytes);   // silence
     ret_x(c, (uint64_t)n);
 }
 // InputStreamStatistics GetInputStreamStatistics(InputStreamType *, bool reset): three 64-bit counts, returned in

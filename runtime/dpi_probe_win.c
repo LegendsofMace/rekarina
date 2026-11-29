@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "host.h"
+#include "ui/menu.h"
 
 static const char *awareness_name(DPI_AWARENESS_CONTEXT ctx) {
     if (AreDpiAwarenessContextsEqual(ctx, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return "per-monitor aware v2";
@@ -28,6 +29,11 @@ int probe_dpi(void) {
                mi.rcMonitor.bottom - mi.rcMonitor.top, mi.rcMonitor.left, mi.rcMonitor.top, GetSystemMetrics(SM_CXSCREEN),
                GetSystemMetrics(SM_CYSCREEN));
     int ok = AreDpiAwarenessContextsEqual(ctx, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && have;
+    // what widescreen.c reads at start for a fullscreen "window" picture, before the window exists: the primary monitor
+    // (unknown there until 2.0, so such a start drew the game's 16:9)
+    int ww = 0, wh = 0, known = gfx_window_monitor_size(&ww, &wh);
+    printf("dpi: the monitor's size before a window exists: %s %dx%d\n", known ? "known," : "UNKNOWN", ww, wh);
+    ok = ok && known && ww == mi.rcMonitor.right - mi.rcMonitor.left && wh == mi.rcMonitor.bottom - mi.rcMonitor.top;
     printf("probe-dpi: %s\n", ok ? "PASS" : "FAIL (the process is not per-monitor aware v2)");
     return ok ? 0 : 1;
 }

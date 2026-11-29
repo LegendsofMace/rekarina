@@ -123,6 +123,16 @@ uint64_t plat_now_ns(void);               // monotonic, high resolution, arbitra
 uint64_t plat_counter(void);              // the OS's raw monotonic counter (QPC on Windows), plat_counter_hz per second
 uint64_t plat_counter_hz(void);
 int plat_power_full(void);                // opts out of power throttling; 0 when the OS has no such control
+// A soft minimum for the process's working set of mb MiB (Windows: trimmed below it only when memory is critically
+// short); 1 when set, 0 when refused or the OS has no such control (*err: the system's error code, 0 if none).
+int plat_ws_floor(uint64_t mb, unsigned long *err);
+// Cold memory (memory.c "Cold memory given back"). plat_mem_resident: for each of n page addresses whether the page is
+// in the process's working set (out[i] 1 or 0); 0 when that cannot be asked (Linux). plat_mem_trim: the committed
+// pages of [addr, addr + n) leave the working set: they keep their contents and come back at their next use, from
+// memory while the system has not given the page to something else; 1 when the range was taken whole, 0 when it has
+// a page that is not committed (nothing is taken then) or the platform has no such call.
+int plat_mem_resident(const uint64_t *pages, uint32_t n, uint8_t *out);
+int plat_mem_trim(uint64_t addr, uint64_t n);
 void plat_timer_1ms(void);                // asks the OS for timed waits accurate to 1 ms or better (call before threads)
 // t * num / den for a fixed num / den without a 128-bit division per call (__udivti3 took 5% of the game's running
 // samples through plat_now_ns and rt_ticks): t * q + (t * f >> 64) with q = num / den and f = (num % den) * 2^64 / den.
@@ -261,6 +271,9 @@ int plat_mem_back(uint64_t addr, uint64_t n, int (*place)(void *ctx), void *ctx)
 // after the copy and must leave [addr, addr + n) mapped (a placed map's unmap with the reserve bit does). Protections
 // set meanwhile (plat_mem_protect) are kept. 0 and unchanged when release fails or a page is not backed.
 int plat_mem_unback(uint64_t addr, uint64_t n, int (*release)(void *ctx), void *ctx);
+// Linux: driver-backed pages opened by whole runs and closings that failed, both at the process's limit of memory
+// mappings (linux.c bk_open_wide). Not on Windows.
+void plat_mem_map_limit_events(uint64_t *wide_opens, uint64_t *close_fails);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));
@@ -268,6 +281,11 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr));
 // and the faulting instruction's offset in the executable (~0 outside it); 1 retries the access. Registered last,
 // so it runs before the write hook above and the crash handler.
 void plat_mem_access_hook(int (*fn)(uint64_t addr, int kind, uint64_t rva));
+// A read or write that faulted at addr goes to fn (a page left reserved to be committed at its first use); fn returns 1
+// when it committed the page and the access should run again. Registered after the write hook, so it runs before that
+// one and the crash handler; an access hook registered later runs first and passes a reserved page on. 1 when the
+// platform installed it, 0 when it has no such hook (the caller then commits up front). One hook per process.
+int plat_mem_commit_hook(int (*fn)(uint64_t addr));
 // Starts this program again with the same arguments and ends this process with the new one's exit code (Windows), or
 // replaces this process with it (Linux). Environment changes made before the call are passed on.
 _Noreturn void plat_reexec(void);
@@ -301,6 +319,9 @@ void plat_aligned_free(void *p);
 
 // ---- process
 _Noreturn void plat_exit(int code);       // ends the process at once: other threads stop, no atexit handlers run
+// ends the process from any thread without the libraries' own ends (DLL detach): what plat_exit runs may wait on a
+// thread that never comes back (TerminateProcess on Windows, _exit on Linux)
+_Noreturn void plat_terminate(int code);
 int plat_setenv(const char *name, const char *value);    // value NULL removes it; 1 on success
 uint32_t plat_process_id(void);
 // CPU time of the process since it started (user and kernel), and wall time since it started, in ns; 0 when unknown.
@@ -348,6 +369,14 @@ static inline int64_t plat_ftell64(FILE *f) { return (int64_t)ftello(f); }
 void plat_file_delete(const char *path);
 int plat_file_truncate(const char *path, uint64_t size);  // 1 on success
 int64_t plat_file_size(const char *path);                 // bytes of a file, -1 when missing or unreadable
+// When the file was made and last written, in seconds since 1970 (UTC); 0 when unknown.
+int plat_file_times(const char *path, int64_t *created, int64_t *written);
+// What the system recorded from `since` (seconds since 1970, UTC) on that explains a program that stopped without a
+// word: on Windows its event logs' application errors and hangs of the exe named exe (Application 1000, 1002), Windows
+// Error Reporting's records of them and of kernel events such as a display driver's reset (1001), display driver
+// resets (Display 4101, nvlddmkm, amdkmdag), stop errors (BugCheck 1001) and unexpected restarts (Kernel-Power 41,
+// EventLog 6008). One line per event into out, at most max of them; returns the count (0 elsewhere or when none).
+int plat_os_events(int64_t since, const char *exe, char *out, size_t size, int max);
 int plat_file_set_readonly(const char *path, int on);     // sets or clears the read-only attribute; 1 on success
 // A file that only grows and other processes may read meanwhile: each write lands whole at its end, from any thread,
 // and reaches the file even if the process dies right after (no user-space buffer, no flush to the disk).
@@ -409,6 +438,9 @@ int plat_fs_list(const char *dir, int (*cb)(const char *name, int kind, uint64_t
 // An existing file for reading and, with write, writing; *err (may be NULL) gets the reason on failure.
 PlatFile *plat_fs_open(const char *path, int write, int *err);
 PlatFile *plat_fs_create(const char *path, int *err);     // a new file for writing; PLAT_FS_EXISTS when there
+// A file for reading and writing that no other process may write while this handle is open (others may read it),
+// created when missing; PLAT_FS_BUSY when another process has it open for writing (on Linux: holds its lock).
+PlatFile *plat_fs_open_sole(const char *path, int *err);
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off);   // bytes written, -1 on error
 int plat_file_set_size(PlatFile *f, uint64_t size);       // PLAT_FS_*
 int plat_file_fsync(PlatFile *f);                         // the file's data to the disk; 1 on success
@@ -443,6 +475,7 @@ uint32_t plat_thread_id(void);                            // id of the calling t
 int plat_font_path(const char *lang, char *out, size_t cap);
 // The operating system and its build ("Windows 10.0.28000") into out; 0 when unknown.
 int plat_os_version(char *out, size_t cap);
+int plat_gpu_scheduling(void);   // Windows' hardware-accelerated GPU scheduling: 1 on, 0 off, -1 not set or not Windows
 int plat_machine_name(char *out, size_t cap);            // the firmware's product name (SMBIOS, DMI); 0: unknown
 int plat_is_wine(void);                                   // 1 when the Windows build runs under Wine; 0 elsewhere
 // The file the process's stderr (the log) goes to, as a UTF-8 path; 0 when stderr is not a file (a console, a pipe).

@@ -160,18 +160,47 @@ static uint32_t next_nonce(void) {
     return (uint32_t)plat_inc32(&n);
 }
 
+// OoT: the status's first line (oot_place_names.c: the place in the game's own words and the hero's age); 0 none.
+__attribute__((weak)) int oot_place_status(char *out, size_t n) { (void)out, (void)n; return 0; }
+
+// s as a JSON string body (quotes, backslashes and control bytes escaped; UTF-8 as it is) into out; 0 if it did not fit.
+static int json_text(char *out, size_t cap, const char *s) {
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (o + 7 >= cap) return 0;
+        if (*p == '"' || *p == '\\') out[o++] = '\\', out[o++] = (char)*p;
+        else if (*p < 0x20) o += (size_t)snprintf(out + o, cap - o, "\\u%04x", *p);
+        else out[o++] = (char)*p;
+    }
+    out[o] = 0;
+    return 1;
+}
+
 // The activity as one SET_ACTIVITY frame: the process's start as the timestamp Discord counts the elapsed time from,
-// and the application's art asset with the port's name as its hover text. Discord shows the application's name as
-// "Playing <name>"; no details or state line is sent. 1 when the client answered (a slow answer that ran out of the
-// 2 s read is fine: the next drain takes it), 0 when the connection broke. *accepted: 1 when the answer is the
-// client's SET_ACTIVITY reply, 0 for an ERROR event (its message logged), -1 when no answer was read.
-static int send_activity(PlatIpc *p, const char *image, int *accepted) {
-    char json[512];
+// the application's art asset with the port's name as its hover text, and, in OoT while the hero is in play, a first
+// line with the place in the game's own words and his age ("details") and a second with his hearts ("state"; the
+// owner's choice, 2026-11-24, as another port of the game shows them). Discord shows the application's name as
+// "Playing <name>". 1 when the client answered (a slow
+// answer that ran out of the 2 s read is fine: the next drain takes it), 0 when the connection broke. *accepted: 1
+// when the answer is the client's SET_ACTIVITY reply, 0 for an ERROR event (its message logged), -1 when no answer
+// was read.
+static int send_activity(PlatIpc *p, const char *image, const char *details, int *accepted) {
+    char json[1400], esc[400] = "", line[900] = "", first[200] = "";
     uint64_t start = (plat_unix_time_ns() - plat_process_uptime_ns()) / 1000000000ull;
+    // details holds the first line and, after a '\n', the second ("state": the hero's hearts)
+    const char *nl = details ? strchr(details, '\n') : NULL;
+    snprintf(first, sizeof first, "%.*s", details ? (int)(nl ? (size_t)(nl - details) : strlen(details)) : 0,
+             details ? details : "");
+    if (strlen(first) >= 2 && json_text(esc, sizeof esc, first))   // (Discord takes 2 to 128 letters)
+        snprintf(line, sizeof line, "\"details\":\"%s\",", esc);
+    if (nl && strlen(nl + 1) >= 2 && json_text(esc, sizeof esc, nl + 1)) {
+        size_t o = strlen(line);
+        snprintf(line + o, sizeof line - o, "\"state\":\"%s\",", esc);
+    }
     snprintf(json, sizeof json,
-             "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"%u\",\"args\":{\"pid\":%lu,\"activity\":{\"timestamps\":"
+             "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"%u\",\"args\":{\"pid\":%lu,\"activity\":{%s\"timestamps\":"
              "{\"start\":%llu},\"assets\":{\"large_image\":\"%s\",\"large_text\":\"" RT_PORT_NAME "\"}}}}",
-             next_nonce(), (unsigned long)plat_process_id(), (unsigned long long)start, image);
+             next_nonce(), (unsigned long)plat_process_id(), line, (unsigned long long)start, image);
     *accepted = -1;
     if (!write_frame(p, OP_FRAME, json)) return 0;
     uint32_t op = 0;
@@ -198,8 +227,9 @@ static void discord_main(void *arg) {
     read_setting("REKARINA_DISCORD_APP_ID", app_id, sizeof app_id, valid_app_id);
     read_setting("REKARINA_DISCORD_IMAGE", image, sizeof image, valid_image_key);
     PlatIpc *ipc = NULL;
-    uint64_t retry_at = 0, send_at = 0;
+    uint64_t retry_at = 0, send_at = 0, sent_ms = 0;
     int said_no_client = 0;
+    char details[160] = "", sent[160] = "";
     for (;;) {
         unsigned v = cfg_version();
         if (v != seen) {   // the settings changed (the menu writes them): pick the new ones up at once
@@ -227,9 +257,21 @@ static void discord_main(void *arg) {
                 said_no_client = 0;
             }
         }
+        // the place and hearts lines: a change goes out at once, but not sooner than 15 s after the last send (Discord
+        // takes about five activity updates in 20 s)
+        if (!oot_place_status(details, sizeof details)) details[0] = 0;
+        if (ipc && send_at && strcmp(details, sent) && plat_now_ms() >= sent_ms + 15000) send_at = plat_now_ms();
         if (ipc && plat_now_ms() >= send_at) {
             int accepted;
-            if (send_activity(ipc, image, &accepted)) {
+            if (send_activity(ipc, image, details, &accepted)) {
+                // the log gets the lines when the first (the place) changes, not each change of the hearts
+                size_t a = strcspn(details, "\n"), b = strcspn(sent, "\n");
+                if (accepted == 1 && (a != b || strncmp(details, sent, a))) {
+                    const char *nl = strchr(details, '\n');
+                    rt_log("discord: the status now shows \"%.*s\"%s%s%s", (int)a, details, nl ? " and \"" : "",
+                           nl ? nl + 1 : "", nl ? "\"" : "");
+                }
+                snprintf(sent, sizeof sent, "%s", details), sent_ms = plat_now_ms();
                 if (accepted == 1 && !send_at)   // the first send of a connection: the log says the status is shown
                     rt_log("discord: the client accepted the activity: \"Playing " RT_PORT_NAME "\" with the play time");
                 send_at = plat_now_ms() + 60000;
@@ -263,7 +305,8 @@ int probe_discord(void) {
     }
     fprintf(stderr, "discord: connected (app %s)\n", app_id);
     int accepted;
-    CHECK(send_activity(p, image, &accepted), "SET_ACTIVITY written and answered");
+    CHECK(send_activity(p, image, "Probe - Child\n\xe2\x9d\xa4\xef\xb8\x8f 3\xc2\xbe/4", &accepted),
+          "SET_ACTIVITY written and answered");
     CHECK(accepted == 1, "the client accepted the activity (its SET_ACTIVITY reply, no ERROR event)");
     fprintf(stderr, "discord: activity set; the status shows it for ten seconds, then the connection closes\n");
     plat_sleep_ms(10000);

@@ -83,6 +83,9 @@ class UpdateCostTest(unittest.TestCase):
         shaders = next(i for n, _, i, _ in uc.STEPS if n == 'shaders')
         want = {f'tools/{n}' for n in oot.SHADER_TOOLS} | {f'tools/data/{n}' for n in oot.SHADER_DATA}
         self.assertTrue(want <= set(shaders), want - set(shaders))
+        prompts = next(i for n, _, i, _ in uc.STEPS if n == 'prompts')
+        want = {f'tools/{n}' for n in oot.Prompts.TOOLS + oot.Prompts.PAD_TOOLS}
+        self.assertEqual(want, set(prompts))
         lift = next(i for n, _, i, _ in uc.STEPS if n == 'lift')
         self.assertTrue({'recomp', 'tools/cheats.py', 'tools/exefs_patches.py'} <= set(lift))
 

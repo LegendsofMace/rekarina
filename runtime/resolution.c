@@ -380,11 +380,14 @@ void res_init(void) {
 
 // DLSS upscaling: textures are sampled for the output's resolution, not the scene's (NVIDIA's DLSS guide: a mip bias
 // of log2(render / output)), so their detail survives the scaling. 0 without a DLSS mode.
-float res_dlss_lod_bias(void) {
+float res_dlss_lod_bias(void) { return res_dlss_lod_bias_share(1.0f); }
+
+// The same with share (0..1) of the extra level: log2(render / output) + share * extra.
+float res_dlss_lod_bias_share(float share) {
     decide();
     static float extra = 1e9f;   // DEBUG-BIAS: REKARINA_DLSS_BIAS_EXTRA=<levels> on top (NVIDIA's guide subtracts one more)
     if (extra > 1e8f) { const char *e = cfg_get("REKARINA_DLSS_BIAS_EXTRA"); extra = e ? (float)atof(e) : -1.0f; }
-    return R.dlss_k ? (float)log2(R.dlss_k) + extra : 0.0f;
+    return R.dlss_k ? (float)log2(R.dlss_k) + share * extra : 0.0f;
 }
 
 // A DLSS mode that scales (REKARINA_DLSS quality ... ultra_performance); 0: the scene has the output's size (DLAA).
@@ -413,19 +416,23 @@ int res_wants_wide_overlay(const unsigned out[2]) {
 #define FOV_MAX 140
 void res_fov_live(void) {
     static int set = -2, shown = 100;
+    static double shown_vert = 1.0;
     if (set == -2) set = rt_patch_set("fov");
     int pct = cfg_int("REKARINA_FOV");
     pct = pct < FOV_MIN ? FOV_MIN : pct > FOV_MAX ? FOV_MAX : pct;
-    if (pct == shown) return;
-    shown = pct;
+    // a picture narrower than 16:9 widens the vertical angle as well (widescreen.c wide_fov_factor)
+    double vert = wide_fov_factor();
+    if (pct == shown && vert == shown_vert) return;
+    shown = pct, shown_vert = vert;
     if (set < 0) {
         rt_log("resolution: this game version has no field-of-view patch; REKARINA_FOV=%d does nothing", pct);
         return;
     }
-    float k = pct / 100.0f;
+    float k = (float)(pct / 100.0 * vert);
     memcpy((uint8_t *)rt_patch_page() + 60, &k, sizeof k);   // before the switch: a site that sees it on reads k
-    rt_patch_switch(set, pct != 100);
-    rt_log("resolution: field of view %d%% of the game's", pct);
+    rt_patch_switch(set, k != 1.0f);
+    rt_log("resolution: field of view %d%% of the game's%s (factor %.3f)", pct,
+           vert != 1.0 ? ", the vertical view widened for a picture narrower than 16:9" : "", k);
 }
 
 void res_wanted(unsigned out[2]) {

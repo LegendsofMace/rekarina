@@ -1,10 +1,15 @@
-"""Fold the loose files of a shader cache into <cache>/shader-cache.pack and delete them.
+"""Fold what the game translated into <cache>/shader-cache.pack, and delete it where it was.
 
-The translator writes four files per shader into the cache (runtime/gfx_shader.c): <key>.spv, <key>.res.json,
-<name>.use and in/<input id>.in, about 250,000 files after an install, which are slow to copy, back up, scan and sync.
-rekarina.exe reads the pack first and the loose files after it, and keeps writing new translations as loose files, so
-this tool can run again at any time the game is closed: it merges the existing pack with the loose files (a loose file
-wins over a packed one of the same name) and writes the pack anew. The installer runs it after preparing the shaders.
+Each translated shader is four files of the cache (runtime/gfx_shader.c): its .spv, .res.json, .use and in/*.in. Since
+2.0 the game appends them to one file, the store (shader-cache.added and its .idx, section "the store"), as Longshot and
+ReLink keep theirs; versions before wrote them as loose files, about 250,000 after an install (slow to copy, back up,
+scan and sync, and each one a slow file operation under Wine and Proton): <key>.spv, <key>.res.json, <name>.use and
+in/<input id>.in, in the cache itself or (2.0 before the store, and a second copy of the game on a folder whose store
+the first holds) in one folder per first byte of the name, <k>/ and in/<k>/. All of them are read.
+rekarina.exe reads the pack first, then the store, then the loose files, and keeps adding new translations, so this
+tool can run again at any time the game is closed: it merges the existing pack with the store and the loose files (a
+loose file wins over a stored one, both over a packed one of the same name), writes the pack anew and deletes the
+store and the loose files. The installer runs it after preparing the shaders.
 
 Layout, little-endian (gfx_shader.c, section "cache pack"): b'TKSPACK2', u32 count, u32 0, then count entries of 48
 bytes sorted by (kind, name): name (the 32 bytes the file name's 64 hex digits spell), u32 kind (low byte: 1 .spv,
@@ -26,7 +31,9 @@ import re
 import shutil
 import struct
 import sys
+import threading
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -40,6 +47,9 @@ MAGIC, MAGIC_PLAIN = b'TKSPACK2', b'TKSPACK1'
 PACK = 'shader-cache.pack'
 KINDS = {'.spv': 1, '.res.json': 2, '.use': 3, '.in': 4}
 NAME = re.compile(r'([0-9a-f]{64})(\.spv|\.res\.json|\.use|\.in)')
+SHARD = re.compile(r'[0-9a-f]{2}')   # a folder of loose files: the first byte of their names
+STORE, STORE_IDX = 'shader-cache.added', 'shader-cache.added.idx'   # the game's store (gfx_shader.c "the store")
+STORE_MAGIC = 0x41534b54   # "TKSA", a record's head
 USE_SIZE = 20     # gfx_shader.c use_store: magic, version, three masks
 ZSTD = 0x100      # in an entry's kind: the data is a zstd frame
 LEVEL = 3         # 400 MB/s a thread; level 19 gains a tenth for forty times the time
@@ -62,12 +72,26 @@ class Say:
             print(f'pack_shader_cache: {done} of {self.total} files', flush=True)
 
 
-def loose_files(cache):
-    """{(kind, name): path} of the cache's loose files; *.in only in in/."""
-    found = {}
-    for folder, kinds in ((cache, (1, 2, 3)), (cache / 'in', (4,))):
-        if not folder.is_dir():
+def loose_folders(cache):
+    """(folder, kinds it holds) of every place the game writes loose files: one folder per first byte of the name
+    (<cache>/<2 hex digits>, in/<2 hex digits>; runtime/gfx_shader.c, section "loose files"), each set before the
+    one folder of the versions before (<cache>, in/): a name loose in both is taken from its own folder, and a folder
+    comes before the one that holds it."""
+    out = []
+    for top, kinds in ((cache, (1, 2, 3)), (cache / 'in', (4,))):
+        if not top.is_dir():
             continue
+        with os.scandir(top) as it:
+            out += sorted((Path(e.path), kinds) for e in it if SHARD.fullmatch(e.name) and e.is_dir())
+        out.append((top, kinds))
+    return out
+
+
+def loose_files(cache):
+    """{(kind, name): [paths]} of the cache's loose files; *.in only under in/. A name can be loose in its folder and
+    in the one folder of before: both are folded in as one entry and both are removed."""
+    found = {}
+    for folder, kinds in loose_folders(cache):
         with os.scandir(folder) as it:
             for e in it:
                 m = NAME.fullmatch(e.name)
@@ -75,8 +99,63 @@ def loose_files(cache):
                     continue
                 kind = KINDS[m.group(2)]
                 if kind in kinds:
-                    found[(kind, bytes.fromhex(m.group(1)))] = Path(e.path)
+                    found.setdefault((kind, bytes.fromhex(m.group(1))), []).append(Path(e.path))
     return found
+
+
+class Store:
+    """The game's store of what it translated since the pack (runtime/gfx_shader.c, section "the store"): records of
+    a 48-byte head ("TKSA", the kind word as the pack's, the name, the stored size, the CRC-32 of the stored bytes) and
+    the bytes, in shader-cache.added; an entry per record (name, kind word, size, offset of the head) after a 16-byte
+    head in shader-cache.added.idx. entries: {(kind, name): (kind word, offset, size)}, a later record of a name
+    replacing an earlier one; read() gives a record's stored bytes, None when cut short or damaged (a crash)."""
+
+    def __init__(self, cache):
+        self.entries, self.f, self.lock = {}, None, threading.Lock()
+        self.paths = [cache / STORE, cache / STORE_IDX]
+        try:
+            ix = self.paths[1].read_bytes()
+            self.f = open(self.paths[0], 'rb')
+        except OSError:
+            return
+        if ix[:8] != b'TKSAIDX1':
+            return
+        size = os.fstat(self.f.fileno()).st_size
+        for o in range(16, len(ix) - 47, 48):
+            name, word, length, offset = struct.unpack_from('<32sIIQ', ix, o)
+            kind = word & 0xff
+            if 1 <= kind <= 4 and not word & ~(0xff | ZSTD) and offset + 48 + length <= size:
+                self.entries[(kind, name)] = (word, offset, length)
+
+    def read(self, key):
+        word, offset, length = self.entries[key]
+        with self.lock:
+            self.f.seek(offset)
+            rec = self.f.read(48 + length)
+        if len(rec) != 48 + length:
+            return None
+        magic, hword, hname, hsize, check = struct.unpack_from('<II32sII', rec)
+        body = rec[48:]
+        if (magic, hword, hname, hsize) != (STORE_MAGIC, word, key[1], length) or zlib.crc32(body) != check:
+            return None
+        if key[0] == 3 and (word & ZSTD or length != USE_SIZE):
+            return None
+        return word, body
+
+    def close(self):
+        if self.f:
+            self.f.close()
+            self.f = None
+
+    def remove(self):
+        """Both files deleted (the index first): False when the game holds them (it is running)."""
+        self.close()
+        try:
+            for path in reversed(self.paths):
+                path.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
 
 
 def read_pack(path):
@@ -158,27 +237,33 @@ def pack(cache, keep=False):
     out = cache / PACK
     packed, plain = read_pack(out)
     loose = loose_files(cache)
-    if not loose and not plain:
+    store = Store(cache)
+    if not loose and not store.entries and not plain:
+        store.close()
         # Nothing to fold in: every file of the cache is already in the pack, so writing it again copies the same
         # bytes over the same entries (and leaves a file system the old pack's blocks to release as well). The
         # installer runs this after every prepare. A pack of the layout before is written anew once, compressed.
         return len(packed), 0, 0, out.stat().st_size if out.is_file() else 0
-    keys = sorted(set(packed) | set(loose))
-    say = Say(len(keys) + (0 if keep else len(loose)))
+    keys = sorted(set(packed) | set(loose) | set(store.entries))
+    say = Say(len(keys) + (0 if keep else sum(len(v) for v in loose.values())))
     tmp = out.with_name(PACK + '.tmp')
-    index, written, skipped, offset = [], [], 0, 16 + 48 * len(keys)
+    index, written, skipped, offset, from_store = [], [], 0, 16 + 48 * len(keys), 0
     old = open(out, 'rb') if packed else None
 
     def one(key):
-        """(kind word, bytes, the loose file it came from or None) of a key, None when nothing valid holds it. The
+        """(kind word, bytes, the loose files it came from or None) of a key, None when nothing valid holds it. The
         packed copy is read by the writing thread (one handle): this gives its place instead of its bytes."""
-        if key in loose:   # a valid loose file, else the packed copy, else nothing
+        for path in loose.get(key, ()):   # a valid loose file, else the stored copy, else the packed one, else nothing
             try:
-                data = loose[key].read_bytes()
+                data = path.read_bytes()
             except OSError:
-                data = None
-            if data is not None and valid(key[0], data):
+                continue
+            if valid(key[0], data):
                 return stored(key[0], data) + (loose[key],)
+        if key in store.entries:
+            got = store.read(key)   # (as the store has it: compressed where the game compressed it)
+            if got is not None:
+                return got + ('store',)
         return packed.get(key)
 
     try:
@@ -203,8 +288,10 @@ def pack(cache, keep=False):
                         skipped += 1
                         continue
                     kind, data, source = g
-                    if source is not None:
-                        written.append(source)
+                    if source == 'store':
+                        from_store += 1
+                    elif source is not None:
+                        written += source
                     f.write(data)
                     index.append(struct.pack('<32sIIQ', key[1], kind, len(data), offset))
                     offset += len(data)
@@ -216,17 +303,27 @@ def pack(cache, keep=False):
     finally:
         if old:
             old.close()
+        store.close()
     os.replace(tmp, out)
     if not keep:
         for n, p in enumerate(written, 1):
             p.unlink(missing_ok=True)
             say(len(keys) + n)
         say(say.total, last=True)
+        if store.entries and not store.remove():
+            print(f'pack_shader_cache: {cache / STORE} is in use (is the game running?): left as it is, its files are '
+                  'in the pack too', flush=True)
         try:
-            (cache / 'in').rmdir()   # only when empty
+            (cache / 'work').rmdir()   # the game's folder for the translator's files while it is asked: only when empty
         except OSError:
             pass
-    return len(index), len(written), skipped, offset
+        for folder, _ in loose_folders(cache):   # in/'s folders before in/ itself; the cache stays
+            if folder != cache:
+                try:
+                    folder.rmdir()   # only when empty
+                except OSError:
+                    pass
+    return len(index), len(written) + from_store, skipped, offset
 
 
 def main():
@@ -246,7 +343,7 @@ def main():
             shutil.copy2(a.merge_from, a.cache / PACK)
             print(f'{a.cache / PACK}: copied from {a.merge_from}', flush=True)
     n, new, skipped, size = pack(a.cache, a.keep)
-    print(f'{a.cache / PACK}: {n} files, {size / 2**20:.0f} MiB ({new} loose files folded in'
+    print(f'{a.cache / PACK}: {n} files, {size / 2**20:.0f} MiB ({new} loose or stored files folded in'
           f'{", " + str(skipped) + " unreadable or empty skipped" if skipped else ""})', flush=True)
 
 

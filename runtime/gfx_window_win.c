@@ -258,9 +258,14 @@ static void refresh_rate_update(HWND h, int force) {
     hdr_mode_note(mon);
 }
 
+// Before the window exists (widescreen.c reads the shape for a fullscreen "window" picture at start): the primary
+// monitor, where a new window opens. That size was unknown before, and such a start drew the game's 16:9 (a player's
+// 2622x1206 screen, 2026-11-22).
 int gfx_window_monitor_size(int *w, int *h) {
     MONITORINFO mi = {sizeof mi};
-    if (!g_hwnd || !GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return 0;
+    HMONITOR mon = g_hwnd ? MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY)
+                          : MonitorFromPoint((POINT){0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    if (!mon || !GetMonitorInfoW(mon, &mi)) return 0;
     *w = mi.rcMonitor.right - mi.rcMonitor.left;
     *h = mi.rcMonitor.bottom - mi.rcMonitor.top;
     return 1;
@@ -269,12 +274,25 @@ int gfx_window_monitor_size(int *w, int *h) {
 static int g_presented;   // the first frame reached the swapchain (gfx_window_presented)
 void gfx_window_presented(void) { __atomic_store_n(&g_presented, 1, __ATOMIC_RELEASE); }
 
+// The Pause key (REKARINA_PAUSE_KEY: pause, the Pause/Break key, by default; f5, f6, f7 for keyboards without one;
+// none: off) as a virtual key; 0 when off. Read at each key press: the menu's row takes effect at once.
+static WPARAM pause_key_vk(void) {
+    const char *k = cfg_value("REKARINA_PAUSE_KEY");
+    return !strcmp(k, "pause") ? VK_PAUSE : !strcmp(k, "f5") ? VK_F5 : !strcmp(k, "f6") ? VK_F6 : !strcmp(k, "f7") ? VK_F7 : 0;
+}
+// The game paused or going on (kernel.c kern_pause_set, the window thread): the title says it, as the picture stands
+// still with the game's threads.
+void gfx_window_paused(int on) {
+    if (g_hwnd) SetWindowTextW(g_hwnd, on ? L"" RT_WINDOW_TITLE L" \x2014 Paused" : L"" RT_WINDOW_TITLE);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     LRESULT input_res;
     if (input_window_msg(h, m, w, l, &input_res)) return input_res;
     if (menu_window_msg(h, m, w, l, &input_res)) return input_res;
     switch (m) {
     case WM_KEYDOWN:
+        if (!(l & (1 << 30)) && w == pause_key_vk()) kern_pause_toggle(KERN_PAUSE_KEY);   // the game stops or goes on
         if (w == VK_F11 && !(l & (1 << 30))) {   // bit 30: auto-repeat
             input_cursor_suspend(1);
             toggle_fullscreen(h);

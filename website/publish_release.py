@@ -23,6 +23,14 @@ last. A version that is already on the download host is refused (--force replace
 The history keeps every published version's record as it was published: a version it holds with other files is
 refused before anything is uploaded, --force or not.
 
+A test build (the launcher's test channel, installer/update.py TEST_FEED) goes up with --channel test: its version
+is a release's numbers with a suffix (2.0.0-rc.1), it is made with --site-url https://dl.rekarina.dev/test, its files
+go to https://dl.rekarina.dev/test/<version>/, and the one site file written is public/releases/test.json, the list of
+test builds (the history's record shape, the newest first). latest.json, releases.json, the releases page, the front
+page and the /download redirect are not touched, so the stable channel and every older launcher never see it.
+--pull <version> with --channel test takes a test build off that list (its files stay on the host): launchers on the
+test channel stop offering it at once, and a player who has it goes back from the Versions page.
+
 --dry-run checks the folder and says what would happen. Without --deploy the site's files are changed and the
 deploy command is printed; with it the site is deployed at the end. --history-only adds a release that is already on
 the download host to the history and the releases page (its files are read back from the host first) and changes
@@ -40,6 +48,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 SITE = Path(__file__).resolve().parent
@@ -47,8 +56,11 @@ PUBLIC = SITE / 'public'
 SRC = SITE.parent
 BUCKET = 'rekarina-releases'
 DOWNLOADS = 'https://dl.rekarina.dev/releases'
+PREFIX = 'releases'                                   # the bucket's folder of DOWNLOADS
+TEST_DOWNLOADS, TEST_PREFIX = 'https://dl.rekarina.dev/test', 'test'
 HOME = 'https://rekarina.dev/'
 HISTORY = PUBLIC / 'releases' / 'releases.json'
+TEST_HISTORY = PUBLIC / 'releases' / 'test.json'
 RELEASES_PAGE = PUBLIC / 'releases' / 'index.html'
 REPO_RELEASES = 'https://git.rekarina.dev/rekarina/rekarina/releases'
 MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
@@ -74,16 +86,20 @@ def sha256(path):
     return h.hexdigest()
 
 
-def check(dist):
+def check(dist, test=False):
     """The release in the folder: its version, its files and their checksums; exits when it is not one the launchers
-    would take."""
+    would take, or a test build on the stable channel (test=False) or a release on the test channel."""
     record_path = dist / 'latest.json'
     if not record_path.is_file():
         fail(f'{record_path} is missing: make the release with --site-url {DOWNLOADS}')
     record = json.loads(record_path.read_text(encoding='utf-8'))
     version = str(record.get('tag_name', '')).lstrip('vV')
-    if not re.fullmatch(r'\d+(\.\d+)*', version):
+    if not re.fullmatch(r'\d+(\.\d+)*(-[0-9A-Za-z.]+)?', version):
         fail(f'latest.json names no version (tag_name {record.get("tag_name")!r})')
+    if test and '-' not in version:
+        fail(f'{version} is the number of a release: a test build has a suffix (2.0.0-rc.1)')
+    if not test and '-' in version:
+        fail(f'{version} is a test build: publish it with --channel test')
     names = ['Rekarina.exe', f'Rekarina-Setup-{version}-windows.zip', 'SHA256SUMS', 'SHA256SUMS.sig']
     for name in names:
         if not (dist / name).is_file():
@@ -154,7 +170,7 @@ def read_back(dist, version, names):
 def upload(dist, version, names):
     for name in names:
         suffix = Path(name).suffix if '.' in name else ''
-        wrangler('r2', 'object', 'put', f'{BUCKET}/releases/{version}/{name}', '--file', str(dist / name), '--remote',
+        wrangler('r2', 'object', 'put', f'{BUCKET}/{PREFIX}/{version}/{name}', '--file', str(dist / name), '--remote',
                  '--content-type', TYPES.get(suffix, 'application/octet-stream'),
                  '--cache-control', 'public, max-age=31536000, immutable')
     read_back(dist, version, names)
@@ -220,13 +236,25 @@ def markdown(text):
 
 
 def version_key(version):
-    return tuple(int(x) for x in version.split('.'))
+    """installer/update.py's order: the numbers, then a test build before its release."""
+    numbers, _, suffix = version.partition('-')
+    last = re.findall(r'\d+', suffix)
+    return tuple(int(x) for x in numbers.split('.')) + ((0, int(last[-1]) if last else 0) if suffix else (1, 0))
 
 
 def load_history(path=HISTORY):
     if not path.is_file():
         return []
     return json.loads(path.read_text(encoding='utf-8'))['releases']
+
+
+def write_test_history(history):
+    """public/releases/test.json: the test builds, the newest first (installer/update.py ask_test_releases)."""
+    TEST_HISTORY.parent.mkdir(exist_ok=True)
+    with open(TEST_HISTORY, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump({'releases': sorted(history, key=lambda e: version_key(e['version']), reverse=True)}, f, indent=1,
+                  ensure_ascii=False)
+        f.write('\n')
 
 
 def history_entry(dist, version, names, sums, record, day):
@@ -237,17 +265,27 @@ def history_entry(dist, version, names, sums, record, day):
             continue   # the signature is beside SHA256SUMS on the host; the page links what a player downloads
         files.append({'name': name, 'size': (dist / name).stat().st_size,
                       'sha256': sums.get(name) or sha256(dist / name)})
-    return {'version': version, 'date': day.isoformat(), 'notes': str(record.get('body') or ''), 'files': files}
+    entry = {'version': version, 'date': day.isoformat(), 'notes': str(record.get('body') or ''), 'files': files}
+    # The translator identity the setup archive brings (bin/rekarina_xlate.id): the launcher's Versions page
+    # (installer/update.py list_releases) tells by it whether going to this version prepares the shaders again.
+    try:
+        with zipfile.ZipFile(dist / f'Rekarina-Setup-{version}-windows.zip') as z:
+            member = next((n for n in z.namelist() if n.endswith('/bin/rekarina_xlate.id') or n == 'bin/rekarina_xlate.id'), None)
+            if member:
+                entry['xlate_id'] = z.read(member).decode('utf-8').strip()
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError):
+        pass
+    return entry
 
 
-def add_release(history, entry):
+def add_release(history, entry, list_name=HISTORY.name):
     """history with entry in it, and whether it was added. A version the history holds already keeps its record: the
     same files again change nothing (a run that stopped is run again), other files under that version are refused."""
     for old in history:
         if old['version'] == entry['version']:
             same = {f['name']: f['sha256'] for f in old['files']} == {f['name']: f['sha256'] for f in entry['files']}
             if not same:
-                raise ValueError(f'{entry["version"]} is in the history with other files ({HISTORY.name}): a published '
+                raise ValueError(f'{entry["version"]} is in the history with other files ({list_name}): a published '
                                  f'version keeps its record; publish a new version instead')
             return history, False
     return history + [entry], True
@@ -331,6 +369,52 @@ def write_site(dist, version, sums, record):
         f.write('\n')
 
 
+def test_main(a):
+    """--channel test: a test build's files to dl.rekarina.dev/test/<version>/ and its record into test.json, or with
+    --pull a test build off that list. Nothing of the stable channel is touched."""
+    global DOWNLOADS, PREFIX
+    DOWNLOADS, PREFIX = TEST_DOWNLOADS, TEST_PREFIX
+    tests = load_history(TEST_HISTORY)
+    if a.pull:
+        kept = [e for e in tests if e['version'] != a.pull.lstrip('vV')]
+        if len(kept) == len(tests):
+            fail(f'{a.pull} is not on the test list ({", ".join(e["version"] for e in tests) or "it is empty"})')
+        if a.dry_run:
+            print(f'  would take {a.pull} off public/releases/test.json; its files stay on the host')
+            return
+        write_test_history(kept)
+        print(f'publish_release: {a.pull} is off the test list ({len(kept)} left)')
+    else:
+        version, names, sums, record = check(a.dist, test=True)
+        print(f'publish_release: test build {version}: the folder is a signed release '
+              f'(Rekarina.exe {sums["Rekarina.exe"][:16]}...)')
+        entry = history_entry(a.dist, version, names, sums, record, a.date or datetime.date.today())
+        try:
+            tests, added = add_release(tests, entry, TEST_HISTORY.name)
+        except ValueError as e:
+            fail(str(e))
+        if a.dry_run:
+            for name in names:
+                print(f'  would upload {name} ({(a.dist / name).stat().st_size / 1e6:.1f} MB) to {DOWNLOADS}/{version}/{name}')
+            print(f'  would {"add" if added else "keep"} {version} on public/releases/test.json; nothing of the stable '
+                  'channel changes')
+            return
+        if head(f'{DOWNLOADS}/{version}/SHA256SUMS') is None or a.force:
+            upload(a.dist, version, names)
+        elif hosted_sums(version) == (a.dist / 'SHA256SUMS').read_bytes():
+            print(f'publish_release: {version} is on the download host with these very files: the upload is skipped')
+            read_back(a.dist, version, names)
+        else:
+            fail(f'{version} is already on the download host; a published version is not replaced (--force does it)')
+        write_test_history(tests)
+        print(f'publish_release: the files are up and public/releases/test.json lists {version}')
+    if a.deploy:
+        wrangler('deploy')
+        print('publish_release: the test list is live')
+    else:
+        print(f'publish_release: deploy from {SITE}: npx wrangler deploy')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('dist', type=Path)
@@ -341,7 +425,15 @@ def main():
                     help='add a release that is on the download host already to the history and the releases page')
     ap.add_argument('--date', type=datetime.date.fromisoformat, default=None,
                     help='the day the release is published, YYYY-MM-DD (default: today)')
+    ap.add_argument('--channel', choices=('stable', 'test'), default='stable',
+                    help='test: a test build, to dl.rekarina.dev/test and public/releases/test.json only')
+    ap.add_argument('--pull', metavar='VERSION', help='with --channel test: take this test build off the test list')
     a = ap.parse_args()
+    if a.channel == 'test':
+        test_main(a)
+        return
+    if a.pull:
+        fail('--pull takes a test build off the test list (--channel test); a release stays in the history')
     version, names, sums, record = check(a.dist)
     print(f'publish_release: Rekarina {version}: the folder is a signed release '
           f'(Rekarina.exe {sums["Rekarina.exe"][:16]}...)')

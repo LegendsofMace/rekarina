@@ -125,6 +125,39 @@ class HistoryTest(unittest.TestCase):
         self.assertIn('155 MB', out)
 
 
+class TestChannelTest(unittest.TestCase):
+    """--channel test: the order of versions, the test list and taking a test build off it."""
+
+    def test_order(self):
+        order = ['1.2.10', '2.0.0-rc.1', '2.0.0-rc.2', '2.0.0-rc.10', '2.0.0', '2.0.1']
+        self.assertEqual(sorted(reversed(order), key=pr.version_key), order)
+
+    def test_list_written_and_pulled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.json'
+            # test_main points the module at the test host for the rest of its run: put it back for the other tests
+            with mock.patch.object(pr, 'TEST_HISTORY', path), mock.patch.object(pr, 'DOWNLOADS', pr.DOWNLOADS), \
+                    mock.patch.object(pr, 'PREFIX', pr.PREFIX):
+                history, added = pr.add_release([entry('2.0.0-rc.1')], entry('2.0.0-rc.2'), path.name)
+                self.assertTrue(added)
+                pr.write_test_history(history)
+                self.assertEqual([e['version'] for e in pr.load_history(path)], ['2.0.0-rc.2', '2.0.0-rc.1'])
+                with self.assertRaises(SystemExit):   # a version that is not on the list
+                    pr.test_main(mock.Mock(pull='2.0.0-rc.9', dry_run=False, deploy=False))
+                pr.test_main(mock.Mock(pull='2.0.0-rc.2', dry_run=False, deploy=False))
+                self.assertEqual([e['version'] for e in pr.load_history(path)], ['2.0.0-rc.1'])
+                self.assertFalse((Path(tmp) / 'latest.json').exists())   # nothing of the stable channel
+
+    def test_stable_and_test_refuse_each_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp)
+            for version, test in (('2.0.0-rc.1', False), ('2.0.0', True)):
+                (dist / 'latest.json').write_text(json.dumps({'tag_name': 'v' + version}), encoding='utf-8')
+                with self.assertRaises(SystemExit) as e:
+                    pr.check(dist, test=test)
+                self.assertIn('--channel test' if not test else 'a test build has a suffix', str(e.exception.code))
+
+
 class SiteTest(unittest.TestCase):
     def test_releases_is_the_page_not_a_redirect(self):
         redirects = (ROOT / 'website' / 'public' / '_redirects').read_text(encoding='utf-8')

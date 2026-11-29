@@ -52,6 +52,7 @@ enum {
     R_DrawMesh, R_DrawMeshIndirect, R_ShadingRate, R_CondBegin, R_CondEnd,
 #endif
     R_EndAsync, R_SetCb,   // rec_end_async, and the rec_begin after it
+    R_Crumb, R_EndChain,   // rec_crumb; rec_chain_end (a part's command buffer that chunks of a draw stretch follow)
 };
 
 static uint64_t now_ns(void) { return plat_now_ns(); }
@@ -59,7 +60,7 @@ static uint64_t now_ns(void) { return plat_now_ns(); }
 // ---- consumer
 
 typedef struct { volatile int32_t *ended; } A_EndAsync;
-typedef struct { VkCommandBuffer cb; } A_SetCb;
+typedef struct { VkCommandBuffer cb; int begin; } A_SetCb;   // begin: the recorder begins cb first (rec_begin_new)
 static int rec_async;   // producer: an R_EndAsync is queued and no drain came since: the recorder may still be busy
 static void exec_packet(uint32_t op, void *p);
 
@@ -147,7 +148,19 @@ void rec_drain(void) {
     rec_async = 0;
 }
 
-void rec_begin(VkCommandBuffer cb, uint64_t fence) {
+static int rec_begin_(VkCommandBuffer cb, uint64_t fence, int begin);
+void rec_begin(VkCommandBuffer cb, uint64_t fence) { rec_begin_(cb, fence, 0); }
+
+// rec_begin for a command buffer not begun yet: with the recorder on, it begins cb itself (a begin resets the slot's
+// last recording, the driver's most costly call per part), and the caller's breadcrumb and timestamps after this go
+// through it too; 1. 0: the recorder is off (or REKARINA_REC_BEGIN=0): the caller begins cb first and calls rec_begin.
+int rec_begin_new(VkCommandBuffer cb, uint64_t fence) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("REC_BEGIN", "1");
+    return on && rec_begin_(cb, fence, 1);
+}
+
+static int rec_begin_(VkCommandBuffer cb, uint64_t fence, int begin) {
     static int mode = -1;
     if (mode < 0) {
         // Default off on AMD GPUs. With the recorder those drivers lost the device or hung the GPU at startup on
@@ -185,13 +198,14 @@ void rec_begin(VkCommandBuffer cb, uint64_t fence) {
             }
         }
     }
-    RS_.parts++;
-    if (!RT_KNOB_ON(mode)) return;
+    if (!begin) RS_.parts++;
+    if (!RT_KNOB_ON(mode)) return 0;
+    if (begin) RS_.parts++;
     RS_.parts_on++;
     prod_cb = cb;
-    if (rec_async) {   // the part before ended without a wait (rec_end_async): the recorder takes cb when it gets here
+    if (rec_async || begin) {   // the part before ended without a wait (rec_end_async): the recorder takes cb when it gets here
         A_SetCb *a = put(R_SetCb, sizeof *a);
-        a->cb = cb;
+        a->cb = cb, a->begin = begin;
         pub();
     } else {
         rec_cb = cb;   // the recorder is idle: rec_end drained it
@@ -199,6 +213,7 @@ void rec_begin(VkCommandBuffer cb, uint64_t fence) {
     __atomic_store_n(&part_h0, put_h, __ATOMIC_RELEASE);
     __atomic_store_n(&part_fence, fence, __ATOMIC_RELEASE);
     rec_live = 1;
+    return 1;
 }
 
 void rec_end(void) {
@@ -509,9 +524,29 @@ void rc_vkCmdBindVertexBuffers2(VkCommandBuffer cb, uint32_t first, uint32_t n, 
     pub();
 }
 
+// DEBUG-USECHECK: the images a command names, noted before it is recorded or queued (vk_usecheck.h)
+#define UC_NOTE(cb, img, op)                                                                                             \
+    do {                                                                                                                \
+        if (__builtin_expect(vk_uc_on_, 0)) vk_uc_note(cb, (uint64_t)(uintptr_t)(img), op, __builtin_return_address(0)); \
+    } while (0)
+#define UC_NOTE_VIEW(cb, view, op)                                                                                       \
+    do {                                                                                                                \
+        if (__builtin_expect(vk_uc_on_, 0) && (view))                                                                  \
+            vk_uc_note_view(cb, (uint64_t)(uintptr_t)(view), op, __builtin_return_address(0));                         \
+    } while (0)
+
+#define UC_BlitImage_SRC UC_BLIT_SRC
+#define UC_BlitImage_DST UC_BLIT_DST
+#define UC_CopyImage_SRC UC_COPY_SRC
+#define UC_CopyImage_DST UC_COPY_DST
+#define UC_ResolveImage_SRC UC_RESOLVE_SRC
+#define UC_ResolveImage_DST UC_RESOLVE_DST
+
 typedef struct { VkImage s; VkImageLayout sl; VkImage d; VkImageLayout dl; uint32_t n; const void *r; VkFilter f; } A_Img;
 #define IMG_CMD(name, rtype, params, call, ...)                                                                         \
     void rc_vkCmd##name params {                                                                                       \
+        UC_NOTE(cb, s, UC_##name##_SRC);                                                                               \
+        UC_NOTE(cb, d, UC_##name##_DST);                                                                               \
         if (!OWNED(cb)) { vkCmd##name call; return; }                                                                  \
         A_Img *a = put(R_##name, sizeof *a + sizeof(rtype) * n);                                                       \
         uint8_t *at = (uint8_t *)(a + 1);                                                                              \
@@ -527,8 +562,12 @@ IMG_CMD(ResolveImage, VkImageResolve, (VkCommandBuffer cb, VkImage s, VkImageLay
         uint32_t n, const VkImageResolve *r), (cb, s, sl, d, dl, n, r), s, sl, d, dl, n, NULL, 0)
 
 typedef struct { uint64_t s, d; VkImageLayout l; uint32_t n; const void *r; } A_Xfer;   // buffer or image handles
+#define UC_XFER_CopyBuffer(cb, s, d)
+#define UC_XFER_CopyBufferToImage(cb, s, d) UC_NOTE(cb, d, UC_UPLOAD_DST)
+#define UC_XFER_CopyImageToBuffer(cb, s, d) UC_NOTE(cb, s, UC_READBACK_SRC)
 #define XFER_CMD(name, rtype, params, call, S, D, L)                                                                    \
     void rc_vkCmd##name params {                                                                                       \
+        UC_XFER_##name(cb, S, D);                                                                                       \
         if (!OWNED(cb)) { vkCmd##name call; return; }                                                                  \
         A_Xfer *a = put(R_##name, sizeof *a + sizeof(rtype) * n);                                                      \
         uint8_t *at = (uint8_t *)(a + 1);                                                                              \
@@ -557,6 +596,7 @@ typedef struct { VkImage i; VkImageLayout l; union { VkClearColorValue c; VkClea
                  const VkImageSubresourceRange *r; } A_ClearImage;
 void rc_vkCmdClearColorImage(VkCommandBuffer cb, VkImage i, VkImageLayout l, const VkClearColorValue *c, uint32_t n,
                              const VkImageSubresourceRange *r) {
+    UC_NOTE(cb, i, UC_CLEAR);
     if (!OWNED(cb)) { vkCmdClearColorImage(cb, i, l, c, n, r); return; }
     A_ClearImage *a = put(R_ClearColorImage, sizeof *a + sizeof *r * n);
     uint8_t *at = (uint8_t *)(a + 1);
@@ -565,6 +605,7 @@ void rc_vkCmdClearColorImage(VkCommandBuffer cb, VkImage i, VkImageLayout l, con
 }
 void rc_vkCmdClearDepthStencilImage(VkCommandBuffer cb, VkImage i, VkImageLayout l, const VkClearDepthStencilValue *c,
                                     uint32_t n, const VkImageSubresourceRange *r) {
+    UC_NOTE(cb, i, UC_CLEAR);
     if (!OWNED(cb)) { vkCmdClearDepthStencilImage(cb, i, l, c, n, r); return; }
     A_ClearImage *a = put(R_ClearDepthStencilImage, sizeof *a + sizeof *r * n);
     uint8_t *at = (uint8_t *)(a + 1);
@@ -593,6 +634,8 @@ void rc_vkCmdPushConstants(VkCommandBuffer cb, VkPipelineLayout l, VkShaderStage
 }
 
 void rc_vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di) {
+    for (uint32_t i = 0; __builtin_expect(vk_uc_on_, 0) && i < di->imageMemoryBarrierCount; i++)
+        UC_NOTE(cb, di->pImageMemoryBarriers[i].image, UC_BARRIER);
     if (!OWNED(cb)) { vkCmdPipelineBarrier2(cb, di); return; }
     int chained = di->pNext != NULL;
     for (uint32_t i = 0; i < di->memoryBarrierCount; i++) chained |= di->pMemoryBarriers[i].pNext != NULL;
@@ -612,6 +655,14 @@ void rc_vkCmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di) {
 }
 
 void rc_vkCmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
+    if (__builtin_expect(vk_uc_on_, 0)) {
+        for (uint32_t i = 0; i < ri->colorAttachmentCount; i++) {
+            UC_NOTE_VIEW(cb, ri->pColorAttachments[i].imageView, UC_COLOR_TARGET);
+            UC_NOTE_VIEW(cb, ri->pColorAttachments[i].resolveImageView, UC_RESOLVE_TARGET);
+        }
+        if (ri->pDepthAttachment) UC_NOTE_VIEW(cb, ri->pDepthAttachment->imageView, UC_DEPTH_TARGET);
+        if (ri->pStencilAttachment) UC_NOTE_VIEW(cb, ri->pStencilAttachment->imageView, UC_DEPTH_TARGET);
+    }
     if (!OWNED(cb)) { vkCmdBeginRendering(cb, ri); return; }
     int chained = ri->pNext != NULL || (ri->pDepthAttachment && ri->pDepthAttachment->pNext) ||
                   (ri->pStencilAttachment && ri->pStencilAttachment->pNext);
@@ -645,6 +696,10 @@ typedef struct { PFN_vkCmdPushDescriptorSetKHR fn; VkPipelineBindPoint bp; VkPip
                  VkWriteDescriptorSet *w; } A_Push;
 void rec_push(PFN_vkCmdPushDescriptorSetKHR fn, VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout layout,
               uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
+    for (uint32_t i = 0; __builtin_expect(vk_uc_on_, 0) && i < n; i++)
+        for (uint32_t k = 0; w[i].pImageInfo && k < w[i].descriptorCount; k++)
+            UC_NOTE_VIEW(cb, w[i].pImageInfo[k].imageView,
+                         w[i].descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? UC_STORAGE : UC_SAMPLED);
     if (!OWNED(cb)) { fn(cb, bp, layout, set, n, w); return; }
     size_t bytes = A8(sizeof *w * n);
     int chained = 0;
@@ -704,6 +759,29 @@ void rec_pass_mark(VkCommandBuffer cb, uint32_t id, int end) {
     A_PassMark *a = put(R_PassMark, sizeof *a);
     *a = (A_PassMark){id, end};
     pub();
+}
+
+// A breadcrumb (vk_crumbs.c vk_crumb) into the part the recorder records: in order with the commands around it. Made at
+// once into it, it raced the recorder's calls (the mesh count copies' crumbs of every frame, DEBUG-COPYCRUMB).
+typedef struct { int kind; uint64_t n; } A_Crumb;
+int rec_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
+    if (!OWNED(cb)) return 0;
+    A_Crumb *a = put(R_Crumb, sizeof *a);
+    *a = (A_Crumb){kind, n};
+    pub();
+    return 1;
+}
+
+// The part's command buffer cb ends where the chunks of a draw stretch are chained behind it (vk_sync.c vk_sync_chain):
+// the recorder ends it when it gets there, without a wait; the part's submission waits for the flag of its last
+// command buffer (rec_end_async), which the recorder sets after this one. The next rec_begin hands it the new one.
+// 1: queued; 0: the recorder does not record cb, the caller ends it.
+int rec_chain_end(VkCommandBuffer cb) {
+    if (!OWNED(cb)) return 0;
+    put(R_EndChain, 0);
+    pub();
+    rec_async = 1;
+    return 1;
 }
 
 #ifdef GAME_NS2
@@ -860,10 +938,15 @@ static void exec_packet(uint32_t op, void *p) {
 #endif
     case R_EndCb: {
         A_EndCb *a = p;
-        if (a->kind) vk_crumb(cb, a->kind, a->n);
+        if (a->kind) vk_crumb_now(cb, a->kind, a->n);
         vkEndCommandBuffer(cb);
         break;
     }
+    case R_Crumb: { A_Crumb *a = p; vk_crumb_now(cb, a->kind, a->n); break; }
+    case R_EndChain:
+        vkEndCommandBuffer(cb);
+        rec_cb = VK_NULL_HANDLE;
+        break;
     case R_EndAsync: {   // the part's end: its submitter waits for the flag
         A_EndAsync *a = p;
         vkEndCommandBuffer(cb);
@@ -873,6 +956,11 @@ static void exec_packet(uint32_t op, void *p) {
     }
     case R_SetCb: {
         A_SetCb *a = p;
+        if (a->begin) {
+            VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                           .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+            vkBeginCommandBuffer(a->cb, &bi);
+        }
         rec_cb = a->cb;
         break;
     }

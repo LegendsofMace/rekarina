@@ -40,6 +40,8 @@ uint64_t romfs_file_count(void);                           // files in the index
 const char *romfs_entry(uint64_t i, uint64_t *offset, uint64_t *size);   // path, image offset and size of index row i
 const char *romfs_image_path(void);                        // the romfs.bin path fs_init opened
 uint8_t *romfs_entry_read(uint64_t i, uint64_t *size);     // the whole of index row i, malloc'd (host walks of the index)
+// The whole of RomFS file rel as the game reads it (an overlay first), malloc'd; NULL, logged with keeps, when missing.
+void *romfs_read_whole(const char *rel, size_t *n, const char *keeps);
 int romfs_image_identity(uint64_t *size, uint64_t *write_time);   // 0: no image open
 size_t romfs_overlay_count(void);
 int romfs_patches_loaded(void);                            // a romfs-patches manifest gave at least one file
@@ -55,6 +57,7 @@ const char *romfs_prompts(void);
 void voice_lang_init(void);
 const char *voice_lang_path(const char *path, char *buf, size_t n);
 int romfs_prompts_live(void);   // each present: applies a changed prompts setting to the running game where it can
+void romfs_pads_live(void);     // each present: the System page's controller picture for the pad and prompts in use
 void romfs_hint_pad_layout(int layout);   // input.c: the open gamepad's layout (PAD_LAYOUT_*), for the action hint's places
 int romfs_prompts_can_change(void);            // 1: the sets change in the running game (prompts-live.bin)
 int romfs_prompts_shown(const char *folder);   // 1: the running game shows that folder's prompts, changed without a restart

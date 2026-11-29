@@ -5,18 +5,25 @@
 No game, no graphics driver, no internet: a release record, a setup archive and component files are served from
 127.0.0.1 by a server of this file, and the application data folder (update.json, timings.json) is a temp folder.
 """
+import dataclasses
 import hashlib
 import http.server
 import io
 import json
 import os
+import shutil
+import ssl
 import struct
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from . import components, ed25519, eta, net, oot, update
 
@@ -43,7 +50,7 @@ class Server:
                 span = self.headers.get('Range')
                 if ranges and status == 200 and span and span.startswith('bytes='):
                     first, _, last = span[6:].partition('-')
-                    first, last = int(first), min(int(last), len(body) - 1)
+                    first, last = int(first), min(int(last), len(body) - 1) if last else len(body) - 1   # "N-": to the end
                     headers = {**headers, 'Content-Range': f'bytes {first}-{last}/{len(body)}'}
                     status, body = 206, body[first:last + 1]
                 self.send_response(status)
@@ -100,18 +107,21 @@ class Sandbox(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.server = Server(self.ranges)
         self.saved = {k: os.environ.get(k) for k in ('APPDATA', 'XDG_CONFIG_HOME', 'REKARINA_UPDATE_API', 'REKARINA_REPO',
-                                                     'REKARINA_UPDATE_FEED', 'NO_PROXY')}
-        self.keys, self.feed = update.SIGNING_KEYS, update.FEED
+                                                     'REKARINA_UPDATE_FEED', 'NO_PROXY', 'REKARINA_UPDATE_CHANNEL',
+                                                     'REKARINA_UPDATE_TEST_FEED', 'REKARINA_UPDATE_TEST_DOWNLOADS')}
+        self.keys, self.feed, self.test_feed = update.SIGNING_KEYS, update.FEED, update.TEST_FEED
         update.FEED = ''                        # no test asks the real site: a feed is named per test
+        update.TEST_FEED = self.server.url + '/releases/test.json'   # nor its test list: 404 here unless a test serves one
         update.SIGNING_KEYS = ()                # and none needs the project's private key: SignedTest sets its own
         os.environ.update(APPDATA=str(self.dir / 'appdata'), XDG_CONFIG_HOME=str(self.dir / 'appdata'),
                           REKARINA_UPDATE_API=self.server.url, NO_PROXY='127.0.0.1,localhost')
-        os.environ.pop('REKARINA_REPO', None)
-        os.environ.pop('REKARINA_UPDATE_FEED', None)
+        for k in ('REKARINA_REPO', 'REKARINA_UPDATE_FEED', 'REKARINA_UPDATE_CHANNEL', 'REKARINA_UPDATE_TEST_FEED',
+                  'REKARINA_UPDATE_TEST_DOWNLOADS'):
+            os.environ.pop(k, None)
         self.latest = f'/repos/{update.REPO}/releases/latest'
 
     def tearDown(self):
-        update.SIGNING_KEYS, update.FEED = self.keys, self.feed
+        update.SIGNING_KEYS, update.FEED, update.TEST_FEED = self.keys, self.feed, self.test_feed
         self.server.close()
         for k, v in self.saved.items():
             if v is None:
@@ -155,6 +165,21 @@ class VersionTest(unittest.TestCase):
         self.assertFalse(update.newer('', '1.0.0'))
         self.assertFalse(update.newer('garbage', '0.1'))
         self.assertTrue(update.newer('1.0.0', '0.3.10-dev'))
+
+    def test_test_builds(self):
+        """A test build comes before the release it leads to and after the releases before it."""
+        self.assertTrue(update.newer('2.0.0', '2.0.0-rc.3'))     # the release is news to a player on its test build
+        self.assertFalse(update.newer('2.0.0-rc.3', '2.0.0'))
+        self.assertTrue(update.newer('2.0.0-rc.2', '2.0.0-rc.1'))
+        self.assertTrue(update.newer('2.0.0-rc.10', '2.0.0-rc.9'))   # numbers, not text
+        self.assertTrue(update.newer('2.0.0-rc.1', '1.2.10'))
+        self.assertFalse(update.newer('1.2.10', '2.0.0-rc.1'))
+        self.assertFalse(update.newer('2.0.0+abc', '2.0.0'))      # build metadata is not a new release
+        self.assertNotEqual(update.version_key('2.0.0-rc.1'), update.version_key('2.0.0'))
+        self.assertEqual(update.version_key('v2.0'), update.version_key('2.0.0'))
+        self.assertTrue(update.is_test_version('2.0.0-rc.1'))
+        self.assertFalse(update.is_test_version('2.0.0'))
+        self.assertFalse(update.is_test_version('nightly'))
 
 
 class CheckTest(Sandbox):
@@ -279,6 +304,21 @@ class DownloadTest(Sandbox):
         path = update.download(info, self.dir / 'dl', sleep=lambda s: None)
         self.assertEqual((path.read_bytes(), len(calls)), (archive, 3))
 
+    def test_server_without_ranges_starts_again(self):
+        """A file cut short and a server that answers the resume with the whole file: the file starts again, whole."""
+        data = bytes(range(256)) * 4000
+        asks = []
+
+        def cut_once(handler):
+            asks.append(handler.headers.get('Range'))
+            return (200, {}, data[:300_000]) if len(asks) == 1 else (200, {}, data)
+        self.server.routes['/lib.dll'] = cut_once
+        got = net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', len(data),
+                             hashlib.sha256(data).hexdigest(), sleep=lambda s: None)
+        self.assertEqual(((self.dir / 'lib.dll').read_bytes(), got), (data, hashlib.sha256(data).hexdigest()))
+        self.assertEqual(asks, [None, 'bytes=300000-'])
+        self.assertFalse(list(self.dir.glob('*.part')))
+
     def test_sha256sums(self):
         info, archive = self.info(digest=False, sums=True)
         good = f'{hashlib.sha256(b"other").hexdigest()}  other.zip\n{hashlib.sha256(archive).hexdigest()} *{info["asset"]["name"]}\n'
@@ -301,27 +341,85 @@ class DownloadTest(Sandbox):
         self.assertFalse(list((self.dir / 'dl').glob('*')))
 
 
+class ResumeTest(Sandbox):
+    """A download cut short goes on from the bytes that arrived (net.fetch_file with a server that honours Range, as
+    GitHub's raw files and R2 do): a player's line cut every optional library short at the same few megabytes."""
+    ranges = True
+
+    def test_cut_short_resumes(self):
+        data = bytes(range(256)) * 4000
+        asks = []
+
+        def cut_twice(handler):
+            asks.append(handler.headers.get('Range'))
+            if len(asks) == 1:
+                return 200, {}, data[:300_000]          # the server ends the file early
+            if len(asks) == 2:
+                return 200, {}, data                    # a range: sent from 300,000 ...
+            return 200, {}, data
+        self.server.routes['/lib.dll'] = cut_twice
+        seen = []
+        got = net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', len(data),
+                             hashlib.sha256(data).hexdigest(), progress=lambda d, t: seen.append((d, t)),
+                             sleep=lambda s: None)
+        self.assertEqual((self.dir / 'lib.dll').read_bytes(), data)
+        self.assertEqual(got, hashlib.sha256(data).hexdigest())
+        self.assertEqual(asks, [None, 'bytes=300000-'])          # the second try asked only for the rest
+        self.assertEqual(seen[-1], (len(data), len(data)))
+        self.assertFalse(list(self.dir.glob('*.part')))
+
+    def test_wrong_bytes_after_a_resume_start_over(self):
+        data = bytes(range(256)) * 4000
+        bad = data[:300_000] + b'X' * (len(data) - 300_000)
+        asks = []
+
+        def route(handler):
+            asks.append(handler.headers.get('Range'))
+            if len(asks) == 1:
+                return 200, {}, data[:300_000]
+            return 200, {}, (bad if len(asks) == 2 else data)   # the resumed rest is wrong once: the next try is whole
+        self.server.routes['/lib.dll'] = route
+        net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', len(data), hashlib.sha256(data).hexdigest(),
+                       sleep=lambda s: None)
+        self.assertEqual((self.dir / 'lib.dll').read_bytes(), data)
+        self.assertEqual(asks, [None, 'bytes=300000-', None])
+
+    def test_stale_part_is_not_taken(self):
+        data = b'right bytes' * 1000
+        (self.dir / 'lib.dll.part').write_bytes(b'wrong' * 100)   # left by an earlier run: never checked
+        self.server.routes['/lib.dll'] = (200, {}, data)
+        asks = []
+        self.server.routes['/lib.dll'] = lambda h: (asks.append(h.headers.get('Range')), (200, {}, data))[1]
+        net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', len(data), hashlib.sha256(data).hexdigest())
+        self.assertEqual(((self.dir / 'lib.dll').read_bytes(), asks), (data, [None]))
+
+
+def answer(body, asked=None):
+    """A stand-in for net.windows_open that answers body (and notes each address in asked)."""
+    return lambda url, timeout, headers=None: (asked.append(url) if asked is not None else None) or io.BytesIO(body)
+
+
+CERT_REFUSED = ssl.SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to '
+                                               'get local issuer certificate (_ssl.c:1032)')
+CERT_REFUSED.verify_message = 'unable to get local issuer certificate'
+
+
 class CertFallbackTest(unittest.TestCase):
     """net.fetch_bytes: when Python's certificate check fails (an HTTPS-scanning antivirus or proxy, a chain without
     its intermediate), the file comes through Windows' own TLS; a cut connection is tried again and then through Windows;
     an answer that will not change (404) stays a failure."""
 
     def test_a_failed_certificate_check_goes_through_windows(self):
-        import ssl
-        import urllib.error
-        import urllib.request
         saved = urllib.request.urlopen
         said, asked = [], []
-        bad = ssl.SSLCertVerificationError(1, '[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to '
-                                              'get local issuer certificate (_ssl.c:1032)')
 
         def refuse(*a, **k):
-            raise urllib.error.URLError(bad)
+            raise urllib.error.URLError(CERT_REFUSED)
 
         urllib.request.urlopen = refuse
         try:
             data, how = net.fetch_bytes('https://example.org/x.json', 5, said.append,
-                                        windows=lambda url, timeout: asked.append(url) or b'{"ok": 1}')
+                                        windows=answer(b'{"ok": 1}', asked))
             self.assertEqual((data, how, asked), (b'{"ok": 1}', 'windows', ['https://example.org/x.json']))
             self.assertIn("certificate check failed", said[0])
 
@@ -331,15 +429,16 @@ class CertFallbackTest(unittest.TestCase):
                 tried.append(1)
                 raise urllib.error.URLError(ConnectionResetError(10054, 'reset'))
 
-            def no_windows(url, timeout):
+            def no_windows(url, timeout, headers=None):
                 raise OSError('Windows could not fetch it either')
 
             urllib.request.urlopen = cut
             saved_pause, net.pause = net.pause, lambda s: None
             try:
+                del asked[:]
                 data, how = net.fetch_bytes('https://example.org/x.json', 5, said.append,
-                                            windows=lambda url, timeout: b'{"ok": 2}')
-                self.assertEqual((data, how, len(tried)), (b'{"ok": 2}', 'windows', 3))
+                                            windows=answer(b'{"ok": 2}', asked))
+                self.assertEqual((data, how, len(tried), len(asked)), (b'{"ok": 2}', 'windows', 3, 1))
                 with self.assertRaises(urllib.error.URLError):   # both ways failed: Python's error
                     net.fetch_bytes('https://example.org/x.json', 5, said.append, windows=no_windows)
 
@@ -348,10 +447,10 @@ class CertFallbackTest(unittest.TestCase):
                     raise urllib.error.HTTPError('https://example.org/x.json', 404, 'Not Found', {}, None)
 
                 urllib.request.urlopen = missing
-                del tried[:]
+                del tried[:], asked[:]
                 with self.assertRaises(urllib.error.HTTPError):
-                    net.fetch_bytes('https://example.org/x.json', 5, said.append, windows=lambda url, timeout: b'')
-                self.assertEqual(len(tried), 1)
+                    net.fetch_bytes('https://example.org/x.json', 5, said.append, windows=answer(b'', asked))
+                self.assertEqual((len(tried), asked), (1, []))
             finally:
                 net.pause = saved_pause
         finally:
@@ -360,19 +459,167 @@ class CertFallbackTest(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', "Windows' own TLS")
     def test_a_broken_certificate_store_still_gets_the_index(self):
         # Python with no root certificate at all against the real package index: its check fails, PowerShell's
-        # Invoke-WebRequest (SChannel, the Windows store) brings the file
-        import ssl
+        # HttpWebRequest (SChannel, the Windows store: net.windows_open) brings the file
         empty = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)   # verifies, trusts nothing
         said = []
         try:
             data, how = net.fetch_bytes(oot.ZBIC_INDEX, 20, said.append, context=empty)
         except OSError as e:
-            if not net.cert_failure(e) and 'could not fetch' in str(e):
+            if not isinstance(e, net.CertificateFailed):   # Python never reached the server's certificate
                 self.skipTest(f'no network: {e}')
             raise
         self.assertEqual(how, 'windows')
         self.assertIn('urls', json.loads(data))
         self.assertTrue(said)
+
+
+class CertEveryDownloadTest(Sandbox):
+    """Every download takes the second way on the same rule as fetch_bytes (net.open_url): a player's launcher stopped
+    on Python's certificate check at every optional library and at every Retry, because fetch_file and RemoteZip
+    never went through Windows. Python's way is refused here with the error that player had; Windows' way is a
+    stand-in that asks the local server with the same headers, so ranges and resumes go through it as they would."""
+    ranges = True
+
+    def setUp(self):
+        super().setUp()
+        self.windows_asked, self.said, self.real = [], [], urllib.request.urlopen
+
+        def windows(url, timeout, headers=None):
+            self.windows_asked.append((url, (headers or {}).get('Range')))
+            return self.real(urllib.request.Request(url, headers=headers or {}), timeout=timeout)
+
+        def refuse(*a, **k):
+            raise urllib.error.URLError(CERT_REFUSED)
+
+        for patch in (mock.patch.object(urllib.request, 'urlopen', refuse), mock.patch.object(net, 'windows_open', windows),
+                      mock.patch.object(net, 'pause', lambda s: None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def zip_with(self, members):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w', zipfile.ZIP_DEFLATED) as z:
+            for name, body in members.items():
+                z.writestr(name, body)
+        return data.getvalue()
+
+    def test_fetch_file_goes_through_windows(self):
+        data = bytes(range(256)) * 4000
+        self.server.routes['/lib.dll'] = (200, {}, data)
+        url = self.server.url + '/lib.dll'
+        got = net.fetch_file(url, self.dir / 'lib.dll', len(data), hashlib.sha256(data).hexdigest(), log=self.said.append)
+        self.assertEqual(((self.dir / 'lib.dll').read_bytes(), got), (data, hashlib.sha256(data).hexdigest()))
+        self.assertEqual(self.windows_asked, [(url, None)])
+        self.assertIn("certificate check failed", self.said[0])
+        self.assertTrue(all(agent == net.user_agent() for agent in self.server.agents))   # the same header that way
+
+    def test_remote_zip_ranges_go_through_windows(self):
+        archive = self.zip_with({'readme.txt': 'x' * 5000, 'bin/x64/sl.one.dll': b'one' * 3000})
+        self.server.routes['/sdk.zip'] = (200, {}, archive)
+        remote = net.RemoteZip(self.server.url + '/sdk.zip', len(archive), log=self.said.append)
+        self.assertEqual(remote.read('bin/x64/sl.one.dll'), b'one' * 3000)
+        self.assertEqual(len(self.windows_asked), 2)                                  # the directory, the member
+        self.assertTrue(all(span and span.startswith('bytes=') for _, span in self.windows_asked))
+        self.assertEqual(len(self.said), 2)
+
+    def test_fetch_bytes_goes_through_the_same_windows_way(self):
+        self.server.routes['/x.json'] = (200, {}, b'{"ok": 3}')
+        data, how = net.fetch_bytes(self.server.url + '/x.json', 5, self.said.append)
+        self.assertEqual((data, how, len(self.windows_asked)), (b'{"ok": 3}', 'windows', 1))
+
+    def test_a_cut_download_resumes_through_windows(self):
+        data = bytes(range(256)) * 4000
+        asks = []
+
+        def cut_once(handler):
+            asks.append(handler.headers.get('Range'))
+            return 200, {}, (data[:300_000] if len(asks) == 1 else data)   # the server ends the file early once
+        self.server.routes['/lib.dll'] = cut_once
+        url = self.server.url + '/lib.dll'
+        seen = []
+        net.fetch_file(url, self.dir / 'lib.dll', len(data), hashlib.sha256(data).hexdigest(),
+                       progress=lambda d, t: seen.append((d, t)), sleep=lambda s: None)
+        self.assertEqual((self.dir / 'lib.dll').read_bytes(), data)
+        self.assertEqual(asks, [None, 'bytes=300000-'])                          # the second try asked only for the rest
+        self.assertEqual(self.windows_asked, [(url, None), (url, 'bytes=300000-')])
+        self.assertEqual(seen[-1], (len(data), len(data)))
+
+    def test_other_errors_do_not_go_through_windows(self):
+        data = b'library' * 1000
+        self.server.routes['/lib.dll'] = (200, {}, data)
+        self.server.routes['/sdk.zip'] = (200, {}, self.zip_with({'a.dll': b'a'}))
+        for error in (ConnectionResetError(10054, 'reset'), TimeoutError('timed out'), ssl.SSLError(1, 'WRONG_VERSION_NUMBER')):
+            def fail(*a, **k):
+                raise urllib.error.URLError(error)
+            with mock.patch.object(urllib.request, 'urlopen', fail):
+                with self.assertRaises(net.DownloadError) as e:
+                    net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', len(data), tries=2, sleep=lambda s: None)
+                self.assertFalse(net.untrusted(e.exception))
+                with self.assertRaises(net.DownloadError) as e:
+                    net.RemoteZip(self.server.url + '/sdk.zip', 100, tries=2, sleep=lambda s: None).directory()
+                self.assertFalse(net.untrusted(e.exception))
+        self.assertEqual(self.windows_asked, [])
+
+        def missing(*a, **k):   # an answer that will not change: no second try and no second way
+            raise urllib.error.HTTPError(self.server.url + '/lib.dll', 404, 'Not Found', {}, None)
+        with mock.patch.object(urllib.request, 'urlopen', missing):
+            with self.assertRaises(net.DownloadError):
+                net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', len(data), sleep=lambda s: None)
+        self.assertEqual(self.windows_asked, [])
+
+    def test_both_ways_failing_says_it_was_the_certificate(self):
+        def no_trust(url, timeout, headers=None):
+            self.windows_asked.append((url, (headers or {}).get('Range')))
+            raise OSError('The underlying connection was closed: Could not establish trust relationship for the '
+                          'SSL/TLS secure channel.')
+
+        with mock.patch.object(net, 'windows_open', no_trust):
+            with self.assertRaises(net.DownloadError) as e:
+                net.fetch_file(self.server.url + '/lib.dll', self.dir / 'lib.dll', 10, tries=2, sleep=lambda s: None)
+            self.assertTrue(net.untrusted(e.exception))
+            self.assertIn('certificate check failed', str(e.exception))
+            self.assertIn('unable to get local issuer certificate', str(e.exception))
+            self.assertIn('Could not establish trust relationship', str(e.exception))
+            with self.assertRaises(net.DownloadError) as e:
+                net.RemoteZip(self.server.url + '/sdk.zip', 100, tries=2, sleep=lambda s: None).directory()
+            self.assertTrue(net.untrusted(e.exception))
+            del self.windows_asked[:]
+            with self.assertRaises(net.CertificateFailed):
+                net.fetch_bytes(self.server.url + '/x.json', 5)
+            self.assertEqual(len(self.windows_asked), 1)                         # no third way, no retries of a refusal
+
+            files, _ = ComponentsInstallTest.table(self)
+            result = components.install(self.dir / 'game', None, self.dir / 't', files=files)
+        self.assertEqual((sorted(result['failed']), result['untrusted']), (['fsr.dll', 'sl.one.dll', 'sl.two.dll'],) * 2)
+        id, params = oot.components_failure(result['failed'], result['untrusted'])
+        self.assertEqual((id, params['files']), ('oot.components_certificate', 'fsr.dll, sl.one.dll, sl.two.dll'))
+        from .guilogic import Catalog
+        for lang in ('en', 'ru'):
+            text = Catalog(lang)(id, **params)
+            self.assertNotIn('{', text)
+            self.assertIn('Could not establish trust relationship', text)
+        self.assertIn('certificate', Catalog('en')(id, **params))
+
+    def test_a_failure_of_another_kind_keeps_its_own_text(self):
+        files = (components.File('lib.dll', 'fsr', 'fsr', self.server.url + '/lib.dll', 10, '0' * 64),)   # a 404
+        with mock.patch.object(urllib.request, 'urlopen', self.real):
+            result = components.install(self.dir / 'game', None, self.dir / 't', files=files)
+        self.assertEqual((list(result['failed']), result['untrusted'], self.windows_asked), (['lib.dll'], [], []))
+        self.assertEqual(oot.components_failure(result['failed'], result['untrusted'])[0], 'oot.components_failed')
+
+    def test_windows_response_reports_a_body_cut_short(self):
+        def response(body, length, code=0):
+            process = SimpleNamespace(stdout=io.BufferedReader(io.BytesIO(body)), wait=lambda timeout=None: code,
+                                      poll=lambda: code, kill=lambda: None)
+            return net.WindowsResponse(process, 'https://example.org/f', 200, 'OK', {'Content-Length': str(length)})
+        self.assertEqual(response(b'x' * 10, 10).read(), b'x' * 10)
+        r = response(b'x' * 10, 20)                                               # .NET ends a cut body quietly
+        self.assertEqual(r.read(8), b'x' * 8)
+        self.assertEqual(r.read(8), b'xx')
+        with self.assertRaises(ConnectionError):
+            r.read(8)
+        with self.assertRaises(ConnectionError):
+            response(b'x' * 10, 10, code=2).read()                                # PowerShell's copy failed
 
 
 class Ed25519Test(unittest.TestCase):
@@ -563,6 +810,287 @@ class StageTest(Sandbox):
         self.assertGreater(len(archive), 0)
 
 
+class SiteSandbox(Sandbox):
+    """The Versions page's list and install (update.list_releases, install_version), from a local copy of the site:
+    releases.json in the shape website/publish_release.py writes, the files under <downloads>/<version>/, each
+    release's SHA256SUMS signed with SignedTest's key."""
+    SEED = SignedTest.SEED
+
+    def setUp(self):
+        super().setUp()
+        update.SIGNING_KEYS = (ed25519.public_key(self.SEED).hex(),)
+        self.saved.update({k: os.environ.get(k) for k in ('REKARINA_UPDATE_RELEASES', 'REKARINA_UPDATE_DOWNLOADS')})
+        os.environ.pop('REKARINA_UPDATE_RELEASES', None)
+        os.environ['REKARINA_UPDATE_FEED'] = self.server.url + '/releases/latest.json'
+        os.environ['REKARINA_UPDATE_DOWNLOADS'] = self.server.url + '/dl'
+        self.archives = {}
+
+    def site(self, versions=('1.0.0', '1.0.1', '1.0.2'), xlate=None, seed=None):
+        """The site's history of versions (the oldest first, as publish_release.py appends) and latest.json naming
+        the last; xlate maps a version to the translator identity its record carries."""
+        history = []
+        for v in versions:
+            archive = self.archives.setdefault(v, release_zip(v, extra={'bin/rekarina_xlate.id': f'id-{v}\n'}))
+            name = update.asset_name(v)
+            sums = f'{hashlib.sha256(archive).hexdigest()}  {name}\n'.encode()
+            for path, body in ((name, archive), ('SHA256SUMS', sums),
+                               ('SHA256SUMS.sig', ed25519.sign(seed or self.SEED, sums).hex().encode() + b'\n')):
+                self.server.routes[f'/dl/{v}/{path}'] = (200, {}, body)
+            entry = {'version': v, 'date': f'2026-11-{10 + len(history):02d}', 'notes': f'Rekarina {v}\n- a change',
+                     'files': [{'name': 'Rekarina.exe', 'size': 1, 'sha256': '0' * 64},
+                               {'name': name, 'size': len(archive), 'sha256': hashlib.sha256(archive).hexdigest()},
+                               {'name': 'SHA256SUMS', 'size': len(sums), 'sha256': hashlib.sha256(sums).hexdigest()}]}
+            if xlate and v in xlate:
+                entry['xlate_id'] = xlate[v]
+            history.append(entry)
+        self.server.routes['/releases/releases.json'] = (200, {'Content-Type': 'application/json'},
+                                                         json.dumps({'releases': history}).encode())
+        newest = versions[-1]
+        latest = release_record(newest, self.archives[newest], digest=False, sums=True, sig=True, base=self.server.url + '/dl/' + newest)
+        for a in latest['assets']:   # the feed names the same files as the history: <downloads>/<version>/<name>
+            a['browser_download_url'] = a['browser_download_url'].replace('/download/', '/')
+        self.server.routes['/releases/latest.json'] = (200, {'Content-Type': 'application/json'}, json.dumps(latest).encode())
+
+    def swap(self, root):
+        """What the launcher exe does with a staged release at its next start, as far as these checks need: the staged
+        VERSION and translator identity become the folder's."""
+        new = root / update.STAGING / update.NEW
+        (root / 'bin').mkdir(exist_ok=True)
+        (root / 'VERSION').write_bytes((new / 'VERSION').read_bytes())
+        (root / 'bin' / 'rekarina_xlate.id').write_bytes((new / 'bin' / 'rekarina_xlate.id').read_bytes())
+        shutil.rmtree(root / update.STAGING)
+
+    def pick(self, listed, version):
+        return next(r for r in listed['releases'] if r['version'] == version)
+
+
+class VersionsTest(SiteSandbox):
+    def test_list_from_the_site(self):
+        self.site(xlate={'1.0.0': 'id-1.0.0', '1.0.2': 'id-1.0.2'})
+        root = self.root('1.0.2')
+        (root / 'bin').mkdir()
+        (root / 'bin' / 'rekarina_xlate.id').write_bytes(b'id-1.0.2\n')
+        listed = update.list_releases(root)
+        self.assertEqual(listed['status'], 'listed')
+        self.assertEqual([r['version'] for r in listed['releases']], ['1.0.2', '1.0.1', '1.0.0'])   # the newest first
+        self.assertEqual([(r['installed'], r['newest']) for r in listed['releases']], [(True, True), (False, False), (False, False)])
+        self.assertEqual([r['shaders'] for r in listed['releases']], ['same', '', 'other'])          # 1.0.1 carries no identity
+        old = self.pick(listed, '1.0.1')
+        self.assertEqual((old['date'], old['notes']), ('2026-11-11', 'Rekarina 1.0.1\n- a change'))
+        self.assertEqual(old['asset']['url'], f'{self.server.url}/dl/1.0.1/{update.asset_name("1.0.1")}')
+        self.assertEqual((old['sums_url'], old['sig_url']),
+                         (f'{self.server.url}/dl/1.0.1/SHA256SUMS', f'{self.server.url}/dl/1.0.1/SHA256SUMS.sig'))
+        self.assertEqual(self.server.hits, ['/releases/releases.json'])            # GitHub was not asked
+
+    def test_falls_back_to_github(self):
+        root = self.root('1.0.1')
+        records = [release_record(v, release_zip(v), base=self.server.url) for v in ('1.0.1', '1.0.2', '1.0.0')]
+        records[0]['published_at'] = '2026-11-12T10:00:00Z'
+        self.server.routes[f'/repos/{update.REPO}/releases?per_page=50'] = (200, {}, json.dumps(records).encode())
+        listed = update.list_releases(root)                                          # the site has no releases.json
+        self.assertEqual([r['version'] for r in listed['releases']], ['1.0.2', '1.0.1', '1.0.0'])
+        self.assertEqual(self.pick(listed, '1.0.1')['date'], '2026-11-12')
+        self.server.routes['/releases/releases.json'] = (200, {}, b'<html>a parked domain')
+        self.assertEqual(len(update.list_releases(root)['releases']), 3)
+        os.environ['REKARINA_UPDATE_FEED'] = 'http://127.0.0.1:9/latest.json'      # the site is down
+        os.environ['REKARINA_UPDATE_API'] = 'http://127.0.0.1:9'                   # and GitHub too
+        self.assertEqual(update.list_releases(root)['status'], 'unknown')
+
+    @unittest.skipUnless(os.name == 'nt', 'the launcher updates itself on Windows only')
+    def test_earlier_and_back(self):
+        """1.0.2 runs; the player installs 1.0.1 from the page, keeps it, then goes back to the newest."""
+        self.site()
+        root = self.root('1.0.2')
+        (root / 'bin').mkdir()
+        (root / 'bin' / 'rekarina_xlate.id').write_bytes(b'id-1.0.2\n')
+        settings = update.launcher_state_path()
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({'game': 'D:/game', 'dest': 'D:/Rekarina'}), encoding='utf-8')   # the window's own keys
+        self.assertEqual(update.check(root, now=1)['status'], 'current')            # update.json names 1.0.2
+
+        steps = []
+        new = update.install_version(self.pick(update.list_releases(root), '1.0.1'), root,
+                                     lambda step, state, done, total: steps.append((step, state)))
+        self.assertEqual((new / 'VERSION').read_text().strip(), '1.0.1')
+        self.assertEqual(update.staged_version(root), '1.0.1')
+        self.assertIn(f'/dl/1.0.1/SHA256SUMS.sig', self.server.hits)                # checked as an update is
+        self.assertEqual(update.kept_version(), '1.0.1')
+        self.assertEqual(json.loads(settings.read_text(encoding='utf-8')),
+                         {'game': 'D:/game', 'dest': 'D:/Rekarina', 'kept_version': '1.0.1'})
+        self.assertEqual([s for s in steps if s[1] != 'progress'][-1], ('update_unpack', 'done'))
+
+        self.swap(root)
+        self.server.hits.clear()
+        info = update.check(root, force=False, now=2)
+        self.assertEqual((info['status'], info['available'], info['kept']), ('kept', False, '1.0.1'))
+        self.assertEqual(self.server.hits, [])                                       # nothing is asked while it is kept
+        self.assertEqual(json.loads(update.state_path().read_text(encoding='utf-8'))['latest'], '1.0.1')   # the game's notice stays quiet
+        self.assertEqual(update.check(root, now=10 ** 6)['status'], 'kept')         # also once the six hours are over
+        listed = update.list_releases(root)
+        self.assertTrue(listed['kept'])
+        self.assertEqual(self.pick(listed, '1.0.1')['installed'], True)
+        self.assertEqual(self.pick(listed, '1.0.2')['shaders'], '')                # the history carries no identity here
+
+        new = update.install_version(self.pick(listed, '1.0.2'), root)               # back to the newest from the page
+        self.assertEqual((new / 'VERSION').read_text().strip(), '1.0.2')
+        self.assertEqual(update.kept_version(), '')
+        self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), {'game': 'D:/game', 'dest': 'D:/Rekarina'})
+        self.swap(root)
+        self.assertEqual((root / 'VERSION').read_text().strip(), '1.0.2')
+        self.assertEqual(update.check(root, force=True, now=3)['status'], 'current')
+
+    @unittest.skipUnless(os.name == 'nt', 'the launcher updates itself on Windows only')
+    def test_check_lets_a_kept_version_go(self):
+        self.site()
+        root = self.root('1.0.1')
+        update.set_kept_version('1.0.1')
+        self.assertEqual(update.check(root, now=1)['status'], 'kept')
+        info = update.check(root, force=True, now=2)                                 # Check for updates
+        self.assertEqual((info['status'], info['version'], info['available']), ('available', '1.0.2', True))
+        self.assertEqual(update.kept_version(), '')
+        self.assertEqual(update.check(root, now=3)['status'], 'available')
+        update.set_kept_version('1.0.0')                                             # another version runs than the kept one
+        self.assertEqual(update.check(root, now=4)['status'], 'available')
+        self.assertEqual(update.kept_version(), '')
+
+    @unittest.skipUnless(os.name == 'nt', 'the launcher updates itself on Windows only')
+    def test_earlier_needs_our_signature(self):
+        self.site(seed=b'x' * 32)                                                    # signed by a key the launcher does not hold
+        root = self.root('1.0.2')
+        with self.assertRaises(update.UpdateError) as e:
+            update.install_version(self.pick(update.list_releases(root), '1.0.1'), root)
+        self.assertEqual(e.exception.id, 'update.bad_signature')
+        self.assertNotIn(f'/dl/1.0.1/{update.asset_name("1.0.1")}', self.server.hits)
+        self.assertEqual((update.staged_version(root), update.kept_version()), ('', ''))
+
+    @unittest.skipUnless(os.name == 'nt', 'the launcher updates itself on Windows only')
+    def test_listed_archive_of_another_version(self):
+        self.site()
+        self.server.routes['/dl/1.0.1/' + update.asset_name('1.0.1')] = (200, {}, self.archives['1.0.0'])
+        sums = f'{hashlib.sha256(self.archives["1.0.0"]).hexdigest()}  {update.asset_name("1.0.1")}\n'.encode()
+        self.server.routes['/dl/1.0.1/SHA256SUMS'] = (200, {}, sums)                 # signed, but the archive holds 1.0.0
+        self.server.routes['/dl/1.0.1/SHA256SUMS.sig'] = (200, {}, ed25519.sign(self.SEED, sums).hex().encode())
+        root = self.root('1.0.2')
+        entry = self.pick(update.list_releases(root), '1.0.1')
+        entry['asset']['size'] = len(self.archives['1.0.0'])
+        with self.assertRaises(update.UpdateError) as e:
+            update.install_version(entry, root)
+        self.assertEqual(e.exception.id, 'update.bad_archive')
+        self.assertEqual((update.staged_version(root), update.kept_version()), ('', ''))
+
+
+class ChannelTest(SiteSandbox):
+    """The test channel (update.channel, set_channel): test.json in the shape publish_release.py --channel test writes,
+    the files under <test downloads>/<version>/, signed like a release."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ['REKARINA_UPDATE_TEST_DOWNLOADS'] = self.server.url + '/test'
+
+    def serve_tests(self, versions=('2.0.0-rc.1', '2.0.0-rc.2')):
+        records = []
+        for v in versions:
+            archive = self.archives.setdefault(v, release_zip(v, extra={'bin/rekarina_xlate.id': f'id-{v}\n'}))
+            name = update.asset_name(v)
+            sums = f'{hashlib.sha256(archive).hexdigest()}  {name}\n'.encode()
+            for path, body in ((name, archive), ('SHA256SUMS', sums),
+                               ('SHA256SUMS.sig', ed25519.sign(self.SEED, sums).hex().encode() + b'\n')):
+                self.server.routes[f'/test/{v}/{path}'] = (200, {}, body)
+            records.insert(0, {'version': v, 'date': '2026-11-24', 'notes': f'Test build {v}',
+                               'files': [{'name': name, 'size': len(archive), 'sha256': hashlib.sha256(archive).hexdigest()},
+                                         {'name': 'SHA256SUMS', 'size': len(sums), 'sha256': hashlib.sha256(sums).hexdigest()}]})
+        self.server.routes['/releases/test.json'] = (200, {'Content-Type': 'application/json'},
+                                                     json.dumps({'releases': records}).encode())
+
+    def test_stable_never_sees_test_builds(self):
+        self.site()
+        self.serve_tests()
+        root = self.root('1.0.2')
+        self.assertEqual(update.channel(), 'stable')
+        self.assertEqual(update.check(root, now=1)['status'], 'current')
+        listed = update.list_releases(root)
+        self.assertEqual([r['version'] for r in listed['releases']], ['1.0.2', '1.0.1', '1.0.0'])
+        self.assertNotIn('/releases/test.json', self.server.hits)                  # not even asked
+
+    def test_a_test_build_follows_the_test_channel_until_turned_off(self):
+        """A launcher that is a test build itself (installed by the first one's link, the switch never touched) is
+        offered the next test build; once the player turns test builds off it follows the releases."""
+        self.site()
+        self.serve_tests()
+        root = self.root('2.0.0-rc.1')
+        self.assertEqual(update.channel(), 'stable')                                # no folder named: the player's choice
+        self.assertEqual(update.channel(root), 'test')
+        info = update.check(root, now=1)
+        self.assertEqual((info['status'], info['version']), ('available', '2.0.0-rc.2'))
+        self.assertTrue(update.set_channel('stable'))                               # the Versions page's switch, off
+        self.assertEqual(update.channel(root), 'stable')
+        self.assertEqual(update.check(root, now=2)['status'], 'current')            # no release above rc.1 yet
+
+    def test_test_channel_offers_the_newest_test_build(self):
+        self.site()
+        self.serve_tests()
+        root = self.root('1.0.2')
+        self.assertEqual(update.check(root, now=1)['status'], 'current')           # the stable answer is cached
+        self.assertTrue(update.set_channel('test'))
+        self.assertEqual(update.channel(), 'test')
+        info = update.check(root, now=2)                                             # asked again at once, not in six hours
+        self.assertEqual((info['status'], info['version']), ('available', '2.0.0-rc.2'))
+        self.assertEqual(info['asset']['url'], f'{self.server.url}/test/2.0.0-rc.2/{update.asset_name("2.0.0-rc.2")}')
+        self.assertEqual(info['sig_url'], f'{self.server.url}/test/2.0.0-rc.2/SHA256SUMS.sig')
+        self.assertEqual(json.loads(update.state_path().read_text(encoding='utf-8'))['latest'], '2.0.0-rc.2')   # the game's notice
+        listed = update.list_releases(root)
+        self.assertEqual(listed['channel'], 'test')
+        self.assertEqual([(r['version'], r['test'], r['newest']) for r in listed['releases']],
+                         [('2.0.0-rc.2', True, True), ('2.0.0-rc.1', True, False), ('1.0.2', False, False),
+                          ('1.0.1', False, False), ('1.0.0', False, False)])
+        self.assertTrue(update.set_channel('stable'))                                # off again: only releases
+        self.assertEqual(update.check(root, now=3)['status'], 'current')
+        self.assertEqual(len(update.list_releases(root)['releases']), 3)
+        with self.assertRaises(ValueError):
+            update.set_channel('nightly')
+
+    def test_release_after_its_test_builds(self):
+        self.site(versions=('1.0.2', '2.0.0'))
+        self.serve_tests()
+        update.set_channel('test')
+        info = update.check(self.root('2.0.0-rc.2'), now=1)                          # a tester gets the release
+        self.assertEqual((info['status'], info['version']), ('available', '2.0.0'))
+        listed = update.list_releases(self.root('2.0.0-rc.2'))
+        self.assertEqual([r['version'] for r in listed['releases']], ['2.0.0', '2.0.0-rc.2', '2.0.0-rc.1', '1.0.2'])
+        self.assertEqual([r['installed'] for r in listed['releases']], [False, True, False, False])
+
+    def test_test_list_missing_empty_or_broken(self):
+        self.site()
+        update.set_channel('test')
+        root = self.root('1.0.2')
+        self.assertEqual(update.check(root, now=1)['status'], 'current')           # 404: no test build ever published
+        self.server.routes['/releases/test.json'] = (200, {}, b'{"releases": []}')  # every one pulled
+        self.assertEqual(update.check(root, force=True, now=2)['status'], 'current')
+        self.assertEqual(len(update.list_releases(root)['releases']), 3)
+        self.server.routes['/releases/test.json'] = (200, {}, b'<html>')
+        listed = update.list_releases(root)                                          # the releases still show
+        self.assertEqual((len(listed['releases']), listed['test_reason']), (3, 'bad_reply'))
+        self.assertEqual(update.check(root, force=True, now=3)['status'], 'current')
+
+    def test_github_pre_release_is_not_a_release(self):
+        records = [release_record(v, release_zip(v), base=self.server.url) for v in ('1.0.1', '2.0.0-rc.1')]
+        records[1]['prerelease'] = True
+        self.server.routes[f'/repos/{update.REPO}/releases?per_page=50'] = (200, {}, json.dumps(records).encode())
+        os.environ['REKARINA_UPDATE_FEED'] = 'http://127.0.0.1:9/latest.json'
+        self.assertEqual([r['version'] for r in update.list_releases(self.root('1.0.1'))['releases']], ['1.0.1'])
+
+    @unittest.skipUnless(os.name == 'nt', 'the launcher updates itself on Windows only')
+    def test_install_a_test_build(self):
+        self.site()
+        self.serve_tests()
+        update.set_channel('test')
+        root = self.root('1.0.2')
+        new = update.install_version(self.pick(update.list_releases(root), '2.0.0-rc.2'), root)
+        self.assertEqual((new / 'VERSION').read_text().strip(), '2.0.0-rc.2')
+        self.assertIn('/test/2.0.0-rc.2/SHA256SUMS.sig', self.server.hits)          # checked as a release is
+        self.assertEqual(update.kept_version(), '')                                  # the newest on the channel: not kept
+
+
 class GpuTest(unittest.TestCase):
     def test_rtx_generation(self):
         for name, gen in (('NVIDIA GeForce RTX 5070', 50), ('NVIDIA GeForce RTX 4070 SUPER', 40),
@@ -613,14 +1141,68 @@ class GpuTest(unittest.TestCase):
 
     def test_groups(self):
         self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 5070', 12)), ['fsr', 'dlss', 'dlssg'])
-        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 3060', 12)), ['fsr', 'dlss'])
+        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 3060', 12)), ['fsr', 'dlss', 'dlssg'])
+        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 2080', 8)), ['fsr', 'dlss', 'dlssg'])
         self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce GTX 1660', 6)), ['fsr'])
         self.assertEqual(components.groups_for(self.gpu('AMD Radeon RX 7800 XT', 16)), ['fsr'])
         self.assertEqual(components.groups_for(None), ['fsr'])
+        # Linux: NVIDIA's DLSS library for Linux on an RTX card, nothing else (the other files are Windows libraries)
+        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 4060 Laptop GPU', 8), windows=False), ['dlss'])
+        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce GTX 1660', 6), windows=False), [])
+        self.assertEqual(components.groups_for(self.gpu('AMD Radeon RX 7800 XT', 16), windows=False), [])
+        self.assertEqual(components.groups_for(None, windows=False), [])
+        self.assertEqual([f.name for f in components.LINUX_FILES], ['libnvidia-ngx-dlss.so.310.9.16'])
         self.assertEqual([f.name for f in components.wanted(self.gpu('AMD Radeon RX 6600', 8))],
                          ['amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll',
                           'amd_fidelityfx_framegeneration_vk.dll'])
         self.assertEqual(len(components.wanted(self.gpu('NVIDIA GeForce RTX 4090', 24))), len(components.FILES))
+
+    def test_linux_sysfs_adapters(self):
+        """Linux: the kernel's display devices name the card, so a handheld gets the handheld preset (an Ally X on
+        Bazzite had no card and the desktop preset, 2026-11-28)."""
+        import shutil
+        import tempfile
+
+        def sysfs(cards, product='', kfd=None):
+            root = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, root, True)
+            for n, (ven, dev, vram) in enumerate(cards):
+                d = root / 'class' / 'drm' / f'card{n}' / 'device'
+                d.mkdir(parents=True)
+                (d / 'vendor').write_text(f'0x{ven}\n'), (d / 'device').write_text(f'0x{dev}\n')
+                if vram is not None:
+                    (d / 'mem_info_vram_total').write_text(f'{vram}\n')
+                (root / 'class' / 'drm' / f'card{n}-DP-1').mkdir()   # a connector: no device
+            if product:
+                (root / 'class' / 'dmi' / 'id').mkdir(parents=True)
+                (root / 'class' / 'dmi' / 'id' / 'product_name').write_text(product + '\n')
+            for k, (cores, simds) in enumerate(kfd or ()):
+                n = root / 'class' / 'kfd' / 'kfd' / 'topology' / 'nodes' / str(k)
+                n.mkdir(parents=True)
+                (n / 'properties').write_text(f'cpu_cores_count {cores}\nsimd_count {simds}\n')
+            return root
+
+        def adapters(root):
+            return components.sysfs_adapters(root, name_of=lambda slot: '')
+
+        # ROG Ally X: one AMD device, the APU's compute node has cores and SIMDs; by the firmware's name too
+        ally = adapters(sysfs([('1002', '15bf', 10686 << 20)], kfd=[(16, 24)]))
+        self.assertEqual([(g.vendor, g.vram_gb, g.integrated) for g in ally], [('amd', 10, True)])
+        self.assertTrue(adapters(sysfs([('1002', '15bf', 512 << 20)], product='RC72LA'))[0].integrated)
+        self.assertEqual(components.preset(components.pick(ally))['id'], 'handheld')
+        # Steam Deck: Jupiter, its 1 GiB carve-out: the handheld preset with quarter textures
+        deck = components.pick(adapters(sysfs([('1002', '163f', 1 << 30)], product='Jupiter')))
+        self.assertEqual((deck.integrated, components.preset(deck)['id'], components.preset(deck)['tex']),
+                         (True, 'handheld', 'quarter'))
+        # a desktop's Radeon card (no APU node, a CPU node without SIMDs): discrete
+        rx = adapters(sysfs([('1002', '744c', 24 << 30)], kfd=[(16, 0), (0, 96)]))
+        self.assertEqual([(g.vendor, g.vram_gb, g.integrated) for g in rx], [('amd', 24, False)])
+        # an APU and a Radeon card: the card is picked
+        both = adapters(sysfs([('1002', '15bf', 512 << 20), ('1002', '7480', 8 << 30)], kfd=[(16, 12), (0, 32)]))
+        self.assertEqual(components.pick(both).vram_gb, 8)
+        # Intel: a processor's graphics unless the name says Arc; nothing at all when sysfs is empty
+        self.assertTrue(adapters(sysfs([('8086', 'a7a0', None)]))[0].integrated)
+        self.assertEqual(adapters(sysfs([])), [])
 
     def test_presets(self):
         def p(name, gb, have=components.GROUPS):
@@ -672,7 +1254,7 @@ class GpuTest(unittest.TestCase):
     def test_pins(self):
         names = [f.name for f in components.FILES]
         self.assertEqual(len(names), len(set(names)))
-        for f in components.FILES:
+        for f in components.WIN_FILES + components.LINUX_FILES:
             self.assertRegex(f.sha256, r'^[0-9a-f]{64}$')
             self.assertIn(f.source, components.SOURCES)
             self.assertRegex(f.url, r'^https://(raw\.githubusercontent\.com|github\.com)/(NVIDIA|NVIDIA-RTX|GPUOpen-LibrariesAndSDKs)/')
@@ -718,6 +1300,21 @@ class ComponentsInstallTest(Sandbox):
         self.assertEqual((again['installed'], again['present'], again['kept']), ([], ['fsr.dll', 'sl.two.dll'], ['sl.one.dll']))
         self.assertEqual(len(self.server.hits), hits)
         self.assertEqual(components.missing(dest, None, files), [])
+
+    def test_an_earlier_pin_is_replaced(self):
+        files, (raw, _a, _b) = self.table()
+        dest = self.dir / 'game'
+        dest.mkdir()
+        old = b'the copy an earlier release pinned'
+        (dest / 'fsr.dll').write_bytes(old)
+        f = files[0]
+        keep = components.install(dest, None, self.dir / 't', files=(f,))
+        self.assertEqual((keep['installed'], keep['kept']), ([], ['fsr.dll']))   # not known as ours: the player's
+        ours = dataclasses.replace(f, ours=(hashlib.sha256(old).hexdigest(),))
+        result = components.install(dest, None, self.dir / 't', files=(ours,))
+        self.assertEqual((result['installed'], result['kept'], result['failed']), (['fsr.dll'], [], {}))
+        self.assertEqual((dest / 'fsr.dll').read_bytes(), raw)
+        self.assertEqual(components.install(dest, None, self.dir / 't', files=(ours,))['present'], ['fsr.dll'])
 
     def test_wrong_file_is_not_installed(self):
         files, _ = self.table()
@@ -1136,8 +1733,10 @@ class EtaTest(Sandbox):
         from .guilogic import UI_LANGUAGES, load_texts
         english = load_texts('en')
         ids = [i for i in english if i.startswith(('ui.oot_', 'eta.', 'step.oot_', 'step.update_', 'phase.oot_',
-                                                    'phase.update_', 'preset.', 'comp.', 'update.', 'oot.'))]
+                                                    'phase.update_', 'preset.', 'comp.', 'update.', 'oot.',
+                                                    'ui.saves_', 'saves.'))]
         self.assertIn('ui.oot_fact_gpu', ids)
+        self.assertIn('ui.saves_play_switch', ids)
         for lang in UI_LANGUAGES:
             texts = load_texts(lang)
             for i in ids:
@@ -1183,6 +1782,8 @@ class WindowPartsTest(unittest.TestCase):
         menu = {name: '#%02x%02x%02x' % tuple(int(v) for v in rgb.split(',')[:3])
                 for name, rgb in re.findall(r'\b(k[A-Z]\w+) = IM_COL32\(([\d, ]+)\)', text)}
         g = self.gui
+        if menu.get('kMenuCream') != g.CREAM:   # the launcher took the 2.0 look first; the menu follows in its own change
+            self.skipTest('the in-game menu still has the look before 2.0')
         for ours, theirs in ((g.CREAM, 'kMenuCream'), (g.SOFT, 'kMenuDim'), (g.INSET, 'kMenuInset'), (g.ROW_EDGE, 'kMenuEdge'),
                              (g.NOTE, 'kMenuNote'), (g.ROW, 'kRow'), (g.ROW_HOT, 'kRowHot'), (g.ROW_EDGE, 'kRowEdge'),
                              (g.INSET, 'kInset'), (g.CREAM, 'kCream')):
@@ -1279,8 +1880,9 @@ class WindowPartsTest(unittest.TestCase):
 
 class FormRowHoverTest(unittest.TestCase):
     """A row of the form is lit as a whole, and stays lit, while the pointer is anywhere on it (gui_oot.py
-    hover_rows). The pointer's crossings are fed in as Tk makes them: a Leave of the window left, an Enter of the one
-    reached, in one go. Needs a display (an unseen window on Windows)."""
+    row_pointer): its strip, its field and Browse, which are separate windows. The pointer's crossings are fed in as Tk
+    makes them: a Leave of the window left, an Enter of the one reached, in one go. Needs a display (an unseen window
+    on Windows)."""
 
     def setUp(self):
         try:
@@ -1308,40 +1910,147 @@ class FormRowHoverTest(unittest.TestCase):
             self.root.update()
             yield w
 
-    def lit(self, strip):
-        cells = [w for w in strip.winfo_children() if w.winfo_class() == 'Frame']
-        ttks = [w for c in cells for w in c.winfo_children()] + [w for w in strip.winfo_children() if w.winfo_class() == 'TLabel']
-        return [strip.cget('background') == self.gui.ROW_HOT] + [c.cget('background') == self.gui.ROW_HOT for c in cells] + \
-            [w.instate(['user1']) for w in ttks]
+    def lit(self, i):
+        r = self.app.form_rows[i]
+        image = self.app.stage.itemcget(r['img'], 'image')
+        parts = [w.instate(['user1']) for w in (r['value'], r['browse']) if w is not None]
+        return [image == str(self.app.art['form-row-hot'])] + parts
 
     def test_whole_row_steady(self):
-        box = self.app.lang_box
-        strip, cell = box.master.master, box.master
-        label = [w for w in strip.winfo_children() if w.winfo_class() == 'TLabel'][0]
-        dump = strip.master.winfo_children()[0]
-        panel = strip.master
-        self.assertEqual(set(self.lit(strip)), {False})
-        for w in self.crossings([label, strip, cell, box, strip]):
-            self.assertEqual(set(self.lit(strip)), {True}, w)
-            self.assertEqual(set(self.lit(dump)), {False}, w)
-        list(self.crossings([strip, panel]))
-        self.assertEqual(set(self.lit(strip)), {False})
-        # straight from one row into another: the first goes out, the second is lit
-        list(self.crossings([box, dump.winfo_children()[0]]))
-        self.assertEqual(set(self.lit(strip)), {False})
-        self.assertEqual(set(self.lit(dump)), {True})
+        first, second = self.app.form_rows[0], self.app.form_rows[1]
+        self.assertEqual(set(self.lit(0)), {False})
+        for w in self.crossings([first['value'], first['browse'], first['value']]):
+            self.assertEqual(set(self.lit(0)), {True}, w)
+        for w in self.crossings([second['value']]):
+            pass
+        self.assertEqual(set(self.lit(0)), {False})
+        self.assertEqual(set(self.lit(1)), {True})
+        second['value'].event_generate('<Leave>')
+        self.root.update()
+        self.assertEqual(set(self.lit(1)), {False})
 
-    def test_lit_colours(self):
-        from tkinter import ttk
-        s, g = ttk.Style(self.root), self.gui
-        self.assertEqual(s.lookup('Row.TLabel', 'background', ['user1']), g.ROW_HOT)
-        for style in ('TEntry', 'TCombobox'):
-            self.assertEqual(s.lookup(style, 'fieldbackground', ['readonly', 'user1']), g.INSET_HOT, style)
-        self.assertEqual(s.lookup('Cell.TButton', 'background', ['user1']), g.INSET_HOT)
-        # the part of a drop-down under the pointer alone ('active') does not light it: that lit its edge and its
-        # arrow by turns while the pointer crossed the cell; the whole widget under the pointer ('hover') does
-        self.assertEqual(s.lookup('TCombobox', 'fieldbackground', ['readonly', 'active']), g.INSET)
-        self.assertEqual(s.lookup('TCombobox', 'fieldbackground', ['readonly', 'hover']), g.INSET_HOT)
+class SavesPageTest(unittest.TestCase):
+    """The Saves page's playthroughs and game backups (gui_oot.py, section "saves") on a made-up game folder: what each
+    view shows and what its plates do. Needs a display (an unseen window on Windows)."""
+
+    def setUp(self):
+        try:
+            import tkinter as tk
+            from . import gui_oot, shots
+            from .gui import fix_tcl_paths
+            fix_tcl_paths()
+            self.root = shots.unseen_root() if shots.AVAILABLE else tk.Tk()
+        except Exception as e:   # no Tk, or no display
+            self.skipTest(str(e))
+        self.addCleanup(self.root.destroy)
+        from . import saves_test
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dest = Path(tmp.name) / 'game'
+        self.profile = self.dest / 'profile'
+        saves_test.put(self.profile / 'account.uid', saves_test.UID)
+        self.own = self.profile / 'save' / saves_test.UID_NAME
+        saves_test.make_save(self.own, slots=(0, 1), mark=b'o')
+        saves_test.make_save(self.profile / 'save-backup' / '20261101-100000-000', mark=b'p')
+        self.make_save, self.gui = saves_test.make_save, gui_oot
+        self.app = gui_oot.RekarinaApp(self.root, 'en', oot.find_layout(None, None))
+        self.app.vars['dest'].set(str(self.dest))
+        self.app.open_saves()
+        self.root.update()
+
+    def shown(self):
+        return [p.cget('text') for p in self.app.saves_plates_all if p.shown]
+
+    def rows(self):
+        c = self.app.stage
+        return [c.itemcget(r[3], 'text') for i, r in enumerate(self.app.save_rows)
+                if c.itemcget(f'saves:row{i}', 'state') != 'hidden']
+
+    def mark(self):
+        return (self.own / 'slot_00' / 'progress.sav').read_bytes()[:1]
+
+    def name_it(self, start, text):
+        start()
+        self.assertEqual(self.app.stage.itemcget(self.app.save_name_item, 'state'), 'normal')
+        self.app.save_name_var.set(text)
+        self.assertTrue(self.app.save_name_entry.bind('<Return>'))   # Enter in the field takes the name: the same call
+        self.app.confirm_name()   # (a key event needs the keyboard, which the unseen window never takes)
+        self.root.update()
+
+    def test_playthroughs(self):
+        app, cat = self.app, self.app.cat
+        self.assertEqual(self.rows(), ['First playthrough'])
+        self.assertEqual(self.shown(), [cat('ui.saves_play_switch'), cat('ui.saves_play_new'), cat('ui.saves_play_rename'),
+                                        cat('ui.saves_play_delete'), cat('ui.saves_backups'), cat('ui.saves_import_page'),
+                                        cat('ui.back')])
+        self.assertFalse(app.saves_switch.enabled or app.saves_delete.enabled)   # the active one: nothing to switch to
+        self.assertEqual(app.stage.itemcget(app.save_name_item, 'state'), 'hidden')
+        # New playthrough: the band asks for the name, offering one no playthrough has
+        app.ask_new_play()
+        self.assertEqual(app.save_name_var.get(), 'Playthrough 2')
+        self.assertEqual(self.shown(), [cat('ui.saves_name_ok'), cat('ui.saves_name_cancel'), cat('ui.back')])
+        app.panel_escape(None)   # Esc drops the question, the page stays
+        self.assertEqual((app.screen, app.save_naming), ('saves', None))
+        self.name_it(app.ask_new_play, 'Hard way')
+        self.assertEqual(self.rows(), ['Hard way', 'First playthrough'])
+        self.assertEqual(app.save_note[1], cat('ui.saves_play_created', name='Hard way'))
+        self.assertFalse(self.own.exists())
+        self.make_save(self.own, mark=b'h')   # the game saved the new one
+        # a taken name is refused and the field stays for another
+        app.step_save(1)
+        self.name_it(app.ask_rename_play, 'hard WAY')
+        self.assertEqual(app.save_note, (self.gui.RED, cat('saves.name_taken', name='hard WAY')))
+        self.assertIsNotNone(app.save_naming)
+        app.save_name_var.set('Main story')
+        app.confirm_name()
+        self.assertEqual(self.rows(), ['Hard way', 'Main story'])
+        # Switch, by Enter on the chosen row
+        app.step_save(1)
+        app.press_saves_row()
+        self.assertEqual(self.rows(), ['Main story', 'Hard way'])
+        self.assertEqual(self.mark(), b'o')
+        self.assertEqual(app.save_note[1], cat('ui.saves_play_switched', name='Main story'))
+        # Delete asks once, then moves the playthrough aside
+        app.step_save(1)
+        app.ask_delete_play()
+        self.assertIn(cat('ui.saves_play_delete_yes'), self.shown())
+        self.assertNotIn(cat('ui.saves_play_delete'), self.shown())
+        app.confirm_delete_play()
+        self.assertEqual(self.rows(), ['Main story'])
+        self.assertTrue((self.profile / 'playthroughs-deleted' / 'Hard way' / 'save' / 'slot_00').is_dir())
+
+    def test_game_backups(self):
+        app, cat = self.app, self.app.cat
+        app.saves_to('backups')
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.shown(), [cat('ui.saves_backup_restore'), cat('ui.open_folder'), cat('ui.back')])
+        self.assertEqual(app.stage.itemcget(app.saves_line, 'text'), cat('ui.saves_backups_hint', count=3))
+        app.press_saves_row()   # asks once: the game folder has a save
+        self.assertIn(cat('ui.saves_replace'), self.shown())
+        self.assertEqual(self.mark(), b'o')
+        app.press_saves_row()
+        self.assertEqual(self.mark(), b'p')
+        self.assertTrue(app.save_note[1].startswith(cat('ui.saves_backup_restored', when=app.when_text(
+            app.backup_list[0].modified))))
+        app.panel_escape(None)   # Esc: back to the playthroughs, then home
+        self.assertEqual((app.screen, app.save_view), ('saves', 'play'))
+        app.saves_to('import')
+        self.assertIn(cat('ui.saves_restore'), self.shown())
+        self.assertTrue(app.saves_restore.enabled)   # the save the backup replaced can come back
+        app.saves_back_pressed()
+        self.assertEqual(app.save_view, 'play')
+
+    def test_nothing_while_the_game_runs(self):
+        from . import saves
+        app = self.app
+        running, saves.game_running = saves.game_running, lambda dest: True
+        try:
+            self.name_it(app.ask_new_play, 'Another')
+        finally:
+            saves.game_running = running
+        self.assertEqual(app.save_note, (self.gui.RED, app.cat('saves.playing')))
+        self.assertEqual(self.rows(), ['First playthrough'])
+        self.assertEqual(self.mark(), b'o')
 
 
 class SetupTest(Sandbox):

@@ -265,6 +265,23 @@ def work_folder(default, asked, dest):
     return here, None
 
 
+def protected_folder(path):
+    """The Windows folder under which path lies where Windows lets a program write only with administrator rights
+    (Program Files, Program Files (x86), the Windows folder), or None. The game writes its log, caches, settings and
+    saves into its own folder: installed there, it starts only as administrator (a player's report, 2026-11-24)."""
+    if os.name != 'nt':
+        return None
+    p = os.path.normcase(os.path.abspath(str(path)))
+    for var in ('ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'SystemRoot'):
+        base = os.environ.get(var)
+        if not base:
+            continue
+        b = os.path.normcase(os.path.abspath(base)).rstrip('\\/')
+        if p == b or p.startswith(b + os.sep):
+            return base
+    return None
+
+
 def free_bytes(path):
     p = Path(path)
     while not p.exists():
@@ -494,9 +511,13 @@ def find_layout(root=None, toolchain=None, temp=None):
     version = (root / 'VERSION').read_text(encoding='utf-8').strip() if (root / 'VERSION').is_file() else 'unknown'
     bundled = root / 'python' / ('python.exe' if WIN else 'bin/python3')
     if bundled.is_file():   # a release folder
+        # The working files go to the release's temp/ on Windows. On Linux the release is the AppImage, mounted read-only
+        # (rc.9 and rc.10 stopped at once: "Read-only file system: '/tmp/.mount_.../temp'"), so they go to the game
+        # folder's .setup-work (work_folder with no default), as TotK's layout does on Linux (installer/layout.py).
         return OotLayout(root=root, dev=False, release=version, python=bundled, tools=root / 'tools', recomp=root / 'recomp',
                          llvm=root / 'llvm', ninja=root / 'bin' / ('ninja' + EXE), deps=root / 'runtime' / 'deps',
-                         xlate=root / 'bin' / ('rekarina_xlate' + EXE), temp=Path(temp) if temp else root / 'temp',
+                         xlate=root / 'bin' / ('rekarina_xlate' + EXE),
+                         temp=Path(temp) if temp else (root / 'temp' if WIN else None),
                          pgo=root / 'data' / 'pgo-oot.profdata',
                          sysroot=None if WIN else root / 'llvm' / 'sysroot',
                          libs=() if WIN else (root / 'bin' / 'libSDL3.so.0',))
@@ -673,6 +694,12 @@ class Check(Step):
                 rep.log(f'{game_ini(ctx.dest).name}: the game now reads its data from {ctx.nup}')
         except OSError as e:
             raise InstallError('cleanup.ini_failed', ini_file=INI, detail=str(e)) from None
+        guarded = protected_folder(ctx.dest)
+        if guarded:   # a first install is refused; one already there is told, and goes on (it may run as administrator)
+            if not (ctx.dest / GAME_EXE).is_file():
+                raise InstallError('oot.protected_folder', path=str(ctx.dest))
+            rep.log(f'the game folder {ctx.dest} lies in {guarded}: the game writes into its own folder there only as '
+                    f'administrator; moving the folder elsewhere ends that')
         rep.progress(self.id, 'space', force=True)
         ctx.dest.mkdir(parents=True, exist_ok=True)
         ctx.temp.mkdir(parents=True, exist_ok=True)
@@ -821,6 +848,25 @@ class Compile(Step):
     def run(self, ctx):
         layout, rep, build = ctx.layout, ctx.reporter, ctx.temp / 'build'
         phase = ['compile']
+        # Linux: the toolchain lives in the AppImage's mount, a new /tmp/.mount_... at every start, and ninja's .ninja_deps
+        # keeps the headers of the build before it by their absolute paths there. When that mount was left behind broken,
+        # ninja stopped at its first look at one ("stat(/tmp/.mount_.../llvm/lib/clang/23/include/stddef.h): Transport
+        # endpoint is not connected", a tester's Deck after an update). Every compile command names the toolchain too, so
+        # a build with another toolchain path compiles everything again anyway: its dependency log goes first.
+        if not WIN:
+            stamp = build / '.toolchain-path'
+            now = str(layout.llvm)
+            try:
+                was = stamp.read_text(encoding='utf-8').strip() if stamp.is_file() else None
+            except OSError:
+                was = None
+            if was != now:
+                (build / '.ninja_deps').unlink(missing_ok=True)
+            try:
+                build.mkdir(parents=True, exist_ok=True)
+                stamp.write_text(now + '\n', encoding='utf-8')
+            except OSError:
+                pass
 
         def parse(line):
             m = NINJA_LINE.match(line)
@@ -855,6 +901,16 @@ class Compile(Step):
         return {'exe_size': exe.stat().st_size}
 
 
+def components_failure(failed, untrusted=()):
+    """The text id and its parameters for optional libraries that did not arrive, {name: reason}: the reason shown is
+    the first one, and when that download stopped on the certificate check (Python's and then Windows' own,
+    components.install's 'untrusted') the text says so in the player's language. The setup's step and the launcher's
+    Retry say it alike."""
+    first = next(iter(failed))
+    return ('oot.components_certificate' if first in untrusted else 'oot.components_failed',
+            {'files': ', '.join(n for n in failed if n != '*') or '-', 'detail': failed[first][:300]})
+
+
 class Components(Step):
     """The upscaler libraries for this machine's graphics card, beside the game (components.py: which, from where,
     under which license). Never fails the setup: without them the game runs in its base mode, the record says what
@@ -880,7 +936,7 @@ class Components(Step):
         rep.progress(self.id, 'detect', force=True)
         rep.log(f'components: graphics card: {components.describe(gpu) or "not detected"}; '
                 f'groups: {", ".join(components.groups_for(gpu))}')
-        failed, files, ours = {}, [], []
+        failed, files, ours, untrusted = {}, [], [], []
         try:
             shim = ctx.layout.shim   # ours, bundled: frame generation loads Streamline through it
             if shim.is_file() and 'dlssg' in components.groups_for(gpu):
@@ -891,7 +947,7 @@ class Components(Step):
                 ours.append(RENHDRUM)
             result = components.install(ctx.dest, gpu, ctx.temp / 'components', log=rep.log,
                                         progress=lambda group, done, total: rep.progress(self.id, group, done, total, 'bytes'))
-            failed = result['failed']
+            failed, untrusted = result['failed'], result.get('untrusted', [])
             files = result['installed'] + result['present'] + result['kept'] + ours
             for name in result['kept']:
                 rep.log(f'components: {name} in the game folder is not the pinned version: kept as it is')
@@ -902,8 +958,8 @@ class Components(Step):
             failed = {'*': f'{type(e).__name__}: {e}'}
         shutil.rmtree(ctx.temp / 'components', ignore_errors=True)
         if failed:
-            rep.warning('oot.components_failed', files=', '.join(n for n in failed if n != '*') or '-',
-                        detail=next(iter(failed.values()))[:300])
+            id, params = components_failure(failed, untrusted)
+            rep.warning(id, **params)
         chosen = components.preset(gpu, components.usable(ctx.dest))
         return {'gpu': gpu.to_json() if gpu else None, 'groups': components.groups_for(gpu), 'files': files,
                 'failed': sorted(failed), 'preset': {'id': chosen['id'], 'tex': chosen['tex']}}
@@ -917,9 +973,14 @@ class Prompts(Step):
     id = 'oot_prompts'
 
     TOOLS = ('make_oot_prompts.py', 'oot_hint_layout.py', 'button_icons.py', 'make_ext_font.py')
+    # the System page's controller pictures (prompts-pads.bin): the tool and our drawings
+    PAD_TOOLS = ('make_oot_pads.py', 'data/pads')
+    # the outlines button_icons.py takes from Kenney's Input Prompts (the triggers, Create)
+    SHAPE_DATA = ('data/prompt_shapes.json',)
 
     def key(self, ctx):
-        return fingerprint('oot-prompts-3', ctx.keys['oot_extract'], code_stamp(*(ctx.layout.tools / n for n in self.TOOLS)))
+        return fingerprint('oot-prompts-3', ctx.keys['oot_extract'],
+                           code_stamp(*(ctx.layout.tools / n for n in self.TOOLS + self.PAD_TOOLS + self.SHAPE_DATA)))
 
     def adopts(self, ctx, record):
         """A record of the key's form before 1.2.8 ('oot-prompts-2': the tools by their bytes) stands when those bytes
@@ -953,6 +1014,18 @@ class Prompts(Step):
                     raise InstallError('oot.prompts_failed', code=code, log=str(log))
         except Unstable as e:
             raise e.error() from None
+        # The System page's controller pictures (prompts-pads.bin). Without them the game shows its own controller, as
+        # before: a failure is logged and the setup goes on.
+        try:
+            code, log = tool_steady(ctx, self.id, layout.tools / 'make_oot_pads.py', ['--out', build, '--nup', ctx.nup])
+            if code:
+                (build / 'prompts-pads.bin').unlink(missing_ok=True)
+                rep.log(f'make_oot_pads.py failed (exit code {code}, its log is {log}): the System page keeps the '
+                        f'game\'s own controller picture')
+        except Unstable as e:
+            (build / 'prompts-pads.bin').unlink(missing_ok=True)
+            rep.log(f'make_oot_pads.py failed in different ways ({e}): the System page keeps the game\'s own '
+                    f'controller picture')
         return {}
 
 
@@ -1171,19 +1244,40 @@ def seed_from_folder(ctx, step_id, build):
 
 
 LOOSE_SHADER_FILE = re.compile(r'[0-9a-f]{64}\.(spv|res\.json|use)$')   # tools/pack_shader_cache.py NAME, beside in/*.in
+SHADER_SHARD = re.compile(r'[0-9a-f]{2}$')   # tools/pack_shader_cache.py SHARD: a folder of loose files
 
 
 def has_loose_shader_files(cache):
-    """Whether a shader cache holds files tools/pack_shader_cache.py would fold into its pack: stops at the first one."""
-    try:
-        with os.scandir(cache) as it:
-            for e in it:
-                if LOOSE_SHADER_FILE.match(e.name):
-                    return True
-        with os.scandir(cache / 'in') as it:
-            return any(e.name.endswith('.in') for e in it)
-    except OSError:
+    """Whether a shader cache holds what tools/pack_shader_cache.py would fold into its pack: the game's store, or a
+    loose file (stops at the first one): in the cache and in/ themselves (versions before 2.0), or in one folder per
+    first byte of the name (<cache>/<2 hex digits>, in/<2 hex digits>)."""
+    def any_in(folder, loose):
+        """A loose file in folder or in one of its folders of loose files."""
+        try:
+            with os.scandir(folder) as it:
+                shards = []
+                for e in it:
+                    if loose(e.name):
+                        return True
+                    if SHADER_SHARD.match(e.name):
+                        shards.append(e.path)
+            for s in shards:
+                with os.scandir(s) as it:
+                    if any(loose(e.name) for e in it):
+                        return True
+        except OSError:
+            pass
         return False
+    try:   # the game's store of what it translated since the pack (runtime/gfx_shader.c, section "the store")
+        if (cache / 'shader-cache.added').stat().st_size > 0:
+            return True
+    except OSError:
+        pass
+    return any_in(cache, LOOSE_SHADER_FILE.match) or any_in(cache / 'in', lambda n: n.endswith('.in'))
+
+
+# The pipeline key seeds tools/package_oot.py unpacks into the game folder (tools/make_seed_keys.py writes them).
+SEED_FILES = ('pipeline-keys-oot.bin.gz', 'pipeline-keys-mesh-oot.bin.gz', 'compute-used-oot.bin.gz')
 
 
 class Package(Step):
@@ -1196,10 +1290,13 @@ class Package(Step):
         # (the texture step's tool and choice: a folder set up before it gets its textures prepared once)
         # (the compile key through compile_base_key: the shader key no longer holds it, and a new exe must be copied and
         # its driver cache warmed; the pack tool: a changed pack layout is converted here)
+        # (the release's pipeline key seeds this step unpacks into the folder: a release that changes only them, with the
+        # same code, must still bring them; until 2026-11-27 such an update kept the old seeds)
+        seeds = [ctx.layout.tools / 'data' / n for n in SEED_FILES]
         return fingerprint('oot-package-4', ctx.keys['oot_prepare'], ctx.keys.get('oot_prompts', ''), compile_base_key(ctx),
                            ctx.layout.tools / 'package_oot.py', ctx.layout.tools / 'pack_shader_cache.py',
                            ctx.layout.tools / 'oot_prepare_textures.py', 'textures-no' if getattr(opt, 'no_textures', False) else '',
-                           str(opt.dlls or ''), *([built] if built != compile_base_key(ctx) else []))
+                           str(opt.dlls or ''), *([built] if built != compile_base_key(ctx) else []), *seeds)
 
     def current(self, ctx, record):
         exe = ctx.dest / GAME_EXE

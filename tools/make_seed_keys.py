@@ -3,7 +3,8 @@ tools/data/pipeline-keys-oot.bin.gz, pipeline-keys-mesh-oot.bin.gz and compute-u
 
     python tools/make_seed_keys.py <key file or game folder> [...]
 
-Each input is a key file a game folder gathered in play, or a folder holding them: pipeline-keys.bin beside the exe (a
+Each input is a key file a game folder gathered in play, or a folder holding them (a game folder, or the met/ folder of
+a player's problem report, runtime/report.c): pipeline-keys.bin beside the exe (a
 record per graphics pipeline built, its render state and the ids of its two shaders' inputs), pipeline-keys-mesh.bin
 (a record per mesh or geometry pipeline, the ids of its three stages' inputs and its state) or compute-used.bin (the
 input id of every compute shader a dispatch asked for). Each goes to the seed of its kind, merged with the records of

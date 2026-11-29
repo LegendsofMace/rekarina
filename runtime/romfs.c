@@ -597,6 +597,14 @@ static void *read_served(const char *rel, Overlay **base, size_t *n, const char 
     return in;
 }
 
+// The whole of RomFS file rel as the game reads it, for a host reader after fs_init (oot_place_names.c): malloc'd,
+// *n bytes; NULL when missing or unreadable (logged with keeps). Any thread: game_read takes the .nup's file as the
+// game's own reads do.
+void *romfs_read_whole(const char *rel, size_t *n, const char *keeps) {
+    Overlay *base;
+    return read_served(rel, &base, n, keeps);
+}
+
 // Serves out[0..out_n) (malloc'd, freed here) in place of RomFS file `rel` and of an overlay that replaces it (base):
 // written to <profile>/<sub>/<file name of rel>. `what` names the change in the log. 0 when it cannot be written.
 static int serve_generated(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
@@ -1561,6 +1569,394 @@ static void live_main(void *arg) {
     LV.next = NULL;
     __atomic_store_n(&LV.busy, 0, __ATOMIC_RELEASE);
 }
+
+// ---- The System page's controller picture (prompts-pads.bin, tools/make_oot_pads.py)
+// The pause screen's System page draws a Switch Pro Controller, with guide lines from the control labels to its
+// controls, on every PC whatever pad is in the player's hands. It is seven images of the common layout archive, the
+// action hint's archive: the picture, its shadow and five masks of guide lines, for the Pro Controller the game reads
+// docked and seven more for the console's own controls of its handheld mode. prompts-pads.bin holds those fourteen for
+// each pad we draw (Xbox, DualSense, DualShock 4, Steam Deck, the Steam Controllers of 2026 and 2015, the Xbox Elite)
+// and the game's own (the set "nintendo"), byte for byte as the game holds them, one zstd frame a set. Each present asks
+// which picture the prompt set in use and the gamepad call for (input_map.c input_pad_picture_pick); when that is not the
+// one in memory, a worker finds where the shown images lie and writes the wanted ones over them, as hint_apply does the
+// action hint's. The textures are mirrored ones, uploaded again after a write the CPU makes (vk_texture.c
+// make_fresh); the page takes its picture and shadow when it opens, so a change waits while the page is on screen
+// (pads_on_screen) and the next opening shows the new pad whole. The game reads the archive once: the first
+// change waits until it has (layout_read_ns), and the places found are kept and checked before each change. When the
+// shown images are not where they were and not found anywhere, the game's own are searched for (an archive read
+// again), and a change that found nothing is tried again 2, 4, 8, 16 and 32 s later. No set is held between changes
+// (15 MB each): the shown one is read from the file again at the next. OoT only: TotK has no such page.
+#ifdef GAME_OOT
+#define PADS_SETS 8
+#define PADS_IMAGES 16
+#define PADS_PLACES 4
+#define PADS_TRIES 5
+static struct {
+    int tried, n, nimg;
+    char path[2200];
+    uint32_t size[PADS_IMAGES], total, largest;
+    char tex[PADS_IMAGES][32];
+    char name[PADS_SETS][32];
+    uint32_t off[PADS_SETS], len[PADS_SETS];
+    int cur;                         // the set whose images are in memory: 0, the game's own, at start
+    uint8_t *shown;                  // those images (total bytes); NULL until a change needs them
+    uint64_t at[PADS_IMAGES][PADS_PLACES];   // where each shown image was found
+    int nat[PADS_IMAGES];
+    volatile int32_t busy;           // a worker runs
+    int want;                        // the set the worker shows
+    int failed_for, tries;           // the set a change that found nothing was for (-1 none), and its tries
+    uint64_t retry_at;
+    int told;                        // the set last named in the log as wanted, -1 none
+    unsigned frame;                  // presents, for the test switch
+} PD = {.failed_for = -1, .told = -1};
+
+static void pads_load(void) {
+    PD.tried = 1;
+    const char *alt = cfg_get("REKARINA_PADS_FILE");   // a test switch: the file from elsewhere
+    if (alt && *alt) snprintf(PD.path, sizeof PD.path, "%s", alt);
+    else snprintf(PD.path, sizeof PD.path, "%s/prompts-pads.bin", index_dir);
+    FILE *f = fopen(PD.path, "rb");
+    if (!f) {   // a folder whose setup is older than the pictures: the game's own stays
+        rt_log("RomFS overlay: no prompts-pads.bin next to the game: the System page shows the game's own controller "
+               "(run the setup again)");
+        return;
+    }
+    uint32_t h[4];
+    int ok = fread(h, 4, 4, f) == 4 && h[0] == 0x44504b52u && h[1] == 1 && h[2] >= 2 && h[2] <= PADS_SETS && h[3] &&
+             h[3] <= PADS_IMAGES;
+    uint64_t total = 0;
+    for (uint32_t k = 0; ok && k < h[3]; k++) {
+        ok = fread(PD.tex[k], 1, 32, f) == 32 && fread(&PD.size[k], 4, 1, f) == 1 && PD.size[k] && PD.size[k] <= (8u << 20);
+        PD.tex[k][31] = 0;
+        if (ok) total += PD.size[k], PD.largest = PD.size[k] > PD.largest ? PD.size[k] : PD.largest;
+    }
+    for (uint32_t s = 0; ok && s < h[2]; s++) {
+        ok = fread(PD.name[s], 1, 32, f) == 32 && fread(&PD.off[s], 4, 1, f) == 1 && fread(&PD.len[s], 4, 1, f) == 1;
+        PD.name[s][31] = 0;
+    }
+    fclose(f);
+    if (!ok || strcmp(PD.name[0], "nintendo") || total > (64u << 20)) {
+        rt_log("RomFS overlay: %s failed its check: the System page shows the game's own controller (run the setup "
+               "again)", PD.path);
+        return;
+    }
+    PD.nimg = (int)h[3], PD.total = (uint32_t)total, PD.n = (int)h[2];
+    rt_log("RomFS overlay: prompts-pads.bin: the System page's controller pictures of %d pads and the game's own (%d "
+           "images, %.1f MB each set)", PD.n - 1, PD.nimg, total / 1e6);
+}
+
+static int pads_set(const char *name) {
+    for (int i = 0; name && i < PD.n; i++)
+        if (!strcmp(PD.name[i], name)) return i;
+    return -1;
+}
+
+// Set s's images (PD.total bytes, malloc'd), NULL when the file cannot give them.
+static uint8_t *pads_read_set(int s) {
+    FILE *f = fopen(PD.path, "rb");
+    uint8_t *z = f ? malloc(PD.len[s]) : NULL, *out = z ? malloc(PD.total) : NULL;
+    int ok = out && fseek(f, (long)PD.off[s], SEEK_SET) == 0 && fread(z, 1, PD.len[s], f) == PD.len[s];
+    if (f) fclose(f);
+    if (ok) {
+        size_t got = ZSTD_decompress(out, PD.total, z, PD.len[s]);
+        ok = !ZSTD_isError(got) && got == PD.total;
+    }
+    free(z);
+    if (!ok) {
+        free(out);
+        rt_log("RomFS overlay: %s: the pictures of %s cannot be read", PD.path, PD.name[s]);
+        return NULL;
+    }
+    return out;
+}
+
+// Every place in [lo, hi) where an image of imgs starts, added to PD.at (up to PADS_PLACES each). key[k]: a word of
+// image k at offset ko[k] (hint_key_at), the one the scan looks for first. A word passes a filter of one bit per
+// 16-bit hash before the keys are compared, and a key found is checked on the 64 bytes around it before the whole
+// image: the masks are mostly empty blocks, and a key word that other textures' line blocks share made a whole-image
+// compare run through long runs of zeros at each of them (the first search took 28 to 45 s, 2026-11-24).
+#define PADS_HASH(w) ((uint32_t)((w) * 2654435761u) >> 16)
+static void pads_scan(const uint8_t *imgs, const uint32_t *ko, const uint32_t *key, uint64_t lo, uint64_t hi,
+                      uint8_t *buf, uint64_t *candidates) {
+    enum { CHUNK = 4 << 20, NEAR = 32 };
+    const uint8_t *img[PADS_IMAGES];
+    uint8_t filter[8192] = {0};
+    for (int k = 0, at = 0; k < PD.nimg; at += (int)PD.size[k], k++) {
+        img[k] = imgs + at;
+        filter[PADS_HASH(key[k]) >> 3] |= (uint8_t)(1u << (PADS_HASH(key[k]) & 7));
+    }
+    for (uint64_t a = lo, end; a < hi; a = end) {
+        int st = plat_mem_state(a, hi, &end);
+        if (end <= a) break;
+        if (st != PLAT_PROT_RW && st != PLAT_PROT_READ) continue;
+        for (uint64_t p = a; p < end; p += CHUNK) {
+            // chunks overlap by the largest image's length; an image is taken in the chunk where it starts
+            uint64_t len = end - p < CHUNK + PD.largest ? end - p : CHUNK + PD.largest;
+            if (len < 4 || !plat_mem_read(p, buf, (size_t)len)) continue;
+            for (uint64_t i = 0; i + 4 <= len; i += 4) {
+                uint32_t w;
+                memcpy(&w, buf + i, 4);
+                if (!(filter[PADS_HASH(w) >> 3] >> (PADS_HASH(w) & 7) & 1)) continue;
+                for (int k = 0; k < PD.nimg; k++) {
+                    if (w != key[k] || i < ko[k] || PD.nat[k] >= PADS_PLACES) continue;
+                    uint64_t s = i - ko[k];
+                    if (s >= CHUNK || s + PD.size[k] > len) continue;
+                    (*candidates)++;
+                    uint32_t n0 = ko[k] > NEAR ? ko[k] - NEAR : 0, n1 = ko[k] + 4 + NEAR < PD.size[k] ? ko[k] + 4 + NEAR : PD.size[k];
+                    if (!memcmp(buf + s + n0, img[k] + n0, n1 - n0) && !memcmp(buf + s, img[k], PD.size[k]))
+                        PD.at[k][PD.nat[k]++] = p + s;
+                }
+            }
+        }
+    }
+}
+
+static int pads_word_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+// The offset of the word of an image the search looks for: one of four different bytes that occurs once in the image,
+// the nearest such to its middle (busy there, and a word unique in its image is rare elsewhere too). The first word
+// of four different bytes (hint_key_at) was a pattern of line blocks the masks share with many other textures: 71
+// million hits in the 1 GiB searched, 29 s (2026-11-24).
+static uint32_t pads_key_at(const uint8_t *img, uint32_t size) {
+    uint32_t n = size / 4;
+    uint32_t *w = malloc((size_t)n * 4);
+    if (!w || !n) {
+        free(w);
+        return hint_key_at(img, size);
+    }
+    memcpy(w, img, (size_t)n * 4);
+    qsort(w, n, 4, pads_word_cmp);
+    uint32_t best = UINT32_MAX;
+    for (uint32_t d = 0; d < n && best == UINT32_MAX; d++) {
+        for (int side = 0; side < 2 && best == UINT32_MAX; side++) {
+            int64_t i = side ? (int64_t)n / 2 - 1 - d : (int64_t)n / 2 + d;
+            if (i < 0 || i >= n) continue;
+            const uint8_t *b = img + 4 * i;
+            if (b[0] == b[1] || b[0] == b[2] || b[0] == b[3] || b[1] == b[2] || b[1] == b[3] || b[2] == b[3]) continue;
+            uint32_t v;
+            memcpy(&v, b, 4);
+            uint32_t lo = 0, hi = n;   // the first sorted word >= v
+            while (lo < hi) {
+                uint32_t m = (lo + hi) / 2;
+                if (w[m] < v) lo = m + 1;
+                else hi = m;
+            }
+            if (lo < n && w[lo] == v && (lo + 1 >= n || w[lo + 1] != v)) best = (uint32_t)i * 4;
+        }
+    }
+    free(w);
+    return best != UINT32_MAX ? best : hint_key_at(img, size);
+}
+
+// Where the images imgs lie (PD.at, PD.nat); returns how many were found. The 1 GiB around near (the action hint's
+// first image, in the same archive, else the font table's address) goes first, the rest of the address space only for
+// what is missing. *ms: the search's milliseconds, for the log.
+static int pads_find(const uint8_t *imgs, uint64_t near, double *ms) {
+    uint64_t t0 = plat_now_ns(), candidates = 0;
+    enum { WINDOW = 512u << 20 };
+    uint32_t ko[PADS_IMAGES], key[PADS_IMAGES];
+    for (int k = 0, at = 0; k < PD.nimg; at += (int)PD.size[k], k++) {
+        ko[k] = pads_key_at(imgs + at, PD.size[k]);
+        memcpy(&key[k], imgs + at + ko[k], 4);
+        PD.nat[k] = 0;
+    }
+    uint8_t *buf = malloc((4u << 20) + PD.largest);
+    if (!buf) return 0;
+    uint64_t lo = 0x10000, hi = RT_ADDRESS_LIMIT;
+    if (near) {
+        lo = near > lo + WINDOW ? (near - WINDOW) & ~0xfffull : lo;
+        hi = near + WINDOW < hi ? (near + WINDOW) & ~0xfffull : hi;
+    }
+    pads_scan(imgs, ko, key, lo, hi, buf, &candidates);
+    int found = 0, whole = 0;
+    for (int k = 0; k < PD.nimg; k++) found += PD.nat[k] > 0;
+    if (found < PD.nimg && (lo > 0x10000 || hi < RT_ADDRESS_LIMIT)) {
+        whole = 1;
+        pads_scan(imgs, ko, key, 0x10000, lo, buf, &candidates);
+        pads_scan(imgs, ko, key, hi, RT_ADDRESS_LIMIT, buf, &candidates);
+        found = 0;
+        for (int k = 0; k < PD.nimg; k++) found += PD.nat[k] > 0;
+    }
+    free(buf);
+    // A place that two images claim: their bytes are alike, and which is which cannot be told (the file's sets keep
+    // every image unlike the others, tools/make_oot_pads.py unique_variant): nothing is written.
+    for (int k = 0; k < PD.nimg; k++)
+        for (int j = 0; j < PD.nat[k]; j++)
+            for (int k2 = k + 1; k2 < PD.nimg; k2++)
+                for (int j2 = 0; j2 < PD.nat[k2]; j2++)
+                    if (PD.at[k][j] == PD.at[k2][j2]) {
+                        rt_log("RomFS overlay: the System page's images %s and %s found at one place (%#llx): not "
+                               "written", PD.tex[k], PD.tex[k2], (unsigned long long)PD.at[k][j]);
+                        found = 0;
+                    }
+    *ms = (plat_now_ns() - t0) / 1e6;
+    char where[PADS_IMAGES * 3 + 1] = "";
+    for (int k = 0; k < PD.nimg; k++) snprintf(where + 2 * k, sizeof where - 2 * k, "%d ", PD.nat[k] < 9 ? PD.nat[k] : 9);
+    rt_log("RomFS overlay: the System page's pictures searched: %d of %d images (places per image: %s), %llu "
+           "candidates, %s, %.0f ms", found, PD.nimg, where, (unsigned long long)candidates,
+           whole ? "the whole address space" : "the 1 GiB around the archive", *ms);
+    return found;
+}
+
+// The worker: the shown images (kept places, else a search) replaced by the set PD.want's. Prompts' worker style: one
+// at a time (PD.busy), never while the prompts' own search runs (romfs_pads_live).
+static void pads_main(void *arg) {
+    (void)arg;
+    int to = PD.want;
+    // the action hint's images are in the same archive (hint_apply found them first, at the title)
+    uint64_t t0 = plat_now_ns(), near = HT.nat[0] ? HT.at[0][0] : LV.at;
+    double ms = 0;
+    uint8_t *want = pads_read_set(to), *mem = malloc(PD.largest);
+    if (!PD.shown && want) PD.shown = pads_read_set(PD.cur);
+    int found = 0, places = 0, skipped = 0, missing = 0, ok = want && PD.shown && mem;
+    const char *was = PD.name[PD.cur];
+    if (ok) {   // the kept places still hold the shown images
+        for (int k = 0, at = 0; k < PD.nimg && ok; at += (int)PD.size[k], k++) {
+            ok = PD.nat[k] > 0;
+            for (int j = 0; j < PD.nat[k] && ok; j++)
+                ok = plat_mem_read(PD.at[k][j], mem, PD.size[k]) && !memcmp(mem, PD.shown + at, PD.size[k]);
+        }
+        // DEBUG-PADSFRESH: REKARINA_PADS_FRESH=1 searches at every change, the kept places notwithstanding (copies the
+        // game made since, as when it opens the page)
+        const char *fresh = cfg_get("REKARINA_PADS_FRESH");
+        if (ok && fresh && !strcmp(fresh, "1")) ok = 0;
+        found = ok ? PD.nimg : pads_find(PD.shown, near, &ms);
+        if (found < PD.nimg && PD.cur != 0) {   // the archive read again: the game's own images
+            uint8_t *own = pads_read_set(0);
+            if (own && pads_find(own, near, &ms) == PD.nimg) {
+                free(PD.shown);
+                PD.shown = own, PD.cur = 0, found = PD.nimg, was = PD.name[0];
+            } else {
+                free(own);
+                found = pads_find(PD.shown, near, &ms);
+            }
+        }
+    }
+    if (!want || !PD.shown || !mem || found < PD.nimg) {
+        PD.failed_for = to;
+        PD.retry_at = plat_now_ns() + (2000000000ull << (PD.tries < 5 ? PD.tries : 5));
+        PD.tries++;
+        rt_log("RomFS overlay: the System page's controller pictures of %s were not found in memory (%d of %d, %.0f ms): "
+               "%s", was, found, PD.nimg, (plat_now_ns() - t0) / 1e6,
+               PD.tries <= PADS_TRIES ? "searched again in a few seconds" : "they stay until the next change");
+    } else {
+        // mem_thaw makes a region our write tracking froze writable again; a place that is read-only for another
+        // reason is left as it is and dropped from the kept places, as a write would fault (hint_apply)
+        for (int k = 0, at = 0; k < PD.nimg; at += (int)PD.size[k], k++) {
+            int kept = 0;
+            for (int j = 0; j < PD.nat[k]; j++) {
+                uint64_t a = PD.at[k][j], end = 0, n = PD.size[k];
+                mem_thaw(a, n);
+                int rw = 1;
+                for (uint64_t x = a; rw && x < a + n; x = end) rw = plat_mem_state_walk(x, a + n, &end) == PLAT_PROT_RW && end > x;
+                if (!rw) {
+                    skipped++;
+                    continue;
+                }
+                memcpy((void *)(uintptr_t)a, want + at, n);
+                PD.at[k][kept++] = a;
+                places++;
+            }
+            PD.nat[k] = kept;
+            if (kept) memcpy(PD.shown + at, want + at, PD.size[k]);
+            else missing++;
+        }
+        rt_log("RomFS overlay: the System page's controller picture changed from %s to %s (%d images, %d places, %d "
+               "read-only left, first at %#llx, %.0f ms, %.0f of them searching)%s", was, PD.name[to], PD.nimg, places,
+               skipped, (unsigned long long)(PD.nat[0] ? PD.at[0][0] : 0), (plat_now_ns() - t0) / 1e6, ms,
+               missing ? ": some images had no writable place, tried again later" : "");
+        if (!missing) {   // memory holds set `to` whole: its images are read from the file again when next needed
+            PD.cur = to, PD.failed_for = -1, PD.tries = 0;
+            free(PD.shown);
+            PD.shown = NULL;
+        } else {
+            PD.failed_for = to, PD.retry_at = plat_now_ns() + 2000000000ull, PD.tries++;
+        }
+    }
+    free(want);
+    free(mem);
+    __atomic_store_n(&PD.busy, 0, __ATOMIC_RELEASE);
+}
+
+// 1 while the page is on screen: a mask of the shown set (a ControllerGuide image, at a place found) was bound by a draw
+// in the last PADS_SHOWN_PRESENTS presents. The page takes its picture and shadow when it opens: a change made while it
+// was open reached them only when it was opened again, written where the archive holds them or, in a test, at every
+// place a search found then (REKARINA_PADS_FRESH; no other copy of their bytes is in memory, 2026-11-24), while the
+// masks are read where they lie. A change waits until the page is closed, so an open page never shows another pad's
+// lines on the old picture.
+#define PADS_SHOWN_PRESENTS 10
+uint64_t vk_texture_presents_since_drawn(uint64_t addr);   // vk_texture.c
+static int pads_on_screen(void) {
+    for (int k = 0; k < PD.nimg; k++)
+        if (!strncmp(PD.tex[k], "ControllerGuide", 15))
+            for (int j = 0; j < PD.nat[k]; j++)
+                if (vk_texture_presents_since_drawn(PD.at[k][j]) < PADS_SHOWN_PRESENTS) return 1;
+    return 0;
+}
+
+void romfs_pads_live(void) {
+    if (!PD.tried) pads_load();
+    if (!PD.n) return;
+    PD.frame++;
+    {   // DEBUG-PADPICAT: REKARINA_PAD_PICTURE_AT=<frame>:<picture>[,<frame>:<picture>...] sets the test switch
+        // REKARINA_PAD_PICTURE (a picture shown whatever the pad and prompts, "" the chosen one) at those presents
+        static uint64_t at[8];
+        static char val[8][16];
+        static int on = -1;
+        if (on < 0) {
+            const char *e = cfg_get("REKARINA_PAD_PICTURE_AT");
+            on = 0;
+            for (int k; e && on < 8 && sscanf(e, "%llu:%15[^,]%n", (unsigned long long *)&at[on], val[on], &k) == 2; on++)
+                e = e[k] == ',' ? e + k + 1 : NULL;
+        }
+        for (int i = 0; i < on; i++)
+            if (PD.frame == at[i]) cfg_set("REKARINA_PAD_PICTURE", val[i]);
+    }
+    if (__atomic_load_n(&PD.busy, __ATOMIC_ACQUIRE)) return;
+    // the prompt set the game shows now (the one being switched to: once its change is done)
+    const char *set = LV.applied >= 0 && LV.applied < LV.n ? LV.name[LV.applied] : live_name(prompts_loaded);
+    int pic = input_pad_picture();
+    const char *force = cfg_get("REKARINA_PAD_PICTURE");
+    const char *name = force && *force ? force : input_pad_picture_pick(set, pic, input_prompts_auto());
+    int to = pads_set(name);
+    if (to < 0) return;
+    if (to != PD.told) {
+        PD.told = to;
+        rt_log("RomFS overlay: the System page's controller picture wanted: %s (prompts %s, gamepad %s%s)", name, set,
+               pic >= 0 ? input_pad_picture_name(pic) : "none yet", force && *force ? ", REKARINA_PAD_PICTURE" : "");
+    }
+    uint64_t now = plat_now_ns();
+    if (to == PD.cur && PD.failed_for < 0) return;
+    if (to == PD.failed_for && (PD.tries > PADS_TRIES || now < PD.retry_at)) return;
+    if (to != PD.failed_for) PD.failed_for = -1, PD.tries = 0;
+    if (to == PD.cur) return;
+    // the images are in memory once the game has read the archive (2 s for it to unpack, as hint_due)
+    uint64_t read = __atomic_load_n(&layout_read_ns, __ATOMIC_ACQUIRE);
+    if (layout_row != UINT64_MAX && (!read || now < read + 2 * HINT_SECOND)) return;
+    if (__atomic_load_n(&LV.busy, __ATOMIC_ACQUIRE)) return;   // one search of the address space at a time
+    // DEBUG-PADSDEFER: REKARINA_PADS_DEFER=0 changes the pictures while the page is open too (the test of what an open
+    // page picks up)
+    static int defer = -1, waited;
+    if (defer < 0) {
+        const char *e = cfg_get("REKARINA_PADS_DEFER");
+        defer = !(e && !strcmp(e, "0"));
+    }
+    if (defer && pads_on_screen()) {
+        if (!waited) waited = 1, rt_log("RomFS overlay: the System page is on screen: its controller picture changes to %s "
+                                        "once it is closed", PD.name[to]);
+        return;
+    }
+    waited = 0;
+    PD.want = to;
+    __atomic_store_n(&PD.busy, 1, __ATOMIC_RELEASE);
+    if (!plat_thread_spawn(pads_main, NULL, "pad pictures", 0)) __atomic_store_n(&PD.busy, 0, __ATOMIC_RELEASE);
+}
+#else
+void romfs_pads_live(void) {}
+#endif
 
 // ---- Pictures of each prompt set's buttons, for the settings menu (prompt-previews.bin, tools/make_oot_prompts.py)
 // "RKPV", u32 version 1, u32 sets, u32 cell, u32 buttons, then per set a 32-byte name (the folder's name without

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "amiibo.h"
+#include "cfg.h"
 #include "host.h"
 #include "platform/platform.h"
 
@@ -251,6 +252,25 @@ bool amiibo_scan_and_tap(const char *path) {
     if (!amiibo_load_file(path)) return false;
     amiibo_tap_tag();
     return true;
+}
+
+// The amiibo key (input.c, REKARINA_AMIIBO_KEY): the dump on the reader is tapped again, or, with none loaded since the
+// start, the one the Amiibo page tapped last (REKARINA_AMIIBO_LAST): no menu, which matters on a handheld PC with no
+// NFC reader, where a dump is the only amiibo there is.
+bool amiibo_tap_last(void) {
+    plat_mutex_lock(&g_amiibo_lock);
+    bool have = g_has_dump;
+    plat_mutex_unlock(&g_amiibo_lock);
+    if (have) {
+        amiibo_tap_tag();
+        return true;
+    }
+    const char *last = cfg_value("REKARINA_AMIIBO_LAST");
+    if (!last || !*last) {
+        rt_log("amiibo: the amiibo key: no dump tapped yet (the menu's Amiibo page picks one)");
+        return false;
+    }
+    return amiibo_scan_and_tap(last);
 }
 
 void amiibo_remove_tag(void) {

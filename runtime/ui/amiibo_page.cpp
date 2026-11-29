@@ -45,7 +45,9 @@ static void set_status(UiTextId id, const std::string &arg = std::string()) {
 // Loads a dump and puts it on the reader; the status names the file.
 static void tap(const std::string &dir, const std::string &name) {
     std::string full_path = (fs::path(dir) / name).string();
-    set_status(amiibo_scan_and_tap(full_path.c_str()) ? UI_MENU_AMIIBO_TAPPED : UI_MENU_AMIIBO_LOAD_FAILED, name);
+    bool ok = amiibo_scan_and_tap(full_path.c_str());
+    set_status(ok ? UI_MENU_AMIIBO_TAPPED : UI_MENU_AMIIBO_LOAD_FAILED, name);
+    if (ok) cfg_set("REKARINA_AMIIBO_LAST", full_path.c_str()), cfg_save();   // the amiibo key's dump (amiibo_tap_last)
 }
 
 static bool iequals(std::string_view a, std::string_view b) {
@@ -261,6 +263,16 @@ void tab_amiibo(float scale) {
     if (ImGui::Button(menu_text(UI_MENU_AMIIBO_REMOVE), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
         amiibo_remove_tag();
         set_status(UI_MENU_AMIIBO_REMOVED);
+    }
+    {   // the amiibo key (input.c amiibo_key): F4 taps the last amiibo during play
+        const char *k = cfg_value("REKARINA_AMIIBO_KEY");
+        if (k && *k && strcmp(k, "none")) {
+            char key[8];
+            snprintf(key, sizeof key, "%s", k);
+            for (char *p = key; *p; p++) *p = (char)toupper((unsigned char)*p);
+            ImGui::Spacing();
+            ImGui::TextWrapped(menu_text(UI_MENU_AMIIBO_KEY_HINT), key);
+        }
     }
 
     ImGui::Spacing();

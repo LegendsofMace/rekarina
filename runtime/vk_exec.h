@@ -47,6 +47,7 @@ typedef struct VkExec {
     uint64_t fence;                      // timeline value the submission signals (vk_completion_add)
     int recorded;                        // Vulkan commands recorded so far; every handler adds the ones it records
     int in_pass;                         // inside vkCmdBeginRendering
+    int pass_rec0;                       // recorded when the open pass began (vk_exec.c clear_after_draws)
     uint32_t dirty;                      // VK_EXEC_DIRTY_*
     // Pass marks (vk.h vk_pass_mark_begin): the open pass's record (NULL: none or marks off), vk_exec_frame.draws when
     // it began, and the passes and dispatches this submission marked so far.
@@ -216,6 +217,10 @@ extern int vk_dump_armed;
 void vk_dump_init(void);                 // reads the environment; vk_exec_record's first call
 void vk_dump_pass_end(VkExec *ex);       // after vkCmdEndRendering
 void vk_probe_pass_end(VkExec *ex);      // DEBUG-PROBE: after vkCmdEndRendering, REKARINA_PASS_PROBE=1
+// The shadow mask's temporal filter (vk_maskfilter.c, REKARINA_MASK_FILTER): each draw notes the scene's camera block;
+// after the sun's pass into the shadow mask the filter runs (after vkCmdEndRendering, before the dump's hooks)
+void vk_maskfilter_draw(VkExec *ex);
+void vk_maskfilter_pass_end(VkExec *ex);
 void vk_probe_dispatch(VkExec *ex, const GfxShader *cs, const VkPipeInfo *info);   // DEBUG-PROBE: after a dispatch
 VkDescriptorBufferInfo vk_exec_probe_ubo(VkExec *ex, int st, int slot);   // DEBUG-PROBE
 VkDescriptorBufferInfo vk_exec_probe_support(void);                     // DEBUG-PROBE
@@ -259,6 +264,8 @@ extern uint64_t vk_exec_copies_ns;   // vk_exec_xfer.c: when the copies the comm
 void vk_dump_arm_clears(const uint64_t *handles, int n);   // vk_dump.c DEBUG-DUMPCLEARS
 int vk_dump_active_dbg(void);   // vk_dump.c: the frame being recorded is dumped or logged
 int vk_exec_prewait(const uint64_t *handles, int n);   // vk_exec_xfer.c: the submission's waits for the CPU, before its copies
+void vk_exec_capture_set(void *cap);   // vk_exec.c: the copies the submit call took, for the next vk_exec_record
+void *vk_exec_capture_left(void);      // the ones no vk_exec_record took (cleared)
 // vk_exec.c "Queues interleaved": 1 while the wait being replayed may hold its submission; the oldest held submission's
 // number (0: none). vk_exec_xfer.c: 1 when a held wait (an OP_WAIT_EVENT payload) can go on.
 int vk_exec_hold_ok(void);

@@ -169,10 +169,13 @@ static void frame_limit_live(void) {
 }
 
 int vk_fg_generating(void);   // vk_fg.cpp
+int vk_dlssg_generating(void), vk_dlssg_divisor(void);   // vk_dlssg.c
 
 // REKARINA_MOVIE_FPS (default 60, 0 off): the frame rate while a movie plays. A movie's event script counts the game's updates
 // as 60 Hz frames whatever the step: above 60 fps its narration lines start early, over one another, and the closing
-// fade to black comes long before the movie ends and hides it. The movies are 60 fps, so the cap shows the same pictures.
+// fade to black comes long before the movie ends and hides it; below it (a player's 30 fps limit) the script runs at half
+// speed against the movie and its sound, which stalls the opening movie. So a movie plays at this rate whatever the limit
+// says, a lower one included. The movies are 60 fps, so the rate shows the same pictures.
 __attribute__((weak)) int codec_movie_live(void) { return 0; }
 static int movie_cap_hz(void) {
     static int hz = -1;
@@ -183,7 +186,7 @@ static int movie_cap_hz(void) {
     }
     if (!hz || !codec_movie_live()) return 0;
     static int logged;
-    if (logged++ < 3) rt_log("frame rate: a movie plays: at most %d fps until it ends (REKARINA_MOVIE_FPS)", hz);
+    if (logged++ < 3) rt_log("frame rate: a movie plays: %d fps until it ends, whatever the limit (REKARINA_MOVIE_FPS)", hz);
     return hz;
 }
 
@@ -193,8 +196,12 @@ uint64_t frame_step_cap_ns(void) {
     if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
     int mhz = movie_cap_hz();
-    if (mhz && hz > mhz) hz = mhz;
-    if (vk_fg_generating()) hz /= 2;   // frame generation shows two frames for each the game draws
+    if (mhz) hz = mhz;   // above or below: the movie's script keeps its own 60 Hz count (movie_cap_hz)
+    // Frame generation shows two or more frames for each the game draws, so the limit counts the frames on the screen:
+    // AMD's two; DLSS's multiplier (vk_dlssg.c REKARINA_FRAMEGEN_MULT: 2, 3 or 4). Before 2.0 only AMD's was counted:
+    // with DLSS a limit of 165 had the game draw 165.
+    if (vk_fg_generating()) hz /= 2;
+    else if (vk_dlssg_generating()) hz /= vk_dlssg_divisor();
     return (uint64_t)(1e9 / hz + 0.5);
 }
 
@@ -339,6 +346,7 @@ static uint64_t presents;
 
 int64_t frame_step_world_us(void) { return atomic_load_explicit(&world_us, memory_order_relaxed); }
 uint64_t frame_step_ticks(void) { return atomic_load_explicit(&game_us, memory_order_relaxed) * 60 / 1000000; }
+uint64_t frame_step_presents(void) { return __atomic_load_n(&presents, __ATOMIC_RELAXED); }   // oot_fps.c drive_target
 
 static void world_clock(double dt, double step) {
     presents++;
@@ -357,7 +365,8 @@ static void world_clock(double dt, double step) {
 }
 
 // ---- DEBUG-PACELOG: REKARINA_PACELOG=<file>, CSV at exit: frame, the moments in microseconds from the first acquire
-// (acquire, call, return, flip, gpu, visible, blit, GPU timestamp; 0: not seen; pacelog.h), the step in microseconds. A store or two per moment.
+// (acquire, call, return, flip, gpu, visible, blit, GPU timestamp, the game's handover, the display slot the pacer gave;
+// 0: not seen; pacelog.h), the step in microseconds. A store or two per moment.
 #define PL_CAP (1u << 18)   // about 45 minutes at 95 fps; later frames overwrite the oldest
 static struct PlRec { uint64_t t[PL_N]; uint64_t frame; float step, d[PLD_N]; } *pl;
 static int pl_state = -1;
@@ -398,7 +407,7 @@ void pacelog_write(void) {
     if (pl_state <= 0) return;
     FILE *f = fopen(cfg_get("REKARINA_PACELOG"), "w");
     if (!f) return;
-    fprintf(f, "frame,acq_us,call_us,ret_us,flip_us,gpu_us,vis_us,blit_us,gts_us,step_us,pad_us,upd_us,hold_us,mwait_us,qwait_us,psync_us,gwait_us,glast_us\n");
+    fprintf(f, "frame,acq_us,call_us,ret_us,flip_us,gpu_us,vis_us,blit_us,gts_us,step_us,pad_us,upd_us,hand_us,slot_us,hold_us,mwait_us,qwait_us,psync_us,gwait_us,glast_us\n");
     uint64_t lo = ~0ull, hi = 0;
     for (uint32_t i = 0; i < PL_CAP; i++)
         if (pl[i].frame) lo = pl[i].frame < lo ? pl[i].frame : lo, hi = pl[i].frame > hi ? pl[i].frame : hi;

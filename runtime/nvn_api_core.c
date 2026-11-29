@@ -81,6 +81,7 @@ __attribute__((weak)) void nvn_submit_prepare_async(const uint64_t *handles, uin
     memcpy(out, handles, sizeof *out * (size_t)n);
 }
 __attribute__((weak)) int gfx_replay_async(void) { return 0; }
+__attribute__((weak)) void gfx_submit_prewait(const uint64_t *handles, int n) { (void)handles, (void)n; }
 __attribute__((weak)) uint64_t gfx_replayed_submits(void) { return nvn_submit_count(); }
 __attribute__((weak)) uint64_t gfx_sync_fence(uint64_t f) { return f; }
 _Thread_local const void *nvn_submit_queue;
@@ -487,7 +488,7 @@ NVN_API(nvnMemoryPoolFlushMappedRange) {
     if (p && off >= 0 && (uint64_t)off < p->size) nvn_pool_flushed(p, (uint64_t)off, size < p->size - (uint64_t)off ? size : p->size - (uint64_t)off);
 }
 // NVNmemoryPoolFlags nvnMemoryPoolGetFlags(const NVNmemoryPool *p)
-NVN_API(nvnMemoryPoolGetFlags) { ret_x(c, ((const pool_t *)arg_p(c, 0))->flags); }
+NVN_API(nvnMemoryPoolGetFlags) { ret_x(c, ((const pool_t *)arg_p(c, 0))->flags & ~NVN_POOL_HAS_BUFFERS); }
 // void *nvnMemoryPoolMap(const NVNmemoryPool *p): NULL for CPU_NO_ACCESS
 NVN_API(nvnMemoryPoolMap) {
     const pool_t *o = arg_p(c, 0);
@@ -545,7 +546,12 @@ NVN_API(nvnMemoryPoolMapVirtual) {
     ret_x(c, 1);
 }
 // NVNbufferAddress nvnMemoryPoolGetBufferAddress(const NVNmemoryPool *p)
-NVN_API(nvnMemoryPoolGetBufferAddress) { ret_x(c, (uintptr_t)((const pool_t *)arg_p(c, 0))->mem); }
+static void pool_has_buffers(pool_t *p);   // below, at nvnBufferInitialize
+NVN_API(nvnMemoryPoolGetBufferAddress) {
+    pool_t *p = arg_p(c, 0);
+    pool_has_buffers(p);
+    ret_x(c, (uintptr_t)p->mem);
+}
 
 // ---------- Buffers: they reference their pool and own no storage
 // void nvnBufferBuilderSetDevice(NVNbufferBuilder *b, NVNdevice *d)
@@ -564,6 +570,13 @@ NVN_API(nvnBufferBuilderSetStorage) {
     b->off = (int64_t)arg_x(c, 2);
     b->size = arg_x(c, 3);
 }
+void (*nvn_buffer_decl_hook)(uint64_t addr, uint64_t size);   // DEBUG-MIRCENSUS (nvn_api.h)
+void (*nvn_pool_buffers_hook)(const pool_t *p);               // vk_memory.c "Imports on demand" (nvn_api.h)
+static void pool_has_buffers(pool_t *p) {
+    if (p->flags & NVN_POOL_HAS_BUFFERS) return;
+    __atomic_or_fetch(&p->flags, NVN_POOL_HAS_BUFFERS, __ATOMIC_RELAXED);
+    if (nvn_pool_buffers_hook) nvn_pool_buffers_hook(p);
+}
 // NVNboolean nvnBufferInitialize(NVNbuffer *b, const NVNbufferBuilder *builder)
 NVN_API(nvnBufferInitialize) {
     buf_t *o = arg_p(c, 0);
@@ -574,6 +587,8 @@ NVN_API(nvnBufferInitialize) {
         return;
     }
     *o = (buf_t){BUF_MAGIC, s->pool, s->off, s->size};
+    pool_has_buffers(s->pool);
+    if (nvn_buffer_decl_hook && s->pool->mem) nvn_buffer_decl_hook((uintptr_t)s->pool->mem + (uint64_t)s->off, s->size);
     ret_x(c, 1);
 }
 // void nvnBufferFinalize(NVNbuffer *b)
@@ -871,6 +886,10 @@ NVN_API(nvnQueueSubmitCommands) {
     int n = (int)arg_x(c, 1);
     const uint64_t *h = arg_p(c, 2);
     if (n < 0 || (n && !h)) rt_fatal("nvn: QueueSubmitCommands with %d handles at %p", n, (const void *)h);
+    {   // nvn_api_obj.c: the presenting thread's first submission after its present is the game's handover
+        void nvn_present_handover(void);
+        nvn_present_handover();
+    }
     // the replay below is this thread's host work: with folded cores its slot stands for the replay's processor
     // (kernel.c kern_core_away_soft); queued for the replay thread, the submit only waits
     __attribute__((cleanup(kern_core_back))) int nvn_away_ = gfx_replay_async() ? kern_core_away() : kern_core_away_soft();
@@ -906,6 +925,8 @@ NVN_API(nvnQueueSubmitCommands) {
         static PlatMutex submit_lock = PLAT_MUTEX_INIT;
         uint64_t local[32], *hs = n <= 32 ? local : malloc(sizeof *hs * (size_t)n);
         if (!hs) rt_fatal("nvn: out of memory (submit of %d handles)", n);
+        // the CPU signals this submission waits for, before the lock: the thread that signals may submit too
+        gfx_submit_prewait(h, n);
         plat_mutex_lock(&submit_lock);
         nvn_submit_prepare_async(h, hs, n);
         nvn_submit_queue = q;

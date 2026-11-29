@@ -370,6 +370,36 @@ int input_prompts_of_folder(const char *folder) {
            : strstr(folder, "-rekarina") ? PROMPTS_RK : PROMPTS_XBOX;
 }
 
+static const char *const pad_pic_names[PAD_PIC_COUNT] = {"nintendo", "xbox", "ps5", "ps4", "deck", "sc", "sc1", "elite"};
+
+const char *input_pad_picture_name(int pic) { return pic >= 0 && pic < PAD_PIC_COUNT ? pad_pic_names[pic] : NULL; }
+
+int input_pad_picture_of_ids(unsigned vendor, unsigned product) {
+    // Microsoft's Elite controllers (SDL's controller_list.h): Series 1 02e3, Series 2 0b00 over USB, 0b05 and 0b22
+    // over Bluetooth; Microsoft's other pads take the Xbox picture by their labels
+    if (vendor == 0x045e)
+        return product == 0x02e3 || product == 0x0b00 || product == 0x0b05 || product == 0x0b22 ? PAD_PIC_ELITE : -1;
+    if (vendor != 0x28de) return -1;
+    switch (product) {
+    case 0x1205: return PAD_PIC_DECK;
+    case 0x1302: case 0x1303: case 0x1304: case 0x1305: return PAD_PIC_SC;
+    case 0x1101: case 0x1102: case 0x1105: case 0x1106: case 0x1142: case 0x1201: case 0x1202: return PAD_PIC_SC1;
+    }
+    return -1;
+}
+
+const char *input_pad_picture_pick(const char *set, int pic, int is_auto) {
+    if (!set || !strncmp(set, "nintendo", 8)) return pad_pic_names[PAD_PIC_NINTENDO];
+    if (!strncmp(set, "playstation", 11)) return pad_pic_names[pic == PAD_PIC_PS4 ? PAD_PIC_PS4 : PAD_PIC_PS5];
+    if (!strcmp(set, "pc")) return pad_pic_names[pic >= 0 && pic < PAD_PIC_COUNT ? pic : PAD_PIC_XBOX];
+    if (!strncmp(set, "xbox", 4) || !strncmp(set, "rekarina", 8)) {
+        if (pic == PAD_PIC_XBOX || pic == PAD_PIC_DECK || pic == PAD_PIC_SC || pic == PAD_PIC_SC1 || pic == PAD_PIC_ELITE)
+            return pad_pic_names[pic];
+        return pad_pic_names[is_auto && pic == PAD_PIC_NINTENDO ? PAD_PIC_NINTENDO : PAD_PIC_XBOX];
+    }
+    return pad_pic_names[PAD_PIC_NINTENDO];
+}
+
 uint64_t input_map_pad_buttons(const uint8_t down[PAD_COUNT], int layout) {
     const PadBinding *t = input_map.pads[layout];
     uint64_t b = 0;

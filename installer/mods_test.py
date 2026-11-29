@@ -4,6 +4,7 @@
 """
 import tempfile
 import unittest
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -117,6 +118,30 @@ class AddRemove(Sandbox):
         self.assertEqual((m.name, m.files, m.patches), ('Pack v2', 1, 1))
         self.assertTrue((self.dest / 'mods' / 'Pack v2' / 'romfs' / 'a.bin').is_file())
         self.assertEqual(mods.add(self.dest, z).name, 'Pack v2 (2)')
+        self.assertFalse([p for p in (self.dest / 'mods').iterdir() if p.name.startswith('.adding')])
+
+    def test_add_a_7z(self):
+        # Windows' tar.exe writes the .7z it then reads (libarchive); a system without it is skipped
+        tar = mods._windows_tar()
+        if tar is None:
+            self.skipTest('no tar.exe')
+        src = Path(self.tmp.name) / 'pack7'
+        put(src / 'Seven' / 'romfs' / 'a.bin')
+        z = Path(self.tmp.name) / 'Seven.7z'
+        r = subprocess.run([str(tar), '--format', '7zip', '-cf', str(z), '-C', str(src), 'Seven'], capture_output=True)
+        if r.returncode != 0:
+            self.skipTest('this tar.exe writes no .7z')
+        m = mods.add(self.dest, z)
+        self.assertEqual((m.name, m.files), ('Seven', 1))
+        self.assertTrue((self.dest / 'mods' / 'Seven' / 'romfs' / 'a.bin').is_file())
+        self.assertFalse([p for p in (self.dest / 'mods').iterdir() if p.name.startswith('.adding')])
+
+    def test_an_unreadable_archive_is_named(self):
+        bad = Path(self.tmp.name) / 'broken.rar'
+        bad.write_bytes(b'not an archive at all')
+        with self.assertRaises(mods.ModError) as e:
+            mods.add(self.dest, bad)
+        self.assertEqual(e.exception.id, 'mods.archive_tool')
         self.assertFalse([p for p in (self.dest / 'mods').iterdir() if p.name.startswith('.adding')])
 
     def test_what_is_no_mod_is_refused(self):

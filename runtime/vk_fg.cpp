@@ -68,9 +68,175 @@ VkResult submit_game(uint32_t n, const VkSubmitInfo *si, VkFence fence) {
     return r;
 }
 
+// The display's luminance an HDR10 (PQ) or scRGB picture is converted to light with. Generation takes the interface of
+// a generated frame from the real one where the picture differs from the HUD-less one (FidelityFX SDK,
+// ffx_frameinterpolation_inpainting.h computeInpainting: CalculateStaticContentFactor of both converted to light), and
+// the PQ conversion divides by the maximum luminance the swapchain was told. The metadata went to the driver's function
+// with AMD's swapchain (vk_hdr.c vk_hdr_metadata, fixed with this), so the swapchain knew none: every comparison came out
+// "not interface" and the generated frames had no HUD at all, our overlay included (a player's HDR10 clip: the HUD in
+// 1 of 8 frames). A dispatch without a luminance gets the metadata's: 0 to the peak of REKARINA_HDR_PEAK_NITS.
+// REKARINA_FG_LUMINANCE_FILL=0: as the swapchain gives it (test).
+void present_luminance(ffxDispatchDescFrameGeneration *d) {
+    static int fill = -1, told;
+    static uint32_t told_tf = ~0u;
+    static float told_max = -1;
+    if (fill < 0) fill = rt_knob("FG_LUMINANCE_FILL", "1");
+    int hdr = d->backbufferTransferFunction == FFX_API_BACKBUFFER_TRANSFER_FUNCTION_PQ ||
+              d->backbufferTransferFunction == FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB;
+    float given = d->minMaxLuminance[1];
+    if (hdr && fill && !(d->minMaxLuminance[1] > d->minMaxLuminance[0] && d->minMaxLuminance[1] > 0)) {
+        d->minMaxLuminance[0] = 0.0f;
+        d->minMaxLuminance[1] = vk_hdr_peak_nits();
+    }
+    if (told < 8 && (d->backbufferTransferFunction != told_tf || given != told_max)) {
+        told++, told_tf = d->backbufferTransferFunction, told_max = given;
+        rt_log("fg: generation's picture: transfer function %u (0 sRGB, 1 PQ, 2 scRGB), luminance %.4g..%.4g nits from the "
+               "swapchain%s", d->backbufferTransferFunction, d->minMaxLuminance[0], given,
+               hdr && d->minMaxLuminance[1] != given ? "; none given: the metadata's peak taken" : "");
+    }
+}
+
 ffxReturnCode_t generate(ffxDispatchDescFrameGeneration *d, void *user) {
     F.generated++;
+    present_luminance(d);
     return vk_ffx_dispatch((ffxContext *)user, &d->header);
+}
+
+// DEBUG-FGCAPTURE: REKARINA_FG_CAPTURE=<frame>:<count> takes count presents in a row from the frame generation frame
+// (vk_fg_frame's count) on, generated ones included, as the screen gets them, into REKARINA_SHOTS_DIR as
+// fg<frame>_<n>_<g|r>.png (g a generated frame, r a real one). It sets the swapchain's present callback, which then does
+// what AMD's does with no interface texture registered: the frame copied into the image to present. Every other run
+// leaves AMD's callback in place.
+struct Cap {
+    VkBuffer buf;
+    VmaAllocation mem;
+    void *ptr;
+    uint32_t w, h, fmt;
+    int generated;
+    uint64_t id;
+};
+static struct {
+    int on;   // -1 not read
+    uint64_t first;
+    int want, n, written;
+    Cap c[64];
+} C = {-1, 0, 0, 0, 0, {}};
+
+static int cap_on(void) {
+    if (C.on < 0) {
+        const char *e = cfg_get("REKARINA_FG_CAPTURE");
+        unsigned long long f = 0;
+        int n = 0;
+        C.on = e && sscanf(e, "%llu:%d", &f, &n) == 2 && n > 0;
+        C.first = f, C.want = n > 64 ? 64 : n;
+    }
+    return C.on;
+}
+
+static VkImageLayout ffx_layout(uint32_t state) {
+    if (state & FFX_API_RESOURCE_STATE_PRESENT) return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    if (state & FFX_API_RESOURCE_STATE_RENDER_TARGET) return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (state == FFX_API_RESOURCE_STATE_COPY_SRC) return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    if (state == FFX_API_RESOURCE_STATE_COPY_DEST) return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    if (state == FFX_API_RESOURCE_STATE_COMPUTE_READ || state == FFX_API_RESOURCE_STATE_PIXEL_READ ||
+        state == FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ)
+        return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return VK_IMAGE_LAYOUT_GENERAL;
+}
+
+static void cap_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier2 b = {};
+    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcAccessMask = b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = from, b.newLayout = to;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo d = {};
+    d.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cb, &d);
+}
+
+static void cap_write(void *arg) {
+    (void)arg;
+    const char *dir = cfg_get("REKARINA_SHOTS_DIR");
+    for (int i = 0; i < C.n; i++) {
+        Cap *k = &C.c[i];
+        size_t px = (size_t)k->w * k->h;
+        uint8_t *rgba = (uint8_t *)malloc(px * 4);
+        if (!rgba) break;
+        const uint8_t *in = (const uint8_t *)k->ptr;
+        if (k->fmt == FFX_API_SURFACE_FORMAT_R10G10B10A2_UNORM) {
+            vk_hdr_to_srgb8(in, rgba, px, 0);   // the HDR10 picture as the menu's shots show it
+        } else {
+            int bgra = k->fmt == FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM || k->fmt == FFX_API_SURFACE_FORMAT_B8G8R8A8_SRGB;
+            for (size_t p = 0; p < px; p++) {
+                rgba[4 * p] = in[4 * p + (bgra ? 2 : 0)], rgba[4 * p + 1] = in[4 * p + 1];
+                rgba[4 * p + 2] = in[4 * p + (bgra ? 0 : 2)], rgba[4 * p + 3] = 255;
+            }
+        }
+        char path[1024];
+        snprintf(path, sizeof path, "%s/fg%05llu_%02d_%c.png", dir ? dir : ".", (unsigned long long)k->id, i,
+                 k->generated ? 'g' : 'r');
+        rt_write_png(path, rgba, k->w, k->h);
+        free(rgba);
+    }
+    rt_log("fg: test capture: %d presents written (%s)", C.n, dir ? dir : ".");
+}
+
+ffxReturnCode_t present_cb(ffxCallbackDescFrameGenerationPresent *p, void *user) {
+    (void)user;
+    VkCommandBuffer cb = (VkCommandBuffer)p->commandList;
+    VkImage src = (VkImage)p->currentBackBuffer.resource, dst = (VkImage)p->outputSwapChainBuffer.resource;
+    VkImageLayout sl = ffx_layout(p->currentBackBuffer.state), dl = ffx_layout(p->outputSwapChainBuffer.state);
+    uint32_t w = p->currentBackBuffer.description.width, h = p->currentBackBuffer.description.height;
+    static int told;
+    if (!told++)
+        rt_log("fg: test capture: present callback, back buffer %ux%u format %u state %#x, output state %#x", w, h,
+               p->currentBackBuffer.description.format, p->currentBackBuffer.state, p->outputSwapChainBuffer.state);
+    cap_barrier(cb, src, sl, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    cap_barrier(cb, dst, dl, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageCopy r = {};
+    r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.extent = {w, h, 1};
+    vkCmdCopyImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    int take = C.n < C.want && (C.n || p->frameID >= C.first);
+    if (take) {
+        Cap *k = &C.c[C.n];
+        VkBufferCreateInfo bi = {};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, bi.size = (VkDeviceSize)w * h * 4;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VmaAllocationCreateInfo ai = {};
+        ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
+        ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        VmaAllocationInfo info = {};
+        if (vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &k->buf, &k->mem, &info) == VK_SUCCESS && info.pMappedData) {
+            k->ptr = info.pMappedData, k->w = w, k->h = h, k->fmt = p->currentBackBuffer.description.format;
+            k->generated = p->isGeneratedFrame, k->id = p->frameID;
+            cap_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            VkBufferImageCopy bc = {};
+            bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            bc.imageExtent = {w, h, 1};
+            vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, k->buf, 1, &bc);
+            cap_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dl);
+            C.n++;
+        } else {
+            cap_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dl);
+            C.want = C.n;   // no room: what was taken is written
+        }
+    } else {
+        cap_barrier(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dl);
+    }
+    cap_barrier(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sl);
+    // written once their copies are surely done: 16 presents after the last one, on a thread of its own
+    static int after;
+    if (C.n && C.n == C.want && !C.written && ++after == 16) {
+        C.written = 1;
+        plat_thread_spawn(cap_write, nullptr, "fgcap", 256 * 1024);
+    }
+    return FFX_API_RETURN_OK;
 }
 
 // Frame generation stops for the rest of the run: the next present gives the window a plain swapchain again
@@ -263,8 +429,8 @@ extern "C" VkResult vk_fg_get_images(VkSwapchainKHR sc, uint32_t *n, VkImage *im
     return F.fn.pOutGetSwapchainImagesKHR(vk_ctx()->device, sc, n, img);
 }
 
-extern "C" VkResult vk_fg_acquire(VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, uint32_t *idx) {
-    return F.fn.pOutAcquireNextImageKHR(vk_ctx()->device, sc, timeout, sem, VK_NULL_HANDLE, idx);
+extern "C" VkResult vk_fg_acquire(VkSwapchainKHR sc, uint64_t timeout, VkSemaphore sem, VkFence fence, uint32_t *idx) {
+    return F.fn.pOutAcquireNextImageKHR(vk_ctx()->device, sc, timeout, sem, fence, idx);
 }
 
 extern "C" VkResult vk_fg_present(const VkPresentInfoKHR *pi) {
@@ -351,6 +517,7 @@ extern "C" void vk_fg_frame(VkCommandBuffer cb, VkSwapchainKHR sc, VkFormat fmt,
     cfg.swapChain = (void *)sc;
     cfg.frameGenerationCallback = generate;
     cfg.frameGenerationCallbackUserContext = &F.fg;
+    if (cap_on()) cfg.presentCallback = present_cb;   // DEBUG-FGCAPTURE
     cfg.frameGenerationEnabled = on != 0;
     cfg.allowAsyncWorkloads = false;
     // the picture's rectangle: with black bars beside or below it (a window of another shape) a generation over the
@@ -366,6 +533,11 @@ extern "C" void vk_fg_frame(VkCommandBuffer cb, VkSwapchainKHR sc, VkFormat fmt,
     ffxReturnCode_t r = vk_ffx_configure(&F.fg, &cfg.header);
     if (r != FFX_API_RETURN_OK) return fail("frame generation configuration", r);
     if (!on) return;
+    if (__builtin_expect(vk_uc_on_, 0)) {   // DEBUG-USECHECK: the images the preparation below records its reads of
+        vk_uc_note(cb, (uint64_t)(uintptr_t)depth.image, UC_SAMPLED, __builtin_return_address(0));
+        vk_uc_note(cb, (uint64_t)(uintptr_t)mv.image, UC_SAMPLED, __builtin_return_address(0));
+        if (hudless) vk_uc_note(cb, (uint64_t)(uintptr_t)hudless, UC_SAMPLED, __builtin_return_address(0));
+    }
     static uint64_t last_ns;
     uint64_t now = plat_now_ns();
     double dt = last_ns ? (now - last_ns) / 1e6 : 16.67;

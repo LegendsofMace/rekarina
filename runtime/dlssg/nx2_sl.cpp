@@ -61,6 +61,10 @@ PFN_vkGetInstanceProcAddr p_gipa;
 PFN_vkGetDeviceProcAddr p_gdpa;
 int g_available = -1, g_mode = -1;
 uint64_t g_presented, g_shown;
+// the multiplier asked (nx2sl_multiplier) and the one Streamline was last given (nx2sl_frame)
+int g_frames = 1, g_dynamic, g_set_frames = -1, g_set_dynamic = -1;
+float g_target, g_set_target = -1;
+int g_max_frames = -1, g_dynamic_ok = -1;   // nx2sl_caps
 
 void say(const char *fmt, ...) {
     if (!g_log) return;
@@ -235,20 +239,49 @@ extern "C" NX2SL_API int nx2sl_frame(VkCommandBuffer cb, const Nx2SlImage *depth
     // a camera, which the pause screens are, and on again when the camera is back. Freeing them at each switch cost
     // 400-750 ms a frame for four or five frames when they were made again; kept on instead, generation blended whole
     // pause screens, their tabs and our overlay with the frames before them.
-    if ((enable != 0) != g_mode) {
+    // The options go again when generation turns on or off, and while it is on when the multiplier asked changed.
+    int frames = g_frames, dynamic = g_dynamic;
+    if (g_max_frames > 0 && frames > g_max_frames) frames = g_max_frames;
+    if (dynamic && g_dynamic_ok == 0) dynamic = 0;
+    int changed = enable && (frames != g_set_frames || dynamic != g_set_dynamic || (dynamic && g_target != g_set_target));
+    if ((enable != 0) != g_mode || changed) {
         sl::DLSSGOptions o{};
-        o.mode = enable ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
-        o.numFramesToGenerate = 1;
+        o.mode = !enable ? sl::DLSSGMode::eOff : dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn;
+        o.numFramesToGenerate = (uint32_t)(frames < 1 ? 1 : frames);
+        o.dynamicTargetFrameRate = dynamic ? g_target : 0.0f;
         o.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
         sl::Result r = p_dlssg_options(vp, o);
         static int said;
         if (said < 16 || r != sl::Result::eOk) {
             said++;
-            say("dlssg: frame generation %s (%d), output %ux%u", enable ? "on" : "off (resources kept)", (int)r, out_w,
-                out_h);
+            if (!enable) say("dlssg: frame generation off (resources kept) (%d), output %ux%u", (int)r, out_w, out_h);
+            else if (dynamic) say("dlssg: frame generation on, dynamic, aiming at %.0f fps (%d), output %ux%u", g_target, (int)r, out_w, out_h);
+            else say("dlssg: frame generation on, %dx (%d), output %ux%u", frames + 1, (int)r, out_w, out_h);
         }
         g_mode = enable != 0;
+        if (enable) g_set_frames = frames, g_set_dynamic = dynamic, g_set_target = g_target;
     }
+    return 1;
+}
+
+extern "C" NX2SL_API void nx2sl_multiplier(int frames, int dynamic, float target_hz) {
+    g_frames = frames < 1 ? 1 : frames;
+    g_dynamic = dynamic != 0;
+    g_target = target_hz > 0 ? target_hz : 0.0f;
+}
+
+// DLSSGState's numFramesToGenerateMax and bIsDynamicMFGSupported (its versions 2 and 4: Streamline 2.14 fills both).
+extern "C" NX2SL_API int nx2sl_caps(int *max_frames, int *dynamic) {
+    if (g_available != 1 || !p_dlssg_state) return 0;
+    if (g_max_frames < 0) {
+        sl::DLSSGState s{};
+        if (p_dlssg_state(sl::ViewportHandle(0), s, nullptr) != sl::Result::eOk) return 0;
+        g_max_frames = s.numFramesToGenerateMax ? (int)s.numFramesToGenerateMax : 1;
+        g_dynamic_ok = s.bIsDynamicMFGSupported == sl::Boolean::eTrue;
+        say("dlssg: this card generates up to %d frames per drawn one (%dx), dynamic mode %s", g_max_frames,
+            g_max_frames + 1, g_dynamic_ok ? "available" : "not available");
+    }
+    *max_frames = g_max_frames, *dynamic = g_dynamic_ok;
     return 1;
 }
 

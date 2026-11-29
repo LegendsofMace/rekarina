@@ -263,6 +263,7 @@ static void svc_body(Cpu *c, uint32_t imm, uint64_t pc) {
                    // profile saved, logs flushed, exit code 0
         char at[160];
         rt_log("guest ExitProcess at %s; exiting", ldr_describe(pc, at, sizeof at));
+        if (!svc_test_exit_hook) rt_exit_guard("the game's own exit");   // (kernel_probe's test goes on after it)
         fs_save_flush();
         vk_pipeline_save();
         prep_report();

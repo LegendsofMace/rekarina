@@ -1,7 +1,8 @@
 // Settings pages in two panes (ui/option_rows.cpp): option rows on the left, the selected (controller) or hovered (mouse)
 // row's description on the right. Each row shows a setting of the cfg table (cfg.h) and changes it through cfg_set: A or
-// a click steps it (toggle, next value), left and right step it. A row marks the default value, says "after restart" when
-// the setting is read at start, and is greyed out with a note when an environment variable fixes it.
+// a click steps it (toggle, next value), left and right step it. A setting read at start (cfg.c RESTART) does not change
+// on a click or A: they show its values to pick from (opt_pick_open). A row marks the default value, says "after
+// restart" when the setting is read at start, and is greyed out with a note when an environment variable fixes it.
 //
 //   opt_begin("##screen", scale);
 //   opt_toggle("REKARINA_FULLSCREEN", UI_MENU_FULLSCREEN, UI_MENU_FULLSCREEN_DESC);
@@ -26,10 +27,20 @@ void opt_end(void);
 // the hovered row, else the selected one, else the last shown. opt_desc_clear: nothing shown until a row is selected.
 const char *opt_desc_label(void);
 const char *opt_desc_text(void);
-const char *opt_desc_key(void);   // the setting (or row id) of the row described, "" when none
+const char *opt_desc_key(void);
+// The described setting's default, as its row names it ("Automatic", "On", "100 %"); "" for a row without one.
+const char *opt_desc_default(void);   // the setting (or row id) of the row described, "" when none
 void opt_desc_clear(void);
-// The cursor of the game's menus around [a, b]: a white frame with a pale glow outside it.
+// What the cursor is on, [a, b]: lit by a cream veil with a lighter edge (the 2.0 look has no frame round it).
 void opt_select_frame(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale);
+// The menu's headings font (ui/menu.cpp): Alegreya SC, or the text font where the menu's language is not written in
+// its letters (Japanese, Korean, Chinese).
+ImFont *menu_title_font(void);
+// A frame rate as "120 FPS": the leading number in Alegreya Sans Bold at num_px, the rest in the text font at txt_px,
+// both on the baseline `base`, from x. Returns the width; draws nothing when dl is NULL. With edge_px > 0 a dark edge
+// round the letters first (text over the game's picture). (ui/menu.cpp)
+float menu_rate_text(ImDrawList *dl, float x, float base, float num_px, ImU32 num_col, float txt_px, ImU32 txt_col,
+                     const char *s, float edge_px = 0);
 // The grain of the menu's surfaces over [a, b] (ui/menu.cpp: a square of the font atlas); alpha 0..255 is its strength.
 void opt_grain(ImDrawList *dl, ImVec2 a, ImVec2 b, int alpha);
 // The height the next pages leave free under their panes (the menu's bottom row).
@@ -38,6 +49,9 @@ void opt_reserve_bottom(float h);
 float opt_bottom(void);
 // The next page's first row takes the controller's cursor (opening the menu, switching tabs).
 void opt_focus_first(void);
+// The values of a setting read at start are shown to pick from, or were in the last frame: B and Esc close that list, not
+// the menu, and L / R stay on the page.
+bool opt_pick_open(void);
 // The row of key (or button id) takes the cursor, scrolled into view, when it is next drawn.
 void opt_focus_key(const char *key);
 // The key of the row the cursor is on in this frame's page (as opt_focus_key takes it), "" when none is.
@@ -92,6 +106,9 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
 // The value bar of the slider row the cursor is on, as last drawn (screen pixels); false when the cursor is on no slider
 // row since the menu opened. For the menu's test script (REKARINA_MENU_SCRIPT dragbar).
 bool opt_focused_bar(ImVec2 *a, ImVec2 *b);
+// The row the cursor is on (its whole strip), as last drawn; false when none was in the last two frames. For the menu's
+// test script (REKARINA_MENU_SCRIPT winrow).
+bool opt_focused_row(ImVec2 *a, ImVec2 *b);
 
 // Binding rows (remapping on the Controls tab): a label and three cells, each selectable on its own (left / right move between them).
 // opt_bind_header: the column titles above them. opt_bind_row: key is the setting's name without REKARINA_ (BIND_A; the

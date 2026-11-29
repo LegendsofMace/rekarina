@@ -266,7 +266,7 @@ static void analyse(void *arg) {
     Pic p = {cur, prev, w, h};
     const uint16_t *A = (const uint16_t *)K.map[MV_CAM], *B = (const uint16_t *)K.map[MV_FIN];
     float dx = K.uprev[0] - K.u[0], dy = K.uprev[1] - K.u[1];
-    enum { ZERO, CAM, FIN, FIN_NEG_D, FIN_NO_D, NALL };
+    enum { ZERO, CAM, FIN, FIN_NEG_D, FIN_NO_D, FIN_NX_D, FIN_NY_D, NALL };
     enum { O_CAM, O_FIN, O_KM1, O_K05, O_K15, O_K2, O_NX, O_NY, NOBJ };
     static const char *const oname[NOBJ] = {"camera", "final", "k=-1", "k=0.5", "k=1.5", "k=2", "-x", "-y"};
     Acc all[NALL] = {0}, obj[NOBJ] = {0}, cal[3] = {0};
@@ -301,6 +301,8 @@ static void analyse(void *arg) {
             acc(&all[FIN], &p, x, y, bx + dx, by + dy);
             acc(&all[FIN_NEG_D], &p, x, y, bx - dx, by - dy);
             acc(&all[FIN_NO_D], &p, x, y, bx, by);
+            acc(&all[FIN_NX_D], &p, x, y, bx - dx, by + dy);   // the jitter's direction per axis
+            acc(&all[FIN_NY_D], &p, x, y, bx + dx, by - dy);
             float ox = bx - ax, oy = by - ay, f[2];
             if (fabsf(ox) <= OBJ_MIN && fabsf(oy) <= OBJ_MIN) {
                 // calibration: static pixels with a small camera vector (known right), at k = 0.5, 1, 1.5 of it
@@ -393,12 +395,12 @@ static void analyse(void *arg) {
                  "measured (%.2f %.2f)", bad.n, bad.x0, bad.x1, bad.y0, bad.y1, bad.ox / bad.n, bad.oy / bad.n,
                  bad.mx / bad.n, bad.my / bad.n);
     rt_log("mv_check: #%llu %ux%u, jitter (%.2f %.2f) after (%.2f %.2f), camera motion %.2f px; warp error, every pixel: "
-           "zero %.4f camera %.4f final %.4f (jitter subtracted %.4f, left out %.4f); camera vectors over 256 px %llu; %s; "
+           "zero %.4f camera %.4f final %.4f (jitter subtracted %.4f, left out %.4f, x subtracted %.4f, y subtracted %.4f); camera vectors over 256 px %llu; %s; "
            "flow on %d of %d object "
            "samples: median error camera %.2f px, final %.2f px, final nearer %.0f%%; static %.2f px (%d); scale %.2f; calibration, static pixels under 2 px of camera motion (%llu): k=0.5 %.4f k=1 %.4f "
            "k=1.5 %.4f%s%s; motion draws (position banks/changed banks:draws)%s",
            (unsigned long long)++K.done, w, h, K.u[0], K.u[1], K.uprev[0], K.uprev[1], cam_len / (double)n,
-           mean(&all[ZERO]), mean(&all[CAM]), mean(&all[FIN]), mean(&all[FIN_NEG_D]), mean(&all[FIN_NO_D]), (unsigned long long)huge, line,
+           mean(&all[ZERO]), mean(&all[CAM]), mean(&all[FIN]), mean(&all[FIN_NEG_D]), mean(&all[FIN_NO_D]), mean(&all[FIN_NX_D]), mean(&all[FIN_NY_D]), (unsigned long long)huge, line,
            nflow, tried, mc, mf, nflow ? 100.0 * nearer / nflow : 0.0, ms, nst_f, kden > 0 ? knum / kden : NAN, (unsigned long long)cal[1].n, mean(&cal[0]), mean(&cal[1]), mean(&cal[2]), badl, outl, K.masks);
     if (cal[1].n > 1000) T.cal[0] += mean(&cal[0]) < mean(&cal[1]) && mean(&cal[0]) < mean(&cal[2]), T.cal[1] += mean(&cal[1]) <= mean(&cal[0]) && mean(&cal[1]) <= mean(&cal[2]), T.cal[2]++;
     T.knum += knum, T.kden += kden;

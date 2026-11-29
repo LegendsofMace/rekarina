@@ -66,6 +66,9 @@ int input_pad_label(int pad);
 // The kind of labels the open gamepad has, as input_map.h PROMPTS_*: PROMPTS_PS (shapes), PROMPTS_NINTENDO (A on the
 // east button) or PROMPTS_XBOX (any other: A at the bottom, or labels SDL does not know); -1 without a gamepad. Any thread.
 int input_pad_family(void);
+// The System page's controller picture (input_map.h PAD_PIC_*) of the gamepad read last, kept when it goes away; -1
+// before any gamepad. Any thread.
+int input_pad_picture(void);
 // 1 when the gamepad is the device the player pressed something on last, 0 for the keyboard and mouse: a button press
 // or a stick pushed past 60 % on the pad, a key or mouse button the game binds (or Esc) on the other side. Mouse motion
 // does not count (a Steam Deck's trackpad as a mouse keeps the pad), and the other device takes over only after
@@ -149,3 +152,19 @@ MotionFusion *motion_global(void);   // the gamepad's, fed by input_win.c
 void motion_feed(MotionFusion *m, const double acc_g[3], const double gyro_rad_s[3], uint64_t now_ns);
 int motion_read(MotionFusion *m, MotionState *out, int max, uint64_t now_ns);   // newest first; 0 = none in 200 ms
 void motion_restart(MotionFusion *m);   // angle and direction start over at the next sample
+// The gyro's resting bias (motion_fusion.c): measured by the Calibrate gyro row with the controller lying still and
+// taken off every sample while REKARINA_GYRO_CALIBRATION is on (live, default 1); one per controller in rekarina.ini.
+enum { MOTION_CALIB_NONE, MOTION_CALIB_COLLECTING, MOTION_CALIB_DONE, MOTION_CALIB_FAILED, MOTION_CALIB_MOVED };
+int motion_calibration_enabled(void);
+void motion_calibrate_start(MotionFusion *m, const char *pad_id, uint64_t now_ns);   // collecting from the next sample
+void motion_bias_set(MotionFusion *m, const double *bias);   // a controller's saved bias, NULL none (a new controller)
+int motion_calib_poll(MotionFusion *m, uint64_t now_ns, double bias[3]);   // MOTION_CALIB_*, ends a stalled attempt
+// The gyro_bias line of rekarina.ini: "<id> <x> <y> <z>; ..." newest first. lookup: 1 found (out set), 0 none, -1 the
+// entry is damaged; store: list with id's entry put first (replacing an older one), into out.
+int motion_bias_lookup(const char *list, const char *id, double out[3]);
+void motion_bias_store(const char *list, const char *id, const double b[3], char *out, size_t cap);
+// The Controls tab's Calibrate gyro row: start an attempt on the gamepad read now (nothing without one with sensors,
+// or with the switch off), and the row's state (MOTION_CALIB_*) with the controller's name.
+void input_motion_calibrate(void);
+int input_motion_calib_state(char *pad_name, size_t cap);
+int input_motion_calib_ready(void);   // the gamepad read now has a gyro, set up by the gamepad thread

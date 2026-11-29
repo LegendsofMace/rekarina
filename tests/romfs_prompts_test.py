@@ -39,8 +39,9 @@ POSITION = {'nintendo': {'A': 'east', 'B': 'south', 'X': 'north', 'Y': 'west'},
 XBOX_LABEL = {'south': 'A', 'east': 'B', 'west': 'X', 'north': 'Y'}
 STYLE_LAYOUT = {'xbox': 'nintendo', 'xbox-label': 'xbox'}
 FACE = {'A': 0xE040, 'B': 0xE041, 'X': 0xE042, 'Y': 0xE043}
-# The glyphs drawn as Xbox icons, with their advance: LB RB LT RT, Menu and View, the d-pad.
-DRAWN = {0xE044: 820, 0xE045: 820, 0xE046: 760, 0xE047: 760, 0xE04B: 640, 0xE04C: 640, 0xE049: 640,
+# The glyphs drawn as Xbox icons, with their advance: LB RB LT RT (Kenney's trigger plates), Menu and View, the d-pad.
+# None is wider than the game's own (button_icons.xbox_icons).
+DRAWN = {0xE044: 720, 0xE045: 720, 0xE046: 717, 0xE047: 717, 0xE04B: 600, 0xE04C: 600, 0xE049: 640,
          **{cp: 640 for cp in range(0xE060, 0xE066)}}
 
 # restbl: the resource size table's name after its version, in both forms the tool takes.

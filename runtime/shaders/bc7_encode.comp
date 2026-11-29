@@ -1,0 +1,243 @@
+// RGBA8 texels to BC7 blocks on the GPU, one invocation per 4x4 block: the second pass of the ASTC decode when
+// REKARINA_ASTC_BC picks BC7 (vk_astc.c), so a decoded ASTC texture takes 8 bits per texel in video memory, as BC3 did,
+// with BC7's precision: sixteen steps between two endpoints for every channel (mode 6) where BC1's colour half of BC3
+// had four and its alpha half eight. The four-step colour quantised smooth surfaces into 4x4 terraces that reflections
+// magnified (the marble of the key-items screen, 2026-11-25); normal maps lost their curvature the same way.
+// Texels past the right or bottom edge repeat the last column or row.
+//
+// Each block is encoded twice and the smaller squared error of the two decoded blocks is written:
+// - mode 6: one RGBA line, 7-bit endpoints with a shared low bit each (p-bit), 4-bit indices;
+// - mode 5 (only where alpha varies): an RGB line of 7-bit endpoints and a separate alpha line of 8-bit endpoints, 2-bit
+//   indices each, for blocks whose alpha does not follow their colour (cut-outs over varied colour).
+// A line is the principal axis of the block's texels (power iteration on their covariance), its ends the extreme
+// projections; then twice: every texel takes its nearest palette entry, and the endpoints are refitted to those
+// indices by least squares. Mode 6 then tries the four p-bit pairs and keeps the best. Palette entries are computed as
+// the decoder does (((64 - w) * e0 + w * e1 + 32) >> 6 on 8-bit endpoints), so the error is the decoded block's.
+// The bytes are what the texels hold, so an sRGB image keeps sRGB-encoded values, as BC7_SRGB expects.
+// Compiled to runtime/bc7_encode_spv.h by tools/build_shaders.py; vk_astc.c records the dispatch.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Texels { uint px[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer Blocks { uvec4 blk[]; };
+
+layout(push_constant) uniform Params {
+    uint in_base;    // first texel of slice 0 (index into px)
+    uint out_base;   // first block of slice 0 (uvec4 index into blk)
+    uint width, height;
+    uint bx;         // blocks per row
+    uint bslice;     // blocks per slice
+} pc;
+
+const uint W4[16] = uint[](0u, 4u, 9u, 13u, 17u, 21u, 26u, 30u, 34u, 38u, 43u, 47u, 51u, 55u, 60u, 64u);
+const uint W2[4] = uint[](0u, 21u, 43u, 64u);
+
+vec4 t[16];
+
+vec4 texel(uint x, uint y, uint z) {
+    x = min(x, pc.width - 1u), y = min(y, pc.height - 1u);
+    return unpackUnorm4x8(px[pc.in_base + (z * pc.height + y) * pc.width + x]) * 255.0;
+}
+
+void put(inout uvec4 b, inout uint pos, uint v, uint n) {
+    for (uint i = 0u; i < n; i++) {
+        uint p = pos + i;
+        b[p >> 5] |= ((v >> i) & 1u) << (p & 31u);
+    }
+    pos += n;
+}
+
+uvec4 lerp8(uvec4 e0, uvec4 e1, uint w) { return ((64u - w) * e0 + w * e1 + 32u) >> 6; }
+
+// principal axis of the texels' channels selected by mask (1 = used), by power iteration on their covariance
+vec4 axis_of(vec4 mean, vec4 mask, vec4 lo, vec4 hi) {
+    mat4 cov = mat4(0.0);
+    for (uint i = 0u; i < 16u; i++) {
+        vec4 d = (t[i] - mean) * mask;
+        cov += outerProduct(d, d);
+    }
+    vec4 a = (hi - lo) * mask;
+    if (dot(a, a) < 1e-6) return vec4(0.0);
+    a = normalize(a);
+    for (int k = 0; k < 8; k++) {
+        vec4 n = cov * a;
+        float l = dot(n, n);
+        if (l < 1e-12) break;
+        a = n * inversesqrt(l);
+    }
+    return a;
+}
+
+// endpoints e0, e1 (0..255 floats) for the channels in mask, refitted twice to the nearest-of-n palette
+void fit_line(vec4 mask, uint n, inout vec4 e0, inout vec4 e1) {
+    for (int it = 0; it < 2; it++) {
+        vec4 d = e1 - e0;
+        float l2 = dot(d * mask, d * mask);
+        if (l2 < 1e-6) return;
+        float a00 = 0.0, a01 = 0.0, a11 = 0.0;
+        vec4 b0 = vec4(0.0), b1 = vec4(0.0);
+        for (uint i = 0u; i < 16u; i++) {
+            float f = clamp(dot((t[i] - e0) * mask, d * mask) / l2, 0.0, 1.0);
+            uint k = n == 16u ? uint(round(f * 15.0)) : uint(round(f * 3.0));
+            float a = float(n == 16u ? W4[k] : W2[k]) / 64.0;
+            a00 += (1.0 - a) * (1.0 - a), a01 += (1.0 - a) * a, a11 += a * a;
+            b0 += (1.0 - a) * t[i], b1 += a * t[i];
+        }
+        float det = a00 * a11 - a01 * a01;
+        if (abs(det) < 1e-6) return;
+        vec4 n0 = clamp((a11 * b0 - a01 * b1) / det, 0.0, 255.0), n1 = clamp((a00 * b1 - a01 * b0) / det, 0.0, 255.0);
+        e0 = mix(e0, n0, mask), e1 = mix(e1, n1, mask);
+    }
+}
+
+// mode 6: returns the squared error, the block in b
+float mode6(vec4 lo, vec4 hi, vec4 mean, out uvec4 b) {
+    vec4 ax = axis_of(mean, vec4(1.0), lo, hi);
+    float tmin = 0.0, tmax = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        float p = dot(t[i] - mean, ax);
+        tmin = min(tmin, p), tmax = max(tmax, p);
+    }
+    vec4 e0 = clamp(mean + ax * tmin, 0.0, 255.0), e1 = clamp(mean + ax * tmax, 0.0, 255.0);
+    fit_line(vec4(1.0), 16u, e0, e1);
+    // Alpha that the block holds exactly stays exact (see main): one alpha for the whole block is both ends' alpha, low
+    // bit and all, so the p-bits are that alpha's; alpha 0 somewhere in a block of varying alpha is the lower end's
+    // alpha with its p-bit 0, and the texels of alpha 0 take that end.
+    bool flat_a = hi.a == lo.a, zero_a = !flat_a && lo.a == 0.0, low0 = e0.a <= e1.a;
+    uint a_all = uint(lo.a + 0.5);
+    float best = 3.4e38;
+    uvec4 bq0 = uvec4(0u), bq1 = uvec4(0u);
+    uint bp0 = 0u, bp1 = 0u;
+    uint bidx[16];
+    for (uint p = 0u; p < 4u; p++) {
+        uint p0 = p & 1u, p1 = p >> 1;
+        if (flat_a && (p0 != (a_all & 1u) || p1 != p0)) continue;
+        if (zero_a && (low0 ? p0 : p1) != 0u) continue;
+        uvec4 q0 = uvec4(clamp(round((e0 - float(p0)) * 0.5), 0.0, 127.0));
+        uvec4 q1 = uvec4(clamp(round((e1 - float(p1)) * 0.5), 0.0, 127.0));
+        if (flat_a) q0.a = q1.a = a_all >> 1;
+        if (zero_a) { if (low0) q0.a = 0u; else q1.a = 0u; }
+        uvec4 E0 = q0 * 2u + p0, E1 = q1 * 2u + p1;
+        float err = 0.0;
+        uint idx[16];
+        for (uint i = 0u; i < 16u; i++) {
+            float be = 3.4e38;
+            uint bk = 0u;
+            if (zero_a && t[i].a == 0.0) {   // the end whose alpha is 0, whatever its colour
+                bk = low0 ? 0u : 15u;
+                vec4 c = vec4(low0 ? E0 : E1) - t[i];
+                be = dot(c, c);
+            } else
+            for (uint k = 0u; k < 16u; k++) {
+                vec4 c = vec4(lerp8(E0, E1, W4[k])) - t[i];
+                float e = dot(c, c);
+                if (e < be) be = e, bk = k;
+            }
+            idx[i] = bk, err += be;
+        }
+        if (err < best) {
+            best = err, bq0 = q0, bq1 = q1, bp0 = p0, bp1 = p1;
+            for (uint i = 0u; i < 16u; i++) bidx[i] = idx[i];
+        }
+    }
+    if (bidx[0] >= 8u) {   // the anchor texel's index has an implied high bit of 0: swap the ends
+        uvec4 s = bq0; bq0 = bq1; bq1 = s;
+        uint sp = bp0; bp0 = bp1; bp1 = sp;
+        for (uint i = 0u; i < 16u; i++) bidx[i] = 15u - bidx[i];
+    }
+    b = uvec4(0u);
+    uint pos = 0u;
+    put(b, pos, 1u << 6, 7u);
+    for (uint c = 0u; c < 4u; c++) put(b, pos, bq0[c], 7u), put(b, pos, bq1[c], 7u);
+    put(b, pos, bp0, 1u), put(b, pos, bp1, 1u);
+    put(b, pos, bidx[0], 3u);
+    for (uint i = 1u; i < 16u; i++) put(b, pos, bidx[i], 4u);
+    return best;
+}
+
+// mode 5, rotation 0: returns the squared error, the block in b
+float mode5(vec4 lo, vec4 hi, vec4 mean, out uvec4 b) {
+    vec4 cm = vec4(1.0, 1.0, 1.0, 0.0), am = vec4(0.0, 0.0, 0.0, 1.0);
+    vec4 ax = axis_of(mean, cm, lo, hi);
+    float tmin = 0.0, tmax = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        float p = dot((t[i] - mean) * cm, ax);
+        tmin = min(tmin, p), tmax = max(tmax, p);
+    }
+    vec4 e0 = clamp(mean + ax * tmin, 0.0, 255.0), e1 = clamp(mean + ax * tmax, 0.0, 255.0);
+    e0.a = lo.a, e1.a = hi.a;
+    fit_line(cm, 4u, e0, e1);
+    fit_line(am, 4u, e0, e1);
+    // alpha 0 and alpha 255 that the block holds stay exact (see main): they are the alpha line's ends, which the
+    // refit may have moved, and their texels take those ends
+    bool low0 = e0.a <= e1.a, zero_a = lo.a == 0.0, full_a = hi.a == 255.0;
+    if (zero_a) { if (low0) e0.a = 0.0; else e1.a = 0.0; }
+    if (full_a) { if (low0) e1.a = 255.0; else e0.a = 255.0; }
+    uvec3 q0 = uvec3(clamp(round(e0.rgb * (127.0 / 255.0)), 0.0, 127.0));
+    uvec3 q1 = uvec3(clamp(round(e1.rgb * (127.0 / 255.0)), 0.0, 127.0));
+    uint a0 = uint(clamp(round(e0.a), 0.0, 255.0)), a1 = uint(clamp(round(e1.a), 0.0, 255.0));
+    uvec4 E0 = uvec4((q0 << 1) | (q0 >> 6), a0), E1 = uvec4((q1 << 1) | (q1 >> 6), a1);
+    uint ci[16], ai[16];
+    float err = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        float bc = 3.4e38, ba = 3.4e38;
+        uint kc = 0u, ka = 0u;
+        for (uint k = 0u; k < 4u; k++) {
+            uvec4 v = lerp8(E0, E1, W2[k]);
+            vec3 dc = vec3(v.rgb) - t[i].rgb;
+            float ec = dot(dc, dc), ea = (float(v.a) - t[i].a) * (float(v.a) - t[i].a);
+            if (ec < bc) bc = ec, kc = k;
+            if (ea < ba) ba = ea, ka = k;
+        }
+        if (zero_a && t[i].a == 0.0) ka = low0 ? 0u : 3u, ba = 0.0;
+        if (full_a && t[i].a == 255.0) ka = low0 ? 3u : 0u, ba = 0.0;
+        ci[i] = kc, ai[i] = ka, err += bc + ba;
+    }
+    if (ci[0] >= 2u) {
+        uvec3 s = q0; q0 = q1; q1 = s;
+        for (uint i = 0u; i < 16u; i++) ci[i] = 3u - ci[i];
+    }
+    if (ai[0] >= 2u) {
+        uint s = a0; a0 = a1; a1 = s;
+        for (uint i = 0u; i < 16u; i++) ai[i] = 3u - ai[i];
+    }
+    b = uvec4(0u);
+    uint pos = 0u;
+    put(b, pos, 1u << 5, 6u);
+    put(b, pos, 0u, 2u);   // rotation: none
+    for (uint c = 0u; c < 3u; c++) put(b, pos, q0[c], 7u), put(b, pos, q1[c], 7u);
+    put(b, pos, a0, 8u), put(b, pos, a1, 8u);
+    put(b, pos, ci[0], 1u);
+    for (uint i = 1u; i < 16u; i++) put(b, pos, ci[i], 2u);
+    put(b, pos, ai[0], 1u);
+    for (uint i = 1u; i < 16u; i++) put(b, pos, ai[i], 2u);
+    return err;
+}
+
+void main() {
+    uvec3 id = gl_GlobalInvocationID;
+    uint by = (pc.height + 3u) / 4u;
+    if (id.x >= pc.bx || id.y >= by) return;
+    vec4 lo = vec4(255.0), hi = vec4(0.0), mean = vec4(0.0);
+    for (uint i = 0u; i < 16u; i++) {
+        t[i] = texel(id.x * 4u + (i & 3u), id.y * 4u + (i >> 2), id.z);
+        lo = min(lo, t[i]), hi = max(hi, t[i]), mean += t[i];
+    }
+    mean /= 16.0;
+    lo = round(lo), hi = round(hi);   // whole numbers: the tests for alpha 0 and 255 below compare them exactly
+    for (uint i = 0u; i < 16u; i++) t[i] = round(t[i]);
+    // Exact alpha where the block has it: one alpha in the whole block, alpha 0, alpha 255 (mode6, mode5). Mode 6's
+    // alpha shares its low bit with the colours, so a transparent block of white texels came out as alpha 1 where the
+    // error of the colours picked the p-bit; a dozen such layers drawn over each other (the corner map's 600 x 600
+    // sheets, the life meter's) showed as grey plates with straight edges (2026-11-25). BC3 kept alpha in a block of
+    // its own, exact at both ends.
+    uvec4 b6, b5;
+    float e6 = mode6(lo, hi, mean, b6);
+    uvec4 outb = b6;
+    if (hi.a > lo.a) {
+        float e5 = mode5(lo, hi, mean, b5);
+        if (e5 < e6) outb = b5;
+    }
+    blk[pc.out_base + id.z * pc.bslice + id.y * pc.bx + id.x] = outb;
+}

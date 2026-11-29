@@ -8,9 +8,9 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/hooxielooxie/Rekarina?label=release&color=d9951f" alt="Latest release"></a>
+  <a href="https://git.rekarina.dev/rekarina/rekarina/releases/latest"><img src="https://img.shields.io/gitea/v/release/rekarina/rekarina?gitea_url=https%3A%2F%2Fgit.rekarina.dev&label=release&color=d9951f" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-6f5a35" alt="GPL-3.0 license"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-6f5a35" alt="Windows 10 / 11 x64">
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20%C2%B7%20Linux%20x64-6f5a35" alt="Windows 10 / 11 and Linux, x64">
 </p>
 
 <p align="center">
@@ -75,7 +75,15 @@ Numbers from another machine are welcome: [docs/performance.md](docs/performance
 - **Sharp native picture** at any 16:9 resolution, plus 21:9 and 32:9 with the camera and the interface in that shape
 - **NVIDIA DLSS / DLAA and DLSS Frame Generation**, **AMD FSR 4.1** on the Radeon cards that run it and **FSR 3.1** on any GPU, upscaling and frame generation. The
   launcher fetches each vendor's library from its official repository for the GPU it finds; nothing of theirs is
-  bundled here
+  bundled here. DLSS Frame Generation is offered from RTX 20 on: RTX 20 and 30 cards need a community mod for it
+  (the Vulkan build of dlssg_for_sm86), which a button on the launcher's home screen installs or removes on request
+- **Linux and the Steam Deck**: a Linux AppImage with the same launcher builds the game from your copy (about half an
+  hour on a Deck) and runs at full speed; a Steam Deck or a ROG Ally starts with handheld settings, and NVIDIA cards
+  get DLSS and DLAA on Linux too (frame generation is Windows only for now)
+- **Songs by voice, Pause, amiibo and cheats**: with the game's option to play the instrument by voice, humming a song
+  into your microphone plays it (the Sound tab picks the microphone); the Pause key stops the whole game, cutscenes
+  included, and an option pauses it while another window is in front; the Amiibo page takes your amiibo dumps and F4
+  taps the last one again; the Cheats page lists the cheats of the cheat files you add as a mod
 - **Settings that apply while you play**: the in-game menu (Esc or F1) is drawn in the game's own menu style, with a
   live picture beside the rows, so a change to the render scale, sharpening, colour or frame limit shows at once.
   Number settings are sliders you drag with the mouse or step with the keys and the pad, and pictures explain the
@@ -88,7 +96,8 @@ Numbers from another machine are welcome: [docs/performance.md](docs/performance
   (the first choice on built-in graphics and 4 GB cards), and the trees, bushes and grass are drawn on GPUs without
   mesh shaders
 - **Your save comes along**: the launcher's Saves page brings a save in from another port of the game or from an
-  emulator (Ryujinx and its forks, the yuzu family), or from a folder or a .zip; the save it replaces is kept
+  emulator (Ryujinx and its forks, the yuzu family), or from a folder or a .zip; the save it replaces is kept. The
+  same page keeps several playthroughs side by side, each with its own backups
 - **Controllers and the mouse**: Xbox and PlayStation pads, the console's own controllers with HD rumble and gyro,
   and a raw mouse camera that turns exactly as far as the mouse moves, with its own speed for each axis. With several
   pads connected the one you press is the one read; a pad that is found but does nothing can be read the way Windows
@@ -113,22 +122,24 @@ Numbers from another machine are welcome: [docs/performance.md](docs/performance
 
 | | Minimum | Recommended |
 |---|---|---|
-| System | Windows 10 or 11, 64-bit | Windows 11 |
+| System | Windows 10 or 11, 64-bit, or Linux 6.7 or newer with glibc 2.34 (SteamOS 3.8 qualifies) | Windows 11 |
 | GPU | Vulkan 1.3, 6 GB | NVIDIA RTX with 8 GB or more |
 | CPU | 6 cores with AVX2 | 8 cores |
 | Memory | 16 GB | 32 GB |
 | Disk | 30 GB free on an SSD (the game, its shader caches and the build) | |
 
-Memory, measured in two tours of eight places each: the game holds about 16-17 GB of the computer's memory in play
-and commits 24-27 GB. With 16 GB it runs, but pages to the disk and stutters, and Windows needs a page file large
-enough for the rest; 32 GB leaves room for it (not measured on a 16 GB or a 32 GB PC: the test PC has 62 GB).
+Memory, measured with 1.2 in two tours of eight places each: the game held about 16-17 GB of the computer's memory
+in play and committed 24-27 GB; 2.0 takes memory only when it needs it and holds about 3 GB less on the same PC. With
+16 GB it runs, and players play on 16 GB, but Windows needs a page file large enough for the rest; 32 GB leaves room
+for it.
 
-NVIDIA RTX cards are what the port is developed and tested on. AMD and Intel GPUs start and run, with the problems
-listed under [Known issues](#known-issues).
+NVIDIA RTX cards are what the port is developed and tested on. Radeon, Intel Arc, the Steam Deck and the ROG Ally run
+it, with the problems listed under [Known issues](#known-issues); most of what is known about them comes from players'
+reports.
 
 ## Install
 
-1. Download **`Rekarina.exe`** from [Releases](../../releases/latest) and start it. It is the whole launcher in one
+1. Download **`Rekarina.exe`** from [Releases](https://git.rekarina.dev/rekarina/rekarina/releases/latest) and start it. It is the whole launcher in one
    file: at its first start it unpacks its tools (about a minute, once) and opens.
 2. Point it at the folder with your `.nup` dump and choose where the game goes.
 3. Press *Start*. The launcher checks the dump, recompiles the game's code, builds the executable, fetches the
@@ -142,6 +153,10 @@ listed under [Known issues](#known-issues).
    After a graphics driver update the game does this once at its next start and shows its progress (a few
    programs that are not in the game's archives are still built the first time they appear, once per install).
 4. Press *Play*.
+
+On Linux and the Steam Deck, take the AppImage instead (*Download for Linux* on [rekarina.dev](https://rekarina.dev),
+or `Rekarina-<version>-x86_64.AppImage` from the release), make it executable and start it: the same launcher opens
+and the steps are the same. On a Deck the first build takes about half an hour.
 
 <p align="center">
   <img src="docs/media/launcher-home.jpg" alt="The launcher" width="49%">
@@ -165,14 +180,18 @@ what changed and re-prepares the shaders, so the first minutes after an update d
 
 ## Known issues
 
-- **AMD GPUs** have been run on one integrated Radeon only, where the whole picture is drawn, the short grass
-  included. On AMD's Windows driver the draws of that grass go without the game's GPU render conditions (inside one
-  the driver stopped the GPU), so the grass the game would cull is drawn anyway: a little more GPU work. A discrete
-  Radeon, a ROG Ally and a Steam Deck have not been run: reports with a log and a screenshot are very welcome.
-  [docs/oot-notes.md](docs/oot-notes.md) ("AMD") has the details.
-- Intel GPUs have never been run.
-- On GPUs without mesh shaders the trees, bushes and grass go through a compute stand-in, checked on an NVIDIA card
-  with its mesh shaders turned off, not yet on such a GPU.
+- **Linux with an NVIDIA card**: the game can freeze while the castle town loads. On a Steam Deck the forest can
+  still end in a graphics fault, and a ROG Ally X under Linux can lose its graphics device in the field.
+- **Radeon**: the RX 6600 to RX 6950 XT and the Steam Deck draw the trees, bushes and grass through our compute path
+  instead of mesh shaders (their driver lost the device with them), at some cost in frame rate; on the RX 5000 the
+  grass can still flash white. On the RX 7000 and 9000 the shadow of something very tall right above the hero can be
+  missing. [docs/oot-notes.md](docs/oot-notes.md) ("AMD") has the details.
+- **Intel Arc** draws the grass without its textures.
+- The title screen's sky breaks into blocks after loading a save, going back to the title, loading again and going
+  back again.
+- Above 60 fps some sounds can go missing, such as the scrape of a pushed block.
+- A flicker near the guard's rail in the desert fortress; with HDR on, black rings around leaves and a lower frame
+  rate with the Psycho tone mapping; some items take seconds to collect.
 - A processor without AVX2 gets a slower build of the game, chosen by the launcher; that path has not been run on such
   a machine.
 - HDR10 output is experimental and off by default.
@@ -185,17 +204,15 @@ what changed and re-prepares the shaders, so the first minutes after an update d
 - On a PC with 16 GB of memory the game does not read the prepared textures ahead at its start (they would push the
   game's own memory out), so a place's first visit after a restart of the PC reads them from the disk while it plays.
 - A shader combination or a grass and foliage pipeline that none of our runs met is built the first time it appears:
-  a few milliseconds for most, up to seconds for a foliage pipeline, whose patch is not drawn meanwhile. Our runs
-  went through 67 of the game's 79 maps, under a minute each from one start position; boss fights, cutscenes and the
-  rooms deep inside dungeons only partly.
-- Long sessions (many map changes in one run) were measured on a 12 GB card only; cards with 8 GB have not been.
+  a few milliseconds for most, up to seconds for a foliage pipeline, whose patch is not drawn meanwhile. The setup
+  prepares the 14,000 graphics programs that our runs and players' reports met; boss fights, cutscenes and the rooms
+  deep inside dungeons may still hold new ones.
 - The numbers above are with the camera turning in place. Running through the field or the Market gives 73 to 80
   fps on the same machine without the texture cache, with short hitches as new ground streams in; the texture cache
   (`tex_cache = 1`, the default) brings that to about 84 fps and removes most of the hitches.
-- Releases are Windows only for now: there is no Linux download. A native Linux build is in development; it has
-  not run on a Linux PC with a graphics card yet. The Steam Deck and the Windows handhelds (ROG Ally, Legion Go,
-  MSI Claw) are recognised and start with their own settings; [docs/tester-guide.md](docs/tester-guide.md) has a
-  checklist for them.
+- The Steam Deck runs the forest at 20 to 30 fps with its own settings: it is held back by its processor there. The
+  handhelds (Steam Deck, ROG Ally, Legion Go, MSI Claw) are recognised and start with their own settings;
+  [docs/tester-guide.md](docs/tester-guide.md) has a checklist for them.
 
 Found something else? Make a problem report (Esc, Advanced, Make a problem report; or the launcher's Problem report
 button) and attach the zip to an issue or a post on the [Discord server](https://discord.gg/6N8PKr9zZA).

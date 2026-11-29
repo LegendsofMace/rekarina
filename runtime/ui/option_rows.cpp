@@ -23,16 +23,20 @@ extern "C" {
 void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 }
 
-// The colours of the game's own Settings screen (sampled from it): rows are khaki strips on a dark panel, a value sits
-// in a near-black inset, the chosen value is an amber bar, the cursor is a white frame with a pale glow.
-static const ImU32 kCream = IM_COL32(246, 239, 214, 255);
-static const ImU32 kRow = IM_COL32(111, 90, 53, 255), kRowHot = IM_COL32(124, 102, 62, 255);
-static const ImU32 kRowEdge = IM_COL32(140, 118, 72, 255);
-static const ImU32 kInset = IM_COL32(30, 26, 18, 255);
-static const ImU32 kAmberTop = IM_COL32(217, 149, 31, 255), kAmberBottom = IM_COL32(196, 130, 27, 255);
+// The 2.0 look, the launcher's (installer/gui_oot.py; its test compares these colours): rows are dark glass strips
+// with rounded ends on the night panel, a value sits in a near-black cell, amber marks what is on and what can be
+// stepped, and the row under the cursor is lit, with no frame round it.
+static const ImU32 kCream = IM_COL32(232, 219, 189, 255);
+static const ImU32 kRow = IM_COL32(24, 33, 26, 255), kRowHot = IM_COL32(34, 48, 36, 255);
+static const ImU32 kRowEdge = IM_COL32(54, 70, 58, 255);
+static const ImU32 kInset = IM_COL32(8, 11, 9, 255);
+static const ImU32 kAmberTop = IM_COL32(246, 181, 83, 255);   // a lit chevron
+static const ImU32 kAmber = IM_COL32(238, 164, 58, 255);
+static const ImU32 kSoft = IM_COL32(207, 200, 174, 255);   // a value at its default, a description
+static const ImU32 kEdgeLit = IM_COL32(232, 219, 189, 96);   // the edge of the row under the cursor
 
-static const ImU32 kDim = IM_COL32(233, 201, 138, 255);   // notes beside a label
-static const ImU32 kGrey = IM_COL32(106, 101, 88, 255);   // the value not chosen, a fixed row's text
+static const ImU32 kDim = IM_COL32(201, 166, 106, 255);   // notes beside a label
+static const ImU32 kGrey = IM_COL32(111, 108, 92, 255);   // the value not chosen, a fixed row's text
 
 static float g_scale = 1;
 static bool g_focus_req, g_take_first;   // opt_focus_first: requested / this page's first row takes it
@@ -42,10 +46,15 @@ static float g_bottom;                   // opt_reserve_bottom: kept free under 
 static bool g_disable_next;              // opt_disable_next: the next row is greyed out with g_disable_note
 static const char *g_disable_note;
 static const char *g_default_next;       // opt_default_next: the next choice row's default value, NULL the table's
+// The row that had the cursor in the last frame and the one that has it in this frame (ImGui ids, 0 none): a press on
+// the bar of a slider read at start drags it only on the row that had the cursor before the press (row_text).
+static ImGuiID g_cursor_prev, g_cursor_now;
 
 // The description pane: this frame's hovered and selected rows, the page's first row, and the last one shown.
-struct Desc { char text[UI_DESC_BYTES]; char label[160]; char key[64]; };
+// def: the setting's default as its row names it ("Automatic", "On", "100 %"), "" for a row without one.
+struct Desc { char text[UI_DESC_BYTES]; char label[160]; char key[64]; char def[96]; };
 static Desc g_hover, g_focus, g_first, g_shown;
+static const char *g_row_default;   // the default's name for the row being drawn (row_text), NULL none
 
 // disabled: the note of a row opt_disable_next greyed out, else NULL. note: the row's own note (a longer one is
 // left out of the row's strip, so the pane is where it is read), else NULL.
@@ -53,6 +62,7 @@ static void desc_set(Desc &d, const char *desc, const char *key, const CfgMeta *
                      const char *label = "", const char *note = NULL) {
     snprintf(d.label, sizeof d.label, "%s", label);
     snprintf(d.key, sizeof d.key, "%s", key ? key : "");
+    snprintf(d.def, sizeof d.def, "%s", g_row_default ? g_row_default : "");
     int n = snprintf(d.text, sizeof d.text, "%s", desc);
     if (n < 0 || n >= (int)sizeof d.text) return;
     if (disabled)
@@ -83,6 +93,8 @@ void opt_default_next(const char *value) { g_default_next = value; }
 
 void opt_begin(const char *id, float scale) {
     g_scale = scale;
+    g_cursor_prev = g_cursor_now;
+    g_cursor_now = 0;
     g_take_first = g_focus_req;
     g_focus_req = false;
     if (g_take_first) ImGui::NavMoveRequestCancel();   // this frame's move goes to the first row instead
@@ -111,21 +123,27 @@ const char *opt_focus_row(void) { return g_focus.text[0] ? g_focus.key : ""; }
 const char *opt_desc_text(void) { return g_shown.text; }
 const char *opt_desc_label(void) { return g_shown.label; }
 const char *opt_desc_key(void) { return g_shown.key; }
-void opt_desc_clear(void) { g_shown.text[0] = g_shown.label[0] = g_shown.key[0] = 0; }
+const char *opt_desc_default(void) { return g_shown.def; }
+void opt_desc_clear(void) { g_shown.text[0] = g_shown.label[0] = g_shown.key[0] = g_shown.def[0] = 0; }
 
-// The cursor of the game's menus: a white frame around what is selected, with a pale glow outside it.
+// What the cursor is on, in the 2.0 look: lit by a cream veil with a lighter edge, as the launcher lights a plate under
+// the pointer; no frame round it (the white frame of the game's menus went with 2.0, the owner's call).
 void opt_select_frame(ImDrawList *dl, ImVec2 a, ImVec2 b, float scale) {
-    float o = floorf(3 * scale), t = fmaxf(2, floorf(2.5f * scale));
-    for (int i = 4; i >= 1; i--) {
-        float g = o + i * 1.6f * scale;
-        dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(190, 215, 255, 64 - i * 13), 3 * scale, 0, t);
-    }
-    dl->AddRect(ImVec2(a.x - o, a.y - o), ImVec2(b.x + o, b.y + o), IM_COL32(255, 255, 255, 255), 2 * scale, 0, t);
+    float r = floorf(8 * scale);
+    dl->AddRectFilled(a, b, IM_COL32(232, 219, 189, 26), r);
+    dl->AddRect(a, b, kEdgeLit, r, 0, fmaxf(1, floorf(1.5f * scale)));
 }
 
-static void amber_bar(ImDrawList *dl, ImVec2 a, ImVec2 b) {
-    dl->AddRectFilledMultiColor(a, b, kAmberTop, kAmberTop, kAmberBottom, kAmberBottom);
+// A chevron pointing left (dir -1) or right (+1) with its tip at (x, cy): the steppers' arrows.
+static void chevron(ImDrawList *dl, float x, float cy, float s, int dir, ImU32 col, float t) {
+    ImVec2 pts[3] = {ImVec2(x - dir * s * 0.62f, cy - s), ImVec2(x, cy), ImVec2(x - dir * s * 0.62f, cy + s)};
+    dl->AddPolyline(pts, 3, col, 0, t);
 }
+
+// Where a line of text at `size` starts for its letters' middle to be at `mid`. Alegreya Sans's line is its ascent
+// (0.75 of the size) and descent; the capitals' middle is at 0.48 of it and the small letters' at 0.56, so a word's
+// letters sit at about 0.53, a little below the line's own middle.
+static float text_top_at(float mid, float size) { return floorf(mid - size * 0.53f); }
 
 static void text_centred(ImDrawList *dl, float x0, float x1, float y, float h, ImU32 col, const char *t) {
     ImFont *font = ImGui::GetFont();
@@ -135,7 +153,8 @@ static void text_centred(ImDrawList *dl, float x0, float x1, float y, float h, I
         tw = font->CalcTextSizeA(fs, FLT_MAX, 0, t).x;
     }
     ImVec4 clip(x0, y, x1, y + h);
-    dl->AddText(font, fs, ImVec2(tw < room ? x0 + (room - tw) * 0.5f : x0, y + (h - fs) * 0.5f), col, t, NULL, 0, &clip);
+    dl->AddText(font, fs, ImVec2(tw < room ? floorf(x0 + (room - tw) * 0.5f) : x0, text_top_at(y + h * 0.5f, fs)), col, t, NULL, 0,
+                &clip);
 }
 
 // What a row shows besides its label.
@@ -160,10 +179,18 @@ static ImGuiID g_drag_id;
 // The bar of the slider row the cursor is on, for the menu's test script (opt_focused_bar); valid from its draw on.
 static ImVec2 g_bar[2];
 static bool g_bar_valid;
+static bool g_drag_ok;   // the press that made the active item may drag its bar (row_text)
+static ImVec2 g_row_at[2];   // the row the cursor is on, as last drawn (opt_focused_row)
 
 bool opt_focused_bar(ImVec2 *a, ImVec2 *b) {
     if (!g_bar_valid) return false;
     *a = g_bar[0], *b = g_bar[1];
+    return true;
+}
+
+bool opt_focused_row(ImVec2 *a, ImVec2 *b) {
+    if (!g_cursor_now && !g_cursor_prev) return false;
+    *a = g_row_at[0], *b = g_row_at[1];
     return true;
 }
 
@@ -210,6 +237,7 @@ static int row_text(const char *key, const char *label, const char *desc, const 
         }
     }
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
+    if (foc) g_cursor_now = ImGui::GetItemID(), g_row_at[0] = ImGui::GetItemRectMin(), g_row_at[1] = ImGui::GetItemRectMax();
     int step = clicked && !off ? 2 : 0;
     g_held = false;
     if (foc && !off) {
@@ -246,53 +274,64 @@ static int row_text(const char *key, const char *label, const char *desc, const 
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImFont *font = ImGui::GetFont();
-    float pad = floorf(16 * g_scale), small = fs * 0.72f, in = fmaxf(2, floorf(3 * g_scale));
+    float pad = floorf(20 * g_scale), small = fs * 0.72f, in = fmaxf(3, floorf(4 * g_scale));
+    float rr = floorf(10 * g_scale), rc = floorf(7 * g_scale), line = fmaxf(1.5f, floorf(2 * g_scale));
+    bool lit = hov || foc;
     ImVec2 a(p.x + mx, p.y), b(p.x + w - mx, p.y + h);                  // the strip
-    bool boxed = v.value[0] != 0 || v.kind != ROW_TEXT;                 // a value box at the right
+    bool boxed = v.value[0] != 0 || v.kind != ROW_TEXT;                 // a value cell at the right
     float vw = boxed ? floorf((b.x - a.x) * 0.41f) : 0;
-    ImVec2 va(b.x - vw, a.y + 1), vb(b.x - 1, b.y - 1);                 // the value's inset
-    dl->AddRectFilled(a, b, hov || foc ? kRowHot : kRow);
-    opt_grain(dl, a, b, 46);
-    dl->AddRect(a, b, kRowEdge, 0, 0, 1.0f);
+    ImVec2 va(b.x - vw, a.y), vb(b.x, b.y);                             // the value's part of the strip
+    dl->AddRectFilled(a, b, lit ? kRowHot : kRow, rr);
+    // the row the keys or the pad are on: a little more light than under the pointer and a lighter edge, so a player
+    // on a controller always sees where the cursor is
+    if (foc) dl->AddRectFilled(a, b, IM_COL32(232, 219, 189, 18), rr);
+    dl->AddRect(a, b, foc ? IM_COL32(232, 219, 189, 150) : lit ? kEdgeLit : kRowEdge, rr, 0, foc ? fmaxf(1, floorf(1.5f * g_scale)) : 1.0f);
     int kind = v.kind == ROW_TEXT && v.arrows && v.value[0] ? ROW_STEP : v.kind;
-    float ty = p.y + floorf((h - fs) * 0.5f);
+    float ty = text_top_at(p.y + h * 0.5f, fs);
     float label_right = boxed ? va.x - fs * 0.5f : b.x - pad;
     if (boxed) {
-        dl->AddRectFilled(va, vb, kInset);
-        ImVec2 ia(va.x + in, va.y + in), ib(vb.x - in, vb.y - in);
+        ImVec2 ia(va.x + in, va.y + in), ib(vb.x - in, vb.y - in);     // the cell, inside the strip
+        dl->AddRectFilled(ia, ib, kInset, rc);
+        float cy = floorf((ia.y + ib.y) * 0.5f);
         if (kind == ROW_SWITCH_ON || kind == ROW_SWITCH_OFF) {
-            float mid = floorf((ia.x + ib.x) * 0.5f);
+            // a switch at the cell's right end, amber with its knob at the right when on; its state's word before it.
+            // A press anywhere on the row flips it.
             bool on = kind == ROW_SWITCH_ON;
-            amber_bar(dl, ImVec2(on ? ia.x : mid, ia.y), ImVec2(on ? mid : ib.x, ib.y));
-            text_centred(dl, ia.x, mid, ia.y, ib.y - ia.y, off ? kGrey : on ? kCream : kGrey, menu_text(UI_MENU_ON));
-            text_centred(dl, mid, ib.x, ia.y, ib.y - ia.y, off ? kGrey : on ? kGrey : kCream, menu_text(UI_MENU_OFF));
-            if (clicked && !off) {   // a click on the segment already chosen changes nothing
-                float mouse = ImGui::GetIO().MousePos.x;
-                if (mouse >= va.x && (mouse < mid) == on) step = 0;
-            }
+            float th = floorf((ib.y - ia.y) * 0.6f), tw = floorf(th * 1.85f), kr = th * 0.5f - fmaxf(2, floorf(3 * g_scale));
+            ImVec2 ta(ib.x - floorf(fs * 0.55f) - tw, floorf(cy - th * 0.5f)), tb(ta.x + tw, ta.y + th);
+            dl->AddRectFilled(ta, tb, off ? IM_COL32(58, 60, 52, 255) : on ? kAmber : IM_COL32(232, 219, 189, 30), th * 0.5f);
+            if (!on) dl->AddRect(ta, tb, IM_COL32(232, 219, 189, off ? 40 : 90), th * 0.5f, 0, 1.0f);
+            dl->AddCircleFilled(ImVec2(on ? tb.x - th * 0.5f : ta.x + th * 0.5f, cy), kr, on ? kInset : off ? kGrey : kSoft, 24);
+            // the word in the middle of the whole cell, where every other row has its value (not of the part left
+            // of the switch, which put it off the middle)
+            // (a word too long for that keeps clear of the switch, centred in the part before it)
+            float vw2 = font->CalcTextSizeA(fs, FLT_MAX, 0, v.value).x, gap = floorf(fs * 0.4f);
+            if ((ia.x + ib.x + vw2) * 0.5f <= ta.x - gap)
+                text_centred(dl, ia.x + in, ib.x - in, ia.y, ib.y - ia.y, off ? kGrey : on ? kCream : kSoft, v.value);
+            else
+                text_centred(dl, ia.x + in, ta.x - gap, ia.y, ib.y - ia.y, off ? kGrey : on ? kCream : kSoft, v.value);
         } else if (kind == ROW_SLIDER) {
-            // The game's amber segment as a gauge: filled from the left to the value's place, a cream tab at its edge,
-            // the number over it. The mouse sets the value where it presses the bar and drags it; left / right step.
-            float x0 = ia.x, x1 = ib.x, fx = floorf(x0 + (x1 - x0) * fminf(fmaxf(v.fill, 0), 1));
-            dl->AddRectFilled(ia, ib, IM_COL32(52, 43, 28, 255));   // the empty part: the inset a shade lighter
-            if (fx > x0) amber_bar(dl, ia, ImVec2(fx, ib.y));
-            if (v.def_fill >= 0) {   // the default's place: a small notch at the bottom edge
-                float dx = floorf(x0 + (x1 - x0) * fminf(fmaxf(v.def_fill, 0), 1)), nh = fmaxf(3, floorf((ib.y - ia.y) * 0.22f));
-                dl->AddTriangleFilled(ImVec2(dx, ib.y - nh), ImVec2(dx - nh, ib.y), ImVec2(dx + nh, ib.y),
-                                      IM_COL32(246, 239, 214, 150));
+            // A thin amber bar filled from the left to the value's place, a cream knob there, the number at the
+            // cell's right end. The mouse sets the value where it presses the cell and drags it; left / right step.
+            float x0 = ia.x + floorf(fs * 0.75f), x1 = ib.x - floorf(fs * 3.0f), bh = fmaxf(4, floorf(6 * g_scale));
+            float fx = floorf(x0 + (x1 - x0) * fminf(fmaxf(v.fill, 0), 1));
+            ImVec2 ba(x0, cy - bh * 0.5f), bb(x1, cy + bh * 0.5f);
+            dl->AddRectFilled(ba, bb, IM_COL32(232, 219, 189, 34), bh * 0.5f);
+            if (fx > x0) dl->AddRectFilled(ba, ImVec2(fx, bb.y), off ? kGrey : kAmber, bh * 0.5f);
+            if (v.def_fill >= 0) {   // the default's place: a small dot under the bar
+                float dx = floorf(x0 + (x1 - x0) * fminf(fmaxf(v.def_fill, 0), 1));
+                dl->AddCircleFilled(ImVec2(dx, bb.y + bh * 1.3f), fmaxf(1.5f, bh * 0.38f), IM_COL32(232, 219, 189, 130), 12);
             }
-            float tw = fmaxf(2, floorf(3 * g_scale));
-            float kx = fminf(fmaxf(fx - tw * 0.5f, x0), x1 - tw);
-            dl->AddRectFilled(ImVec2(kx - 1, ia.y - 1), ImVec2(kx + tw + 1, ib.y + 1), IM_COL32(30, 22, 12, 200));
-            dl->AddRectFilled(ImVec2(kx, ia.y), ImVec2(kx + tw, ib.y), off ? kGrey : kCream);
-            // the number with the game's soft shadow, on the wider side of the tab so the tab never cuts through it
-            float gap = fs * 0.4f, tx0 = v.fill >= 0.5f ? x0 : kx + tw + gap, tx1 = v.fill >= 0.5f ? kx - gap : x1;
-            text_centred(dl, tx0 + 1, tx1 + 1, ia.y + 1, ib.y - ia.y, IM_COL32(30, 20, 10, 190), v.value);
-            text_centred(dl, tx0, tx1, ia.y, ib.y - ia.y, off ? kGrey : kCream, v.value);
-            if (foc) g_bar[0] = ia, g_bar[1] = ib, g_bar_valid = true;
+            dl->AddCircleFilled(ImVec2(fx, cy), bh * 1.4f, off ? kGrey : kCream, 24);
+            text_centred(dl, x1 + fs * 0.35f, ib.x - fs * 0.25f, ia.y, ib.y - ia.y, off ? kGrey : v.is_default ? kSoft : kCream,
+                         v.value);
+            if (foc) g_bar[0] = ImVec2(x0, ia.y), g_bar[1] = ImVec2(x1, ib.y), g_bar_valid = true;
             ImGuiIO &io = ImGui::GetIO();
             ImGuiID id = ImGui::GetItemID();
-            if (!off && ImGui::IsItemActive() && io.MouseDown[0]) {
+            // a setting read at start: the press that selects the row does not move it, a press on the row that had the
+            // cursor already does (opt_pick: a stray click must not change such a setting)
+            if (ImGui::IsItemActivated()) g_drag_ok = !(m && !m->live) || g_cursor_prev == id;
+            if (!off && ImGui::IsItemActive() && io.MouseDown[0] && g_drag_ok) {
                 ImVec2 at = io.MouseClickedPos[0];
                 if (g_drag_id == id || (at.x >= va.x && at.x <= vb.x && at.y >= va.y && at.y <= vb.y)) {
                     g_drag_id = id;
@@ -305,25 +344,25 @@ static int row_text(const char *key, const char *label, const char *desc, const 
             // A mouse click (its release) set the value on the bar already, and on the label it only selects the row:
             // neither steps. A and Enter still step it.
             if (clicked && ImGui::IsMouseReleased(0)) step = 0;
-        } else if (kind == ROW_STEP) {   // the amber bar with an arrow at each end; a click on one steps
-            amber_bar(dl, ia, ib);
-            float aw = fs * 0.34f, cy = (ia.y + ib.y) * 0.5f, lx = ia.x + fs * 0.35f, rx = ib.x - fs * 0.35f - aw;
-            dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.8f), ImVec2(lx + aw, cy + aw * 0.8f), kInset);
-            dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.8f), ImVec2(rx, cy + aw * 0.8f), kInset);
-            text_centred(dl, lx + aw + fs * 0.3f, rx - fs * 0.3f, ia.y, ib.y - ia.y, kCream, v.value);
+        } else if (kind == ROW_STEP) {   // the value between two amber chevrons; a click on one steps
+            float s = fs * 0.24f, lx = ia.x + fs * 0.5f, rx = ib.x - fs * 0.5f;
+            ImU32 ac = off ? kGrey : lit ? kAmberTop : kAmber;
+            chevron(dl, lx, cy, s, -1, ac, line);
+            chevron(dl, rx, cy, s, 1, ac, line);
+            text_centred(dl, lx + fs * 0.45f, rx - fs * 0.45f, ia.y, ib.y - ia.y, off ? kGrey : v.is_default ? kSoft : kCream,
+                         v.value);
             if (clicked && !off) {
                 float mouse = ImGui::GetIO().MousePos.x, zone = fs * 1.4f;
                 if (mouse >= ia.x && mouse <= ia.x + zone) step = -1;
                 else if (mouse >= ib.x - zone && mouse <= ib.x) step = 1;
             }
         } else {   // text: a button's result, a mod's state
-            text_centred(dl, ia.x + in, ib.x - in, ia.y, ib.y - ia.y, off || v.is_default ? IM_COL32(201, 192, 165, 255) : kCream,
-                         v.value);
+            text_centred(dl, ia.x + in, ib.x - in, ia.y, ib.y - ia.y, off ? kGrey : v.is_default ? kSoft : kCream, v.value);
         }
-    } else {   // a row that only runs an action: an arrow at its right end
-        float aw = fs * 0.34f, cy = (a.y + b.y) * 0.5f, rx = b.x - pad - aw;
-        dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.8f), ImVec2(rx, cy + aw * 0.8f), kCream);
-        label_right = rx - fs * 0.4f;
+    } else {   // a row that only runs an action: a chevron at its right end
+        float s = fs * 0.24f, cy = floorf((a.y + b.y) * 0.5f), rx = b.x - pad;
+        chevron(dl, rx, cy, s, 1, off ? kGrey : kAmber, line);
+        label_right = rx - fs * 0.6f;
     }
     if (movable) {   // up and down arrows left of the value; a click on one moves the row
         float aw = fs * 0.42f, gap = fs * 0.5f, cx = label_right - aw, uy = a.y + h * 0.2f, dy = b.y - h * 0.2f;
@@ -352,18 +391,14 @@ static int row_text(const char *key, const char *label, const char *desc, const 
         float tw = font->CalcTextSizeA(small, FLT_MAX, 0, note).x, room = (label_right - a.x) * 0.5f;
         float nx = fmaxf(label_right - tw, label_right - room);
         ImVec4 nclip(nx, a.y, label_right, b.y);
-        dl->AddText(font, small, ImVec2(nx, a.y + floorf((h - small) * 0.5f)), kDim, note, NULL, 0, &nclip);
+        dl->AddText(font, small, ImVec2(nx, text_top_at(a.y + h * 0.5f, small)), off ? kGrey : kDim, note, NULL, 0, &nclip);
         label_right = nx - fs * 0.4f;
     }
     ImVec4 clip(a.x, a.y, label_right, b.y);
-    dl->AddText(font, fs, ImVec2(a.x + pad + 1, ty + 1), IM_COL32(40, 28, 14, 150), label, NULL, 0, &clip);   // the game's soft shadow
-    dl->AddText(font, fs, ImVec2(a.x + pad, ty), off ? IM_COL32(190, 180, 150, 255) : kCream, label, NULL, 0, &clip);
-    if (v.setting && !v.is_default && !off) {   // changed from the default: the white corner
-        float c = floorf(fs * 0.36f);
-        dl->AddTriangleFilled(a, ImVec2(a.x + c, a.y), ImVec2(a.x, a.y + c), IM_COL32(255, 255, 255, 255));
-    }
-    if (off) dl->AddRectFilled(a, b, IM_COL32(20, 14, 8, 110));
-    if (hov || foc) opt_select_frame(dl, boxed ? ImVec2(va.x, a.y) : a, b, g_scale);
+    dl->AddText(font, fs, ImVec2(a.x + pad, ty), off ? IM_COL32(150, 146, 128, 255) : kCream, label, NULL, 0, &clip);
+    if (v.setting && !v.is_default && !off)   // changed from the default: an amber dot before the label
+        dl->AddCircleFilled(ImVec2(a.x + floorf(pad * 0.5f), floorf((a.y + b.y) * 0.5f)), fmaxf(2.5f, 3.5f * g_scale), kAmber, 12);
+    if (off) dl->AddRectFilled(a, b, IM_COL32(8, 11, 9, 90), rr);
     ImGui::PopID();
     return off ? 0 : step;
 }
@@ -410,6 +445,94 @@ int opt_save_tick(int force) {
     return 0;
 }
 
+// ---- the pick list of a setting read at start
+// A click or A on the row of a setting that applies at the next start (cfg.c RESTART: the Graphics card, the picture
+// height, the upscaler, ...) does not change it: it shows the setting's values over the menu in the frame of the menu's
+// confirmations, the value in effect in amber (the chosen value's colour) and with the cursor; a click or A on a value
+// takes it, Cancel, B or Esc keep the setting. Left and right on the row step it as on every row. Before, a click took
+// the next value at once, and stray clicks did: the click that brought the window back moved the picture height, and a
+// click meant for the game moved the Graphics card from Automatic to the first card, a laptop's integrated GPU, where
+// the next starts ran (players' logs, 2026-11-22 and 11-23). A slider of such a setting takes a press on its bar only on
+// the row that had the cursor before (row_text), and A does not step it.
+static char g_pick_key[64];      // the row whose list is open or asked for; "" none
+static bool g_pick_ask;          // asked this frame: opened at the row's own ID level when it is drawn
+static int g_pick_frame = -10;   // ImGui frame the list was last drawn in
+
+static bool is_restart(const CfgMeta *m) { return m && !m->live; }
+
+static void pick_ask(const char *key) {
+    snprintf(g_pick_key, sizeof g_pick_key, "%s", key);
+    g_pick_ask = true;
+}
+
+bool opt_pick_open(void) { return ImGui::GetFrameCount() - g_pick_frame <= 1; }
+
+// key's list while it is open: the index picked this frame, else -1. cur: the value in effect, -1 none.
+static int pick_list(const char *key, const char *label, const char *const *names, int n, int cur) {
+    if (!g_pick_key[0] || strcmp(g_pick_key, key)) return -1;
+    ImGui::PushID(key);
+    if (g_pick_ask) {
+        g_pick_ask = false;
+        ImGui::OpenPopup("##pick");
+        rt_log("menu: the values of %s shown to pick from (%d, the one in effect %s)", key, n, cur >= 0 ? names[cur] : "none");
+    }
+    int picked = -1;
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("##pick", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) {
+        g_pick_frame = ImGui::GetFrameCount();
+        ImGui::TextUnformatted(label);
+        ImGui::TextDisabled("%s", menu_text(UI_MENU_AFTER_RESTART));
+        ImGui::Spacing();
+        const ImGuiStyle &st = ImGui::GetStyle();
+        const char *no = menu_text(UI_MENU_RESET_NO);
+        float bw = ImGui::CalcTextSize(no).x;
+        for (int i = 0; i < n; i++) bw = fmaxf(bw, ImGui::CalcTextSize(names[i]).x);
+        bw += st.FramePadding.x * 4;
+        // a column as tall as 60 % of the screen holds, then the next one beside it (the game languages are many)
+        float line = ImGui::GetFrameHeight() + st.ItemSpacing.y;
+        int rows = (int)(ImGui::GetMainViewport()->Size.y * 0.6f / line);
+        rows = rows < 1 ? 1 : rows;
+        int cols = (n + rows - 1) / rows;
+        rows = (n + cols - 1) / cols;
+        const ImVec4 amber(0.85f, 0.58f, 0.12f, 1), amber_hot(0.93f, 0.66f, 0.18f, 1);
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++) {
+                int i = c * rows + r;   // down each column
+                if (i >= n) continue;
+                if (c) ImGui::SameLine();
+                ImGui::PushID(i);
+                if (i == cur) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, amber);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, amber_hot);
+                }
+                if (ImGui::Button(names[i], ImVec2(bw, 0))) picked = i;
+                if (i == cur) {
+                    ImGui::PopStyleColor(2);
+                    if (ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::PopID();
+            }
+        ImGui::Spacing();
+        bool close = ImGui::Button(no, ImVec2(bw, 0));
+        if (cur < 0 && ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+            close = true;
+        if (picked >= 0 || close) {
+            ImGui::CloseCurrentPopup();
+            rt_log("menu: %s: %s", key, picked < 0 ? "the list closed, the setting kept"
+                                       : picked == cur ? "the value in effect picked again"
+                                                       : names[picked]);
+            g_pick_key[0] = 0;
+            opt_focus_key(key);   // back on the row the list came from
+        }
+        ImGui::EndPopup();
+    } else if (!g_pick_ask) {
+        g_pick_key[0] = 0;   // closed from outside (the menu closed and opened again)
+    }
+    ImGui::PopID();
+    return picked;
+}
+
 // ---- rows
 
 bool opt_toggle(const char *key, UiTextId label, UiTextId desc, bool inverted) {
@@ -417,7 +540,16 @@ bool opt_toggle(const char *key, UiTextId label, UiTextId desc, bool inverted) {
     bool set = cfg_bool(key) != 0, def = m && strcmp(m->def, "0") != 0;
     bool on = set != inverted;   // what the row shows
     RowView v = {menu_text(on ? UI_MENU_ON : UI_MENU_OFF), set == def, false, NULL, on ? ROW_SWITCH_ON : ROW_SWITCH_OFF, true};
-    if (!row(key, label, desc, v)) return false;   // any step flips it
+    g_row_default = m ? menu_text(def != inverted ? UI_MENU_ON : UI_MENU_OFF) : NULL;
+    int s = row(key, label, desc, v);   // any step flips it
+    g_row_default = NULL;
+    if (is_restart(m)) {
+        if (s == 2) pick_ask(key), s = 0;
+        const char *names[2] = {menu_text(UI_MENU_ON), menu_text(UI_MENU_OFF)};
+        int p = pick_list(key, menu_text(label), names, 2, on ? 0 : 1);
+        if (p >= 0 && (p == 0) != on) s = 1;
+    }
+    if (!s) return false;
     apply(key, set ? "0" : "1");
     return true;
 }
@@ -434,20 +566,20 @@ bool opt_toggle_text(const char *id, const char *label, const char *desc, bool o
     return row_text(id, label, desc, v, false) != 0;   // any step flips it
 }
 
-// A group's heading: its name between two hairlines, as the game divides its settings with a line.
+// A group's heading: its name in the menu's small capitals at the left, in the moss green of the 2.0 look, and a
+// hairline after it to the panel's edge.
 void opt_group_text(const char *title) {
-    ImGui::Dummy(ImVec2(0, floorf(3 * g_scale)));
+    ImGui::Dummy(ImVec2(0, floorf(6 * g_scale)));
     ImVec2 p = ImGui::GetCursorScreenPos();
-    ImFont *font = ImGui::GetFont();
-    float fs = ImGui::GetFontSize() * 0.82f, w = ImGui::GetContentRegionAvail().x, mx = floorf(12 * g_scale);
-    float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, title).x, h = floorf(fs * 1.5f), cy = floorf(p.y + h * 0.5f);
-    float x0 = p.x + mx, x1 = p.x + w - mx, tx = floorf((x0 + x1 - tw) * 0.5f), gap = fs * 0.8f;
+    ImFont *font = menu_title_font();
+    float fs = floorf(ImGui::GetFontSize() * 0.86f), w = ImGui::GetContentRegionAvail().x, mx = floorf(12 * g_scale);
+    float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, title).x, h = floorf(fs * 1.6f), cy = floorf(p.y + h * 0.56f);
+    float ty = floorf(cy - fs * 0.55f);   // the small capitals' middle (0.55 of Alegreya SC's line) on the hairline
+    float x0 = p.x + mx + floorf(6 * g_scale), x1 = p.x + w - mx, gap = fs * 0.7f;
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const ImU32 line = IM_COL32(92, 74, 46, 255);
-    if (tx - gap > x0) dl->AddLine(ImVec2(x0, cy), ImVec2(tx - gap, cy), line, 1.0f);
-    if (tx + tw + gap < x1) dl->AddLine(ImVec2(tx + tw + gap, cy), ImVec2(x1, cy), line, 1.0f);
+    if (x0 + tw + gap < x1) dl->AddLine(ImVec2(x0 + tw + gap, cy), ImVec2(x1, cy), IM_COL32(232, 219, 189, 30), 1.0f);
     ImVec4 clip(x0, p.y, x1, p.y + h);
-    dl->AddText(font, fs, ImVec2(fmaxf(tx, x0), p.y + (h - fs) * 0.5f), IM_COL32(217, 207, 174, 255), title, NULL, 0, &clip);
+    dl->AddText(font, fs, ImVec2(x0, ty), IM_COL32(167, 192, 140, 255), title, NULL, 0, &clip);
     ImGui::Dummy(ImVec2(w, h));
 }
 
@@ -455,7 +587,7 @@ void opt_text_str(const char *text, bool warn) {
     float mx = floorf(12 * g_scale);
     ImGui::Indent(mx);
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - mx);
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warn ? IM_COL32(255, 196, 120, 255) : IM_COL32(217, 207, 174, 255)), "%s", text);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(warn ? IM_COL32(238, 180, 100, 255) : kSoft), "%s", text);
     ImGui::PopTextWrapPos();
     ImGui::Unindent(mx);
 }
@@ -477,7 +609,18 @@ bool opt_choice_list(const char *key, UiTextId label, const char *const *values,
     for (int i = 0; def_value && i < n; i++)
         if (!strcmp(values[i], def_value)) def = i;
     RowView v = {cur >= 0 ? names[cur] : now, cur == def, true, note, ROW_STEP, m != NULL};
+    g_row_default = def >= 0 ? names[def] : NULL;
     int step = row(key, label, desc, v);
+    g_row_default = NULL;
+    if (is_restart(m) && n > 0) {   // a click or A shows the values to pick from (opt_pick above)
+        if (step == 2) pick_ask(key), step = 0;
+        int p = pick_list(key, menu_text(label), names, n, cur);
+        if (p >= 0) {
+            if (p == cur) return false;
+            apply(key, values[p]);
+            return true;
+        }
+    }
     if (!step || n <= 0) return false;
     int nv;
     if (cur < 0) {   // a value not in the list (set by hand, as fps_limit = 75): the next listed number that way
@@ -556,7 +699,12 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     RowView rv = {shown, fabs(v - def) < step * 0.01, true, note, ROW_SLIDER, true};
     rv.fill = (float)slider_fill(v, lo, hi, log_lo, log_scale);
     rv.def_fill = hi > lo && def >= lo && def <= hi ? (float)slider_fill(def, lo, hi, log_lo, log_scale) : -1;
+    char def_shown[48];
+    snprintf(def_shown, sizeof def_shown, fmt, def);
+    g_row_default = m ? def_shown : NULL;
     int s = row(key, label, desc, rv);
+    g_row_default = NULL;
+    if (s == 2 && is_restart(cfg_meta(key))) s = 0;   // read at start: A does not step it (opt_pick above)
     double n;
     if (g_drag >= 0) {   // the mouse on the bar: the value under it, on the step grid
         n = round(slider_value(g_drag, lo, hi, log_lo, log_scale) / step) * step;
@@ -592,7 +740,7 @@ static void fit_text(ImDrawList *dl, float x0, float x1, float y, float h, ImU32
     }
     float x = centred && tw < room ? x0 + (room - tw) * 0.5f : x0;
     ImVec4 clip(x0, y, x1, y + h);
-    dl->AddText(font, fs, ImVec2(x, y + (h - fs) * 0.5f), col, t, NULL, 0, &clip);
+    dl->AddText(font, fs, ImVec2(floorf(x), text_top_at(y + h * 0.5f, fs)), col, t, NULL, 0, &clip);
 }
 
 // The label column and the three cells of a binding row of width w.
@@ -628,9 +776,9 @@ int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *
     {   // the strip under the label and the cells
         float mx = floorf(12 * g_scale);
         ImVec2 sa(p.x + mx, p.y), sb(p.x + w - mx, p.y + h);
-        dl->AddRectFilled(sa, sb, kRow);
-        opt_grain(dl, sa, sb, 46);
-        dl->AddRect(sa, sb, kRowEdge, 0, 0, 1.0f);
+        float rr = floorf(10 * g_scale);
+        dl->AddRectFilled(sa, sb, kRow, rr);
+        dl->AddRect(sa, sb, kRowEdge, rr, 0, 1.0f);
     }
     fit_text(dl, p.x + 28 * g_scale, cx[0] - fs * 0.3f, p.y, h, kCream, label, false);
     int result = -1;
@@ -639,7 +787,7 @@ int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *
         ImVec2 a(cx[c], p.y + cell_in), b(cx[c] + cw, p.y + h - cell_in);
         const char *t = cells[c] && cells[c][0] ? cells[c] : "-";
         if (!enabled[c]) {   // not a nav item: the cursor skips it
-            dl->AddRectFilled(a, b, IM_COL32(30, 26, 18, 150));
+            dl->AddRectFilled(a, b, IM_COL32(8, 11, 9, 150), floorf(7 * g_scale));
             fit_text(dl, a.x + pad, b.x - pad, a.y, b.y - a.y, kGrey, t, true);
             continue;
         }
@@ -666,13 +814,14 @@ int opt_bind_row(const char *key, const char *label, UiTextId desc, const char *
         if (foc && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_Backspace, false) ||
                     ImGui::IsKeyPressed(MENU_PAD_X, false)))
             result = 10 + c;
-        dl->AddRectFilled(a, b, kInset);
+        dl->AddRectFilled(a, b, kInset, floorf(7 * g_scale));
         fit_text(dl, a.x + pad, b.x - pad, a.y, b.y - a.y, kCream, t, true);
         if (hov || foc) opt_select_frame(dl, a, b, g_scale);
         ImGui::PopID();
     }
     char k[64];
     snprintf(k, sizeof k, "REKARINA_%s", key);
+    g_row_default = NULL;
     if (row_foc) desc_set(g_focus, menu_text(desc), k, NULL, NULL, label);   // the button's name as the pane's title
     if (row_hov) desc_set(g_hover, menu_text(desc), k, NULL, NULL, label);
     if (!g_first.text[0]) desc_set(g_first, menu_text(desc), k, NULL, NULL, label);

@@ -27,11 +27,13 @@ double gfx_output_fps(void);
 double frame_step_limit_hz(void);
 }
 
-static const ImU32 kCream = IM_COL32(246, 239, 214, 255), kDim = IM_COL32(201, 192, 165, 255);
-static const ImU32 kLabel = IM_COL32(176, 162, 128, 255), kInset = IM_COL32(30, 26, 18, 255);
-static const ImU32 kEdge = IM_COL32(140, 118, 72, 255), kAmber = IM_COL32(217, 149, 31, 255);
-static const ImU32 kAmberLow = IM_COL32(196, 130, 27, 255), kInk = IM_COL32(30, 22, 12, 255);
-static const ImU32 kLine = IM_COL32(110, 90, 58, 200);
+// the 2.0 look's colours (ui/option_rows.cpp, the launcher's): cream, softer shades, the near-black cell, the rows'
+// edge, amber, and the dark ink on amber
+static const ImU32 kCream = IM_COL32(232, 219, 189, 255), kDim = IM_COL32(207, 200, 174, 255);
+static const ImU32 kLabel = IM_COL32(157, 154, 132, 255), kInset = IM_COL32(8, 11, 9, 255);
+static const ImU32 kEdge = IM_COL32(54, 70, 58, 255), kAmber = IM_COL32(238, 164, 58, 255);
+static const ImU32 kAmberLow = IM_COL32(154, 100, 24, 255), kInk = IM_COL32(31, 20, 6, 255);
+static const ImU32 kLine = IM_COL32(232, 219, 189, 60);
 
 static float text_w(float size, const char *t) { return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, t).x; }
 
@@ -144,12 +146,14 @@ static float draw_pipeline(const char *key, ImDrawList *dl, float x, float y, fl
         float cx = x + i * (cw + arrow);
         fit_text(dl, cx, y, cw, cap, kLabel, menu_text(caps[i]), true);
         ImVec2 a(cx, top), b(cx + cw, top + ch);
-        dl->AddRectFilled(a, b, kInset);
-        opt_grain(dl, a, b, 30);
+        float r = floorf(8 * scale);
         bool hot = key && key_is(key, stage[i]);
-        dl->AddRect(a, b, hot ? kAmber : kEdge, 0, 0, hot ? fmaxf(2, floorf(2 * scale)) : 1.0f);
-        fit_text(dl, cx + 4 * scale, top + ch * 0.5f - val * 0.95f, cw - 8 * scale, val, kCream, v[i], true);
-        fit_text(dl, cx + 4 * scale, top + ch * 0.5f + sub * 0.25f, cw - 8 * scale, sub, kDim, s[i], true);
+        dl->AddRectFilled(a, b, hot ? IM_COL32(238, 164, 58, 26) : kInset, r);
+        dl->AddRect(a, b, hot ? kAmber : kEdge, r, 0, hot ? fmaxf(2, floorf(2 * scale)) : 1.0f);
+        // the value and its note centred in the box as one block; a value alone in the box's middle
+        float block = s[i][0] ? val + floorf(sub * 1.15f) : val, vy = floorf(top + (ch - block) * 0.5f);
+        fit_text(dl, cx + 4 * scale, vy, cw - 8 * scale, val, kCream, v[i], true);
+        if (s[i][0]) fit_text(dl, cx + 4 * scale, vy + val + floorf(sub * 0.15f), cw - 8 * scale, sub, kDim, s[i], true);
         if (i < 3) {   // the arrow to the next stage
             float ax = cx + cw + arrow * 0.3f, ay = top + ch * 0.5f, aw = arrow * 0.4f;
             dl->AddTriangleFilled(ImVec2(ax, ay - aw * 0.7f), ImVec2(ax + aw, ay), ImVec2(ax, ay + aw * 0.7f), kAmber);
@@ -270,6 +274,18 @@ static float draw_pad(ImDrawList *dl, float x, float y, float w, float scale) {
 }
 
 // ---- performance: frame times, CPU and GPU time per frame, memory
+
+// Where a line of text at `size` goes for its letters' middle to be at `mid` (Alegreya: the capitals and the small
+// letters stand a little below the middle of the font's line, which holds the descent too).
+static float text_top(float mid, float size) { return floorf(mid - size * 0.53f); }
+
+// A thin bar as the menu's sliders draw it: a faint track, the amber share from its left end; rounded ends.
+static void thin_bar(ImDrawList *dl, float x0, float x1, float cy, float h, float share) {
+    ImVec2 a(x0, floorf(cy - h * 0.5f)), b(x1, floorf(cy - h * 0.5f) + h);
+    dl->AddRectFilled(a, b, IM_COL32(232, 219, 189, 34), h * 0.5f);
+    if (share > 0) dl->AddRectFilled(a, ImVec2(x0 + fmaxf(h, (x1 - x0) * fminf(share, 1)), b.y), kAmber, h * 0.5f);
+}
+
 static float draw_perf(ImDrawList *dl, float x, float y0, float w, float scale) {
     float y = y0;
     PerfStats s;
@@ -277,41 +293,49 @@ static float draw_perf(ImDrawList *dl, float x, float y0, float w, float scale) 
     const float fs = ImGui::GetFontSize(), small = floorf(fs * 0.66f), mid = floorf(fs * 0.76f);
     const float gh = floorf(fs * 2.4f);
     double limit = frame_step_limit_hz();
-    {   // the rate and the 1 % low on a line of their own above the graph; the frame limit at the right
+    {   // the rate and the 1 % low on a line of their own above the graph; the frame limit at the right, all three on
+        // one baseline (the font's ascent is three quarters of its size)
         char fps[64], low[48], lim[64], rate[32];
         snprintf(fps, sizeof fps, menu_text(UI_MENU_OV_FPS), s.fps);
         if (s.low1_fps >= 0) snprintf(low, sizeof low, menu_text(UI_MENU_OV_LOW1), s.low1_fps);
         else low[0] = 0;
-        dl->AddText(ImGui::GetFont(), mid, ImVec2(x, y), kCream, fps);
-        dl->AddText(ImGui::GetFont(), small, ImVec2(x + text_w(mid, fps) + fs * 0.5f, y + (mid - small)), kDim, low);
+        const float sy = floorf(y + (mid - small) * 0.75f), base = floorf(y + mid * 0.75f);
+        // the rate's number bold, "FPS" and the 1 % low after it on its baseline
+        float rw = menu_rate_text(dl, x, base, floorf(fs * 1.0f), kCream, mid, kCream, fps);
+        dl->AddText(ImGui::GetFont(), small, ImVec2(x + rw + fs * 0.6f, sy), kDim, low);
         snprintf(rate, sizeof rate, menu_text(UI_MENU_OV_FPS), limit > 0 ? limit : 60.0);
         snprintf(lim, sizeof lim, "%s %s", menu_text(UI_MENU_OV_LIMIT), rate);
-        // the line in the graph that stands for it: a short dash before the words
+        // the line in the graph that stands for it: a short dash before the words, on their letters' middle
         float lw = text_w(small, lim), dash = fs * 0.8f, lx = x + w - lw;
-        dl->AddText(ImGui::GetFont(), small, ImVec2(lx, y + (mid - small)), kLabel, lim);
-        float dy = floorf(y + (mid - small) + small * 0.55f) + 0.5f;
-        dl->AddLine(ImVec2(lx - dash - fs * 0.3f, dy), ImVec2(lx - fs * 0.3f, dy), IM_COL32(176, 162, 128, 255), 1.5f);
-        y += floorf(mid * 1.3f);
+        dl->AddText(ImGui::GetFont(), small, ImVec2(lx, sy), kLabel, lim);
+        float dy = floorf(sy + small * 0.53f) + 0.5f;
+        dl->AddLine(ImVec2(lx - dash - fs * 0.3f, dy), ImVec2(lx - fs * 0.3f, dy), kLabel, 1.5f);
+        y += floorf(mid * 1.35f);
     }
     ImVec2 ga(x, y), gb(x + w, y + gh);
-    dl->AddRectFilled(ga, gb, kInset);
-    dl->AddRect(ga, gb, kEdge, 0, 0, 1.0f);
+    const float gr = floorf(6 * scale);
+    dl->AddRectFilled(ga, gb, kInset, gr);
+    dl->AddRect(ga, gb, kEdge, gr, 0, 1.0f);
     float target = limit > 0 ? (float)(1000.0 / limit) : 16.7f;
     float top = fmaxf(fmaxf(s.frame_ms_max * 1.1f, target * 2.2f), 12.0f);
-    auto gy = [&](float ms) { return gb.y - 2 - fminf(ms / top, 1) * (gh - 4); };
+    auto gy = [&](float ms) { return gb.y - 3 - fminf(ms / top, 1) * (gh - 6); };
     {   // the frame limit's time as a guide line (named on the line above)
         float ly = floorf(gy(target)) + 0.5f;
-        dl->AddLine(ImVec2(ga.x + 1, ly), ImVec2(gb.x - 1, ly), IM_COL32(176, 162, 128, 200), 1.0f);
+        dl->AddLine(ImVec2(ga.x + 2, ly), ImVec2(gb.x - 2, ly), IM_COL32(157, 154, 132, 170), 1.0f);
     }
-    {
-        const float step = (gb.x - ga.x - 2) / (PERF_HISTORY - 1);
+    {   // the frames there are: a history that is still filling (the menu opened right after a load) starts where its
+        // first frame is, at the graph's right part, instead of a flat line along the bottom
+        int first = 0;
+        while (first < PERF_HISTORY - 1 && s.frame_ms[first] <= 0) first++;
+        const float step = (gb.x - ga.x - 4) / (PERF_HISTORY - 1);
         ImVec2 pts[PERF_HISTORY];
-        for (int i = 0; i < PERF_HISTORY; i++) pts[i] = ImVec2(ga.x + 1 + i * step, gy(s.frame_ms[i]));
-        dl->AddPolyline(pts, PERF_HISTORY, kAmber, 0, fmaxf(1.0f, 1.3f * scale));
+        int n = 0;
+        for (int i = first; i < PERF_HISTORY; i++) pts[n++] = ImVec2(ga.x + 2 + i * step, gy(s.frame_ms[i]));
+        if (n > 1) dl->AddPolyline(pts, n, kAmber, 0, fmaxf(1.0f, 1.3f * scale));
     }
-    float yy = gb.y + floorf(fs * 0.35f);
-    // CPU and GPU time per frame on one scale with the frame's own time as a line across both: the bar that reaches
-    // the line is what holds the frame rate
+    float yy = gb.y + floorf(fs * 0.45f);
+    // CPU and GPU time per frame on one scale, a cream tick on each at the frame's own time: the bar that reaches its
+    // tick is what holds the frame rate. Then the memory, on the same thin bars.
     struct Bar { UiTextId name; float share; char value[48]; } bars[4];
     float frame = s.frame_ms_avg > 0 ? s.frame_ms_avg : target;
     float scale_ms = fmaxf(fmaxf(frame, fmaxf(s.replay_ms, s.gpu_ms)) * 1.15f, 1.0f);
@@ -319,7 +343,12 @@ static float draw_perf(ImDrawList *dl, float x, float y0, float w, float scale) 
     bars[1] = {UI_PIC_GPU_FRAME, s.gpu_ms / scale_ms, ""};
     bars[2] = {UI_MENU_OV_VRAM, s.vram_total_mb > 0 ? s.vram_used_mb / s.vram_total_mb : -1, ""};
     bars[3] = {UI_MENU_OV_RAM, s.ram_total_mb > 0 ? s.ram_used_mb / s.ram_total_mb : -1, ""};
-    auto ms = [&](char *o, float v) { if (v < 0) snprintf(o, 48, "-"); else snprintf(o, 48, menu_text(UI_MENU_OV_FRAME_MS), v); };
+    // a time not measured yet reads "-" (perfmon sums half a second before its first numbers: a page just opened, or
+    // no GPU timestamps on this device), with no bar
+    auto ms = [&](char *o, float v) {
+        if (v <= 0) snprintf(o, 48, "%s", menu_text(UI_MENU_OV_NONE));
+        else snprintf(o, 48, menu_text(UI_MENU_OV_FRAME_MS), v);
+    };
     ms(bars[0].value, s.replay_ms);
     ms(bars[1].value, s.gpu_ms);
     auto gb2 = [&](char *o, float used, float total) {
@@ -330,19 +359,19 @@ static float draw_perf(ImDrawList *dl, float x, float y0, float w, float scale) 
     gb2(bars[3].value, s.ram_used_mb, s.ram_total_mb);
     float name_w = 0, val_w = 0;
     for (const Bar &b : bars) name_w = fmaxf(name_w, text_w(small, menu_text(b.name))), val_w = fmaxf(val_w, text_w(small, b.value));
-    const float lh = floorf(small * 1.45f), bx0 = x + name_w + fs * 0.5f, bx1 = x + w - val_w - fs * 0.5f, bh = floorf(small * 0.62f);
+    const float lh = floorf(small * 1.55f), bx0 = x + name_w + fs * 0.6f, bx1 = x + w - val_w - fs * 0.6f;
+    const float bh = fmaxf(4, floorf(6 * scale));
     for (int i = 0; i < 4; i++) {
         const Bar &b = bars[i];
-        if (i == 2) yy += floorf(lh * 0.25f);
-        dl->AddText(ImGui::GetFont(), small, ImVec2(x, yy), kLabel, menu_text(b.name));
-        float by = floorf(yy + (small - bh) * 0.5f) + 1;
-        dl->AddRectFilled(ImVec2(bx0, by), ImVec2(bx1, by + bh), kInset);
-        if (b.share > 0) amber_fill(dl, ImVec2(bx0 + 1, by + 1), ImVec2(bx0 + 1 + (bx1 - bx0 - 2) * fminf(b.share, 1), by + bh - 1));
-        if (i == 1) {   // the frame's time across both time bars
-            float fx = floorf(bx0 + (bx1 - bx0) * frame / scale_ms) + 0.5f;
-            dl->AddLine(ImVec2(fx, by - lh - 2), ImVec2(fx, by + bh + 2), kCream, 1.0f);
+        if (i == 2) yy += floorf(lh * 0.35f);   // the memory a little apart from the times
+        const float cy = floorf(yy + lh * 0.5f);   // the row's middle: the bar's, and the letters' of both texts
+        dl->AddText(ImGui::GetFont(), small, ImVec2(x, text_top(cy, small)), kLabel, menu_text(b.name));
+        thin_bar(dl, bx0, bx1, cy, bh, b.share);
+        if (i < 2 && (i ? s.gpu_ms : s.replay_ms) > 0) {   // the frame's time on the time bars (measured ones)
+            float fx = floorf(bx0 + (bx1 - bx0) * fminf(frame / scale_ms, 1)) + 0.5f;
+            dl->AddLine(ImVec2(fx, cy - bh * 1.3f), ImVec2(fx, cy + bh * 1.3f), kCream, fmaxf(1.0f, 1.5f * scale));
         }
-        dl->AddText(ImGui::GetFont(), small, ImVec2(x + w - text_w(small, b.value), yy), kCream, b.value);
+        dl->AddText(ImGui::GetFont(), small, ImVec2(x + w - text_w(small, b.value), text_top(cy, small)), kCream, b.value);
         yy += lh;
     }
     return floorf(yy - y0);
@@ -427,7 +456,7 @@ static float draw_system(ImDrawList *dl, float x, float y, float w, const MenuTa
     for (int i = 0; i < n; i++) {
         dl->AddText(ImGui::GetFont(), small, ImVec2(x, yy), kLabel, rows[i][0]);
         fit_text(dl, x + lw, yy, w - lw, small, kCream, rows[i][1], false);
-        if (i + 1 < n) dl->AddLine(ImVec2(x, yy + lh - 2), ImVec2(x + w, yy + lh - 2), IM_COL32(92, 74, 46, 120), 1.0f);
+        if (i + 1 < n) dl->AddLine(ImVec2(x, yy + lh - 2), ImVec2(x + w, yy + lh - 2), IM_COL32(232, 219, 189, 24), 1.0f);
         yy += lh;
     }
     return floorf(yy - y);
@@ -496,15 +525,15 @@ static void key_cap_draw(ImDrawList *dl, ImVec2 a, ImVec2 b, const char *legend,
         dl->AddText(ImGui::GetFont(), big, ImVec2(floorf(x0), floorf(y0)), kInk, name);
         if (dir >= 0) dir_mark(dl, ImVec2(x0 + tw + aw * 0.6f, y0 + big * 0.55f), aw * 0.45f, dir, kInk);
         float lf = floorf(h * 0.28f);
-        if (legend) dl->AddText(ImGui::GetFont(), lf, ImVec2(a.x + 2, a.y + 1), IM_COL32(70, 48, 18, 255), legend);
-        else if (arrow >= 0) dir_mark(dl, ImVec2(a.x + lf * 0.6f, a.y + lf * 0.6f), lf * 0.35f, arrow, IM_COL32(70, 48, 18, 255));
+        if (legend) dl->AddText(ImGui::GetFont(), lf, ImVec2(a.x + 2, a.y + 1), kInk, legend);
+        else if (arrow >= 0) dir_mark(dl, ImVec2(a.x + lf * 0.6f, a.y + lf * 0.6f), lf * 0.35f, arrow, kInk);
     } else if (legend) {
         float lf = floorf(fminf(h * 0.42f, fs));
         fit_text(dl, a.x + 1, a.y + (h - lf) * 0.5f, w - 2, lf, kLabel, legend, true);
     } else if (arrow >= 0) {
         dir_mark(dl, ImVec2(a.x + w * 0.5f, a.y + h * 0.5f), h * 0.18f, arrow, kLabel);
     }
-    if (framed) dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), IM_COL32(255, 255, 255, 255), 3, 0, 2.0f);
+    if (framed) dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), kAmber, 3, 0, 2.0f);   // amber, as the 2.0 look marks
 }
 
 static int arrow_of(int key) {
@@ -560,8 +589,8 @@ static float draw_keys(const char *key, ImDrawList *dl, float x, float y, float 
             int a = act[p.key];
             bool framed = framed_action >= 0 && a == framed_action;
             if (p.key == KEY_MOUSE_M || p.key >= KEY_MOUSE_X1) {   // small parts: a fill, the name beside them
-                dl->AddRectFilled(p.a, p.b, a >= 0 ? kAmber : IM_COL32(52, 43, 28, 255), 2);
-                dl->AddRect(p.a, p.b, framed ? IM_COL32(255, 255, 255, 255) : kEdge, 2, 0, framed ? 2.0f : 1.0f);
+                dl->AddRectFilled(p.a, p.b, a >= 0 ? kAmber : IM_COL32(232, 219, 189, 34), 2);
+                dl->AddRect(p.a, p.b, framed ? kAmber : kEdge, 2, 0, framed ? 2.0f : 1.0f);
                 if (a < 0) continue;
                 int dir;
                 const char *name = action_short(a, &dir);

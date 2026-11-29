@@ -23,6 +23,7 @@ Y, L, ZL and the stick's two). Prompts drawn as fixed images (some tutorial anim
 Needs fontTools (tools/requirements-installer.txt, tools/requirements-py314.txt).
 """
 import io
+import json
 import math
 import struct
 import zlib
@@ -207,28 +208,109 @@ def bold_arrow(pen, x, y, d, s, double=False):
     polygon(pen, counter_clockwise([(x + px * c - py * sn, y + px * sn + py * c) for px, py in pts]))
 
 
+# ---- Kenney's Input Prompts shapes (CC0): the triggers' plates and PlayStation's Create sign. data/prompt_shapes.json
+# holds the outlines of the glyphs named, from Kenney's Xbox and PlayStation fonts (only the plate of a trigger: its own
+# letters are left out, ours are cut in the game's text font as in every other prompt). Owner's choice, 2026-11-28: the
+# triggers' shape tells them from the bumpers, and the Create sign reads better than the pill and rays drawn before.
+SHAPES = None
+
+
+def kenney_shape(name):
+    """The outline of Kenney's glyph name (a RecordingPen, font units, y up) and its bounds."""
+    global SHAPES
+    if SHAPES is None:
+        from pathlib import Path
+        SHAPES = json.loads((Path(__file__).resolve().parent / 'data' / 'prompt_shapes.json').read_text(encoding='utf-8'))
+    s = SHAPES['shapes'][name]
+    rec = RecordingPen()
+    rec.value = [(op, tuple(tuple(p) for p in args)) for contour in s['contours'] for op, args in contour]
+    return rec, s['bounds']
+
+
+class _Points(BasePen):
+    """A shape's contours as point lists, curves cut into short lines (to measure the shape, not to draw it)."""
+    def __init__(self):
+        super().__init__(None)
+        self.contours, self.cur = [], []
+
+    def _moveTo(self, p):
+        self.cur = [p]
+
+    def _lineTo(self, p):
+        self.cur.append(p)
+
+    def _curveToOne(self, p1, p2, p3):
+        p0 = self.cur[-1]
+        for i in range(1, 13):
+            t = i / 12
+            a, b, c, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3
+            self.cur.append((a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]))
+
+    def _closePath(self):
+        if self.cur:
+            self.contours.append(self.cur)
+        self.cur = []
+
+    _endPath = _closePath
+
+
+def _span_at(points, y):
+    """The leftmost and rightmost x where the line at height y crosses the closed contour points."""
+    xs = [ax + (y - ay) * (bx - ax) / (by - ay) for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1])
+          if (ay - y) * (by - y) <= 0 and ay != by]
+    return min(xs), max(xs)
+
+
+def kenney_trigger(g, name, label, cap=230, dy=0, margin=50):
+    """Code point's (advance, draw(pen)) of a trigger: Kenney's plate name standing from Y0 to Y1, label cut out in our
+    letters at the plate's middle height, centred between the plate's edges there. A trigger flares at its foot, so a
+    label centred on the plate's box sat against one edge (owner, 2026-11-28)."""
+    rec, (x0, y0, x1, y1) = kenney_shape(name)
+    k = (Y1 - Y0) / (y1 - y0)
+    tf = (k, 0, 0, k, margin - x0 * k, Y0 - y0 * k)
+    pts = _Points()
+    rec.replay(TransformPen(pts, tf))
+    yc = CY + dy
+    xl, xr = _span_at(pts.contours[0], yc)
+
+    def draw(pen):
+        rec.replay(TransformPen(pen, tf))
+        g.hole(pen, label, (xl + xr) / 2, yc, cap, (xr - xl) - 150)
+    return round((x1 - x0) * k + 2 * margin), draw
+
+
+def kenney_in_disc(name, size=1.25, advance=600):
+    """Code point's (advance, draw(pen)): the prompts' disc with Kenney's sign name cut out of it, size times R tall."""
+    rec, (x0, y0, x1, y1) = kenney_shape(name)
+    k = size * R / (y1 - y0)
+    cx = advance / 2
+
+    def draw(pen):
+        circle(pen, cx, CY, R)
+        rec.replay(TransformPen(ReverseContourPen(pen), (k, 0, 0, k, cx - (x0 + x1) / 2 * k, CY - (y0 + y1) / 2 * k)))
+    return advance, draw
+
+
 def xbox_icons(g):
     """Code point -> (advance, draw(pen)) for the buttons an Xbox controller names differently from a Switch: L R = LB
-    RB, ZL ZR = LT RT, Plus and Minus = Menu and View, the d-pad as a cross. g: Glyphs for the letters. The face
-    buttons keep the game's own glyphs (redraw_font swaps them for the Nintendo layout)."""
-    def bumper(label, advance=820):
+    RB, ZL ZR = LT RT (Kenney's trigger plates), Plus and Minus = Menu and View, the d-pad as a cross. g: Glyphs for the
+    letters. The face
+    buttons keep the game's own glyphs (redraw_font swaps them for the Nintendo layout). No glyph is wider than the
+    game's own (L R 720, Plus Minus 600): the HUD fits a button glyph into a pane made for the game's, and squeezed a
+    wider one (the owner's report, 2026-11-28: the button at the top right narrowed)."""
+    def bumper(label, advance=720):
         def draw(pen):
             rounded(pen, 40, Y0 + 70, advance - 40, Y1 - 70, 70, 150); g.hole(pen, label, advance / 2, CY, 230, advance - 200)
         return advance, draw
 
-    def trigger(label, advance=760):
-        def draw(pen):
-            rounded(pen, 60, Y0, advance - 60, Y1, 60, 230); g.hole(pen, label, advance / 2, CY - 20, 230, advance - 220)
-        return advance, draw
-
-    def menu(advance=640):   # three bars, as on the Menu button
+    def menu(advance=600):   # three bars, as on the Menu button
         def draw(pen):
             circle(pen, advance / 2, CY, R); reverse = ReverseContourPen(pen)
             for dy in (-115, 0, 115):
                 rounded(reverse, advance / 2 - 150, CY + dy - 38, advance / 2 + 150, CY + dy + 38, 38)
         return advance, draw
 
-    def view(advance=640):   # two overlapping windows, as on the View button
+    def view(advance=600):   # two overlapping windows, as on the View button
         def draw(pen):
             circle(pen, advance / 2, CY, R); reverse = ReverseContourPen(pen); s = 150
             rounded(reverse, advance / 2 - s - 15, CY + 15, advance / 2 - 15, CY + s + 15, 16)
@@ -251,7 +333,8 @@ def xbox_icons(g):
         return advance, draw
 
     return {
-        0xE044: bumper('LB'), 0xE045: bumper('RB'), 0xE046: trigger('LT'), 0xE047: trigger('RT'),
+        0xE044: bumper('LB'), 0xE045: bumper('RB'),
+        0xE046: kenney_trigger(g, 'xbox_lt', 'LT'), 0xE047: kenney_trigger(g, 'xbox_rt', 'RT'),
         0xE04B: menu(), 0xE04C: view(),
         0xE049: dpad('up', 'down', 'left', 'right'), 0xE060: dpad('up'), 0xE061: dpad('down'),
         0xE062: dpad('left'), 0xE063: dpad('right'), 0xE064: dpad('up', 'down'), 0xE065: dpad('left', 'right'),
@@ -261,7 +344,8 @@ def xbox_icons(g):
 
 def playstation_icons(g, by_position=True):
     """Code point -> (advance, draw(pen)) for a PlayStation pad: the face buttons as their shapes in a filled disc, L1 R1
-    L2 R2, Options (three bars) and Create (a pill under three rays), the d-pad as a cross. by_position: the Switch's A
+    (bumper plates), L2 R2 (Kenney's trigger plates), Options (three bars) and Create (Kenney's sign in the disc), the
+    d-pad as a cross. by_position: the Switch's A
     is the right button (circle), B the bottom one (cross), X the top (triangle), Y the left (square), which is how the
     Nintendo pad layout plays it; else A is the bottom button as on an Xbox pad (cross), B circle, X square, Y triangle."""
     base = xbox_icons(g)
@@ -289,29 +373,18 @@ def playstation_icons(g, by_position=True):
                 polygon(cut, [(cx + x, CY + y) for x, y in pts])
         return adv, draw
 
-    def shoulder(label, trigger):
-        width = 760 if trigger else 820
+    def shoulder(label):   # a bumper: L1 R1, as wide as the game's own L R
+        width = 720
         def draw(pen):
-            if trigger:
-                rounded(pen, 60, Y0, width - 60, Y1, 60, 230); g.hole(pen, label, width / 2, CY - 20, 230, width - 220)
-            else:
-                rounded(pen, 40, Y0 + 70, width - 40, Y1 - 70, 70, 150); g.hole(pen, label, width / 2, CY, 230, width - 200)
+            rounded(pen, 40, Y0 + 70, width - 40, Y1 - 70, 70, 150); g.hole(pen, label, width / 2, CY, 230, width - 200)
         return width, draw
-
-    def create():
-        def draw(pen):
-            cx = adv / 2
-            circle(pen, cx, CY, R); cut = ReverseContourPen(pen)
-            rounded(cut, cx - 70, CY - 170, cx + 70, CY + 20, 60)
-            for dx, lean in ((-150, -45), (0, 0), (150, 45)):   # three rays above the pill
-                polygon(cut, [(cx + dx - 26, CY + 70), (cx + dx + 26, CY + 70), (cx + dx + 26 + lean, CY + 180),
-                              (cx + dx - 26 + lean, CY + 180)])
-        return adv, draw
 
     a, b, x, y = ('circle', 'cross', 'triangle', 'square') if by_position else ('cross', 'circle', 'square', 'triangle')
     base.update({0xE040: face(a), 0xE041: face(b), 0xE042: face(x), 0xE043: face(y),
-                 0xE044: shoulder('L1', False), 0xE045: shoulder('R1', False),
-                 0xE046: shoulder('L2', True), 0xE047: shoulder('R2', True), 0xE04C: create()})
+                 0xE044: shoulder('L1'), 0xE045: shoulder('R1'),
+                 0xE046: kenney_trigger(g, 'playstation_trigger_l2', 'L2', cap=205, dy=-20),
+                 0xE047: kenney_trigger(g, 'playstation_trigger_r2', 'R2', cap=205, dy=-20),
+                 0xE04C: kenney_in_disc('playstation5_button_create')})
     return base
 
 

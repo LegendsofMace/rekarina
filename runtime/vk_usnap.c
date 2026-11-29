@@ -63,6 +63,7 @@ static struct {
     int nwr, cwr;
     // since the last summary
     uint64_t subs, regions, bytes, copy_ns, hits, drops, inflight, refused, off_subs, resnaps;
+    uint64_t captured, late_drops;   // snapshots the submitting thread took; their regions dropped at the install
 } U;
 
 static Arena *free_arenas;
@@ -202,7 +203,8 @@ static void sched_update(void) {
            (unsigned long long)t);
 }
 
-static void collect(const op_hdr *h, int depth) {
+// Appends the uniform ranges the recording at h binds to col (ncol of ccol): U's own list, or a capture's (vk_usnap_capture).
+static void collect(const op_hdr *h, int depth, Rng **col, int *ncol, int *ccol) {
     for (;;) {
         if (h->size < sizeof *h || (h->size & 7) || h->op >= OP_COUNT_)
             rt_fatal("vk_usnap: corrupt command record at %p: op %u size %u", (const void *)h, h->op, h->size);
@@ -212,7 +214,7 @@ static void collect(const op_hdr *h, int depth) {
             h = (const op_hdr *)(uintptr_t)((const p_jump *)a)->target;
             continue;
         }
-        if (h->op == OP_CALL && depth < CALL_DEPTH) collect(nvn_op_first(((const p_jump *)a)->target), depth + 1);
+        if (h->op == OP_CALL && depth < CALL_DEPTH) collect(nvn_op_first(((const p_jump *)a)->target), depth + 1, col, ncol, ccol);
         if (h->op == OP_BIND_UBO) {
             const p_bind_buf *b = a;
             // DEBUG-USNAP-MASK: REKARINA_USNAP_STAGES=<mask of stage slots>, REKARINA_USNAP_LO/HI=<guest range> snapshotted
@@ -242,7 +244,8 @@ static void collect(const op_hdr *h, int depth) {
                 uint64_t step = vk_mvprev_step(b->stage, b->index, b->size);
                 // which neighbours lie in an imported pool, per block and vk_mem_gen: the same blocks are bound by
                 // many draws, and two resolves for each binding were a quarter of the snapshot's time
-                static struct { uint64_t addr, size, gen; int ok; } nc[1024];
+                // per thread: a capture on the submitting thread collects beside the replay thread
+                static _Thread_local struct { uint64_t addr, size, gen; int ok; } nc[1024];
                 uint32_t ci = (uint32_t)((b->addr ^ n << 48) * 0x9E3779B97F4A7C15ull >> 54);
                 uint64_t gen = vk_mem_gen();
                 int known = step && nc[ci].addr == b->addr && nc[ci].size == n && nc[ci].gen == gen, ok = 0;
@@ -261,8 +264,8 @@ static void collect(const op_hdr *h, int depth) {
                             continue;
                         ok |= 1 << (k + 1);
                     }
-                    if (U.ncol == U.ccol) U.col = grow(U.col, &U.ccol, sizeof *U.col), rt_heap_note("usnap col", U.col, U.ccol * sizeof *U.col);
-                    U.col[U.ncol++] = (Rng){at & ~(uint64_t)(ALIGN - 1), at + n};
+                    if (*ncol == *ccol) *col = grow(*col, ccol, sizeof **col), rt_heap_note("usnap col", *col, *ccol * sizeof **col);
+                    (*col)[(*ncol)++] = (Rng){at & ~(uint64_t)(ALIGN - 1), at + n};
                 }
                 if (step && !known) nc[ci].addr = b->addr, nc[ci].size = n, nc[ci].gen = gen, nc[ci].ok = ok;
             }
@@ -284,26 +287,25 @@ static int wr_by_lo(const void *a, const void *b) {
 // of the copy's 0.96 ms on the game thread, so they go through an LSD radix sort on (lo - lowest) / ALIGN, three
 // passes of 11 bits; qsort is left for a span that does not fit in 33 bits (2 TiB).
 #define RADIX_BITS 11
-static void sort_col(void) {
-    static Rng *tmp;
-    static int ctmp;
-    int n = U.ncol;
+static void sort_col(Rng *col, int n, int cap) {
+    static _Thread_local Rng *tmp;
+    static _Thread_local int ctmp;
     if (n < 2) return;
     uint64_t lo = UINT64_MAX, hi = 0;
     for (int i = 0; i < n; i++) {
-        if (U.col[i].lo < lo) lo = U.col[i].lo;
-        if (U.col[i].lo > hi) hi = U.col[i].lo;
+        if (col[i].lo < lo) lo = col[i].lo;
+        if (col[i].lo > hi) hi = col[i].lo;
     }
     if ((hi - lo) / ALIGN >> (3 * RADIX_BITS)) {
-        qsort(U.col, (size_t)n, sizeof *U.col, by_lo);
+        qsort(col, (size_t)n, sizeof *col, by_lo);
         return;
     }
     if (ctmp < n) {
         free(tmp);
-        ctmp = U.ccol;
+        ctmp = cap;
         if (!(tmp = malloc((size_t)ctmp * sizeof *tmp))) rt_fatal("vk_usnap: out of memory");
     }
-    Rng *src = U.col, *dst = tmp;
+    Rng *src = col, *dst = tmp;
     for (int pass = 0; pass < 3; pass++) {
         int shift = pass * RADIX_BITS, count[1 << RADIX_BITS] = {0};
         for (int i = 0; i < n; i++) count[(src[i].lo - lo) / ALIGN >> shift & ((1 << RADIX_BITS) - 1)]++;
@@ -315,7 +317,7 @@ static void sort_col(void) {
         Rng *t = src;
         src = dst, dst = t;
     }
-    if (src != U.col) memcpy(U.col, src, (size_t)n * sizeof *src);   // three passes end in tmp
+    if (src != col) memcpy(col, src, (size_t)n * sizeof *src);   // three passes end in tmp
 }
 
 // Keeps the GPU writes of submissions that are not done, merged into disjoint ranges sorted by lo (the terrain rewrites
@@ -337,27 +339,89 @@ static void wr_prune(void) {
     }
     U.nwr = m;
 }
-static int wr_hits(uint64_t lo, uint64_t hi) {   // wr_prune ran: disjoint, sorted
-    int a = 0, b = U.nwr;
+static int wr_hits(const Wrote *wr, int nwr, uint64_t lo, uint64_t hi) {   // pruned: disjoint, sorted
+    int a = 0, b = nwr;
     while (a < b) {
         int k = (a + b) / 2;
-        if (U.wr[k].hi <= lo) a = k + 1;
+        if (wr[k].hi <= lo) a = k + 1;
         else b = k;
     }
-    return a < U.nwr && U.wr[a].lo < hi;
+    return a < nwr && wr[a].lo < hi;
+}
+
+// ---- Copies taken on the submitting thread (vk_backend.c, the asynchronous replay with REKARINA_ASYNC_CAPTURE)
+// The game's submit call takes a submission's uniform copies itself (vk_usnap_capture) while the replay thread may still
+// record the submissions before it; the replay thread puts them in place when it starts that submission
+// (vk_usnap_install). Two things then run beside each other: the capture reads the GPU writes in flight (U.wr), which
+// the replay thread adds to as it records, so U.wr is shared under wr_lock; and the writes the replay thread records
+// after a capture read U.wr would have left their ranges out of it, so every write also goes into a ring with a running
+// number (wring, wseq), and the install drops the captured regions that the writes after its number touch, as the
+// replay's own copy would have left them out (they read live memory, where the mirror holds the GPU's bytes).
+#define WRING_N 65536u
+static struct { uint64_t lo, hi; } wring[WRING_N];
+static uint64_t wseq;
+static PlatMutex wr_lock = PLAT_MUTEX_INIT;
+int vk_replay_capture_early(void);   // vk_backend.c
+static int wr_shared(void) {
+    static int on = -1;
+    if (on < 0) on = vk_replay_capture_early();
+    return on;
+}
+
+// Records a GPU write of [addr, addr + n) for the snapshots of later submissions (U.fence: the submission recorded).
+static void wr_add(uint64_t addr, uint64_t n) {
+    int sh = wr_shared();
+    if (sh) plat_mutex_lock(&wr_lock);
+    if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr), rt_heap_note("usnap wr", U.wr, U.cwr * sizeof *U.wr);
+    U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+    if (sh) {
+        wring[wseq % WRING_N].lo = addr, wring[wseq % WRING_N].hi = addr + n;
+        wseq++;
+        plat_mutex_unlock(&wr_lock);
+    }
+}
+
+// The GPU writes in flight, pruned and merged (wr_prune), for one merge pass; seq: the writes recorded up to that view.
+// Shared, a copy in a buffer of the calling thread's, since the other thread prunes U.wr again after the lock.
+static const Wrote *wr_view(int *n, uint64_t *seq) {
+    if (!wr_shared()) {
+        wr_prune();
+        *n = U.nwr;
+        if (seq) *seq = 0;
+        return U.wr;
+    }
+    static _Thread_local Wrote *wv;
+    static _Thread_local int cwv;
+    plat_mutex_lock(&wr_lock);
+    wr_prune();
+    if (cwv < U.nwr) {
+        int c = U.nwr < 1024 ? 1024 : U.nwr * 2;
+        free(wv);
+        if (!(wv = malloc(sizeof *wv * (size_t)c))) rt_fatal("vk_usnap: out of memory");
+        cwv = c;
+    }
+    if (U.nwr) memcpy(wv, U.wr, sizeof *wv * (size_t)U.nwr);
+    *n = U.nwr;
+    if (seq) *seq = wseq;
+    plat_mutex_unlock(&wr_lock);
+    return wv;
 }
 
 static void take(uint64_t t0);
+static int first_above(uint64_t a);
 
 static void summary(void) {
     if (U.subs + U.off_subs < 3600) return;
     double s = U.subs ? (double)U.subs : 1.0;
     rt_log("vk_usnap: %llu submissions with a snapshot, %llu without; per submission %.0f ranges, %.1f KiB copied in "
            "%.3f ms, %.0f uniform bindings from the copy, %.1f dropped by GPU writes, %.1f left out (GPU writes in "
-           "flight), %.1f refused (not an imported pool); %llu taken again after a wait for the CPU",
+           "flight), %.1f refused (not an imported pool); %llu taken again after a wait for the CPU; %llu taken at the "
+           "submit call, %.1f of their regions dropped for GPU writes recorded after it",
            (unsigned long long)U.subs, (unsigned long long)U.off_subs, U.regions / s, U.bytes / s / 1024.0,
-           U.copy_ns / s / 1e6, U.hits / s, U.drops / s, U.inflight / s, U.refused / s, (unsigned long long)U.resnaps);
+           U.copy_ns / s / 1e6, U.hits / s, U.drops / s, U.inflight / s, U.refused / s, (unsigned long long)U.resnaps,
+           (unsigned long long)U.captured, U.late_drops / (U.captured ? (double)U.captured : 1.0));
     U.subs = U.off_subs = U.regions = U.bytes = U.copy_ns = U.hits = U.drops = U.inflight = U.refused = U.resnaps = 0;
+    U.captured = U.late_drops = 0;
 }
 
 void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
@@ -374,29 +438,32 @@ void vk_usnap_begin(const uint64_t *handles, int n, uint64_t fence) {
     sched_update();   // DEBUG-USNAP-MASK
     U.ncol = 0;
     for (int i = 0; i < n; i++)
-        if (handles[i]) collect(nvn_op_first(handles[i]), 0);
+        if (handles[i]) collect(nvn_op_first(handles[i]), 0, &U.col, &U.ncol, &U.ccol);
     take(t0);
 }
 
-// The collected ranges merged, checked and copied into a new arena (U.on when it worked).
-static void take(uint64_t t0) {
-    sort_col();
-    wr_prune();
+// A snapshot being made: its regions (merged, checked, sorted by lo) and the arena that holds their bytes.
+typedef struct { Reg *reg; int nreg, creg, on; Arena *arena; uint64_t total, refused, inflight; } Snap;
+
+// The collected ranges col (ncol of ccol) merged, checked against the GPU writes in flight wr (nwr) and copied into a
+// new arena: s->on when it worked.
+static void snap_make(Snap *s, Rng *col, int ncol, int ccol, const Wrote *wr, int nwr) {
+    sort_col(col, ncol, ccol);
     // merge, keeping only what lies wholly in one imported pool and no GPU write in flight touches
-    U.nreg = 0;
+    s->nreg = 0;
     uint64_t total = 0;
-    for (int i = 0; i < U.ncol;) {
-        uint64_t lo = U.col[i].lo, hi = U.col[i].hi;
-        for (i++; i < U.ncol && U.col[i].lo <= hi; i++)
-            if (U.col[i].hi > hi) hi = U.col[i].hi;
+    for (int i = 0; i < ncol;) {
+        uint64_t lo = col[i].lo, hi = col[i].hi;
+        for (i++; i < ncol && col[i].lo <= hi; i++)
+            if (col[i].hi > hi) hi = col[i].hi;
         VkMemSpan sp;
         if (!vk_mem_resolve(lo, hi - lo, &sp) || sp.alloc || !sp.pool || sp.avail < hi - lo ||
             (sp.cls != VK_MCLS_HOST_CACHED && sp.cls != VK_MCLS_HOST_UNC)) {
-            U.refused++;
+            s->refused++;
             continue;
         }
-        if (wr_hits(lo, hi)) {
-            U.inflight++;
+        if (wr_hits(wr, nwr, lo, hi)) {
+            s->inflight++;
             continue;
         }
         if (gw_mode && gw_hit(lo, hi)) {   // DEBUG-USNAP-GPUW
@@ -411,23 +478,109 @@ static void take(uint64_t t0) {
             }
             if (gw_mode == 1) continue;
         }
-        if (U.nreg == U.creg) U.reg = grow(U.reg, &U.creg, sizeof *U.reg), rt_heap_note("usnap reg", U.reg, U.creg * sizeof *U.reg);
-        U.reg[U.nreg++] = (Reg){lo, hi, total, 0};
+        if (s->nreg == s->creg) s->reg = grow(s->reg, &s->creg, sizeof *s->reg), rt_heap_note("usnap reg", s->reg, s->creg * sizeof *s->reg);
+        s->reg[s->nreg++] = (Reg){lo, hi, total, 0};
         total += (hi - lo + ALIGN - 1) & ~(uint64_t)(ALIGN - 1);
     }
-    if (!U.nreg) return;
-    if (!(U.arena = arena_get(total))) return;
-    uint8_t *dst = U.arena->map;
+    if (!s->nreg) return;
+    if (!(s->arena = arena_get(total))) return;
+    uint8_t *dst = s->arena->map;
     if (vk_dlaa_available()) {
-        if (!U.arena->cpu && !(U.arena->cpu = malloc(U.arena->size))) rt_fatal("vk_usnap: out of memory");
-        dst = U.arena->cpu;
+        if (!s->arena->cpu && !(s->arena->cpu = malloc(s->arena->size))) rt_fatal("vk_usnap: out of memory");
+        dst = s->arena->cpu;
     }
-    for (int i = 0; i < U.nreg; i++)
-        memcpy(dst + U.reg[i].off, (const void *)(uintptr_t)U.reg[i].lo, U.reg[i].hi - U.reg[i].lo);
-    if (dst != U.arena->map) memcpy(U.arena->map, dst, total);   // one sequential write into the device copy
-    vmaFlushAllocation(vk_ctx()->vma, U.arena->alloc, 0, total);   // a no-op on coherent memory
-    U.on = 1;
-    U.subs++, U.regions += (uint64_t)U.nreg, U.bytes += total, U.copy_ns += kern_now_ns() - t0;
+    for (int i = 0; i < s->nreg; i++)
+        memcpy(dst + s->reg[i].off, (const void *)(uintptr_t)s->reg[i].lo, s->reg[i].hi - s->reg[i].lo);
+    if (dst != s->arena->map) memcpy(s->arena->map, dst, total);   // one sequential write into the device copy
+    vmaFlushAllocation(vk_ctx()->vma, s->arena->alloc, 0, total);   // a no-op on coherent memory
+    s->total = total, s->on = 1;
+}
+
+// The collected ranges merged, checked and copied into a new arena (U.on when it worked).
+static void take(uint64_t t0) {
+    int nwr;
+    const Wrote *wr = wr_view(&nwr, NULL);
+    Snap s = {.reg = U.reg, .creg = U.creg};
+    snap_make(&s, U.col, U.ncol, U.ccol, wr, nwr);
+    U.reg = s.reg, U.creg = s.creg, U.nreg = s.nreg;
+    U.refused += s.refused, U.inflight += s.inflight;
+    if (!s.on) return;
+    U.arena = s.arena, U.on = 1;
+    U.subs++, U.regions += (uint64_t)U.nreg, U.bytes += s.total, U.copy_ns += kern_now_ns() - t0;
+}
+
+// The submitting thread's copy of a submission's uniform ranges (top of "Copies taken on the submitting thread"); the
+// replay thread hands it to vk_usnap_install at the submission's start, or to vk_usnap_capture_free.
+typedef struct UsnapCap { Snap s; uint64_t seq, ns; int off; } UsnapCap;
+
+void *vk_usnap_capture(const uint64_t *handles, int n) {
+    UsnapCap *c = calloc(1, sizeof *c);
+    if (!c) rt_fatal("vk_usnap: out of memory");
+    static int mode = -1;
+    if (mode < 0) mode = rt_knob("UBO_SNAPSHOT", "1");
+    if (mode != 1) {   // off (or the A/B mode, which alternates on the replay thread): bindings read live memory
+        c->off = 1;
+        return c;
+    }
+    uint64_t t0 = kern_now_ns();
+    static _Thread_local Rng *col;
+    static _Thread_local int ccol;
+    int ncol = 0;
+    for (int i = 0; i < n; i++)
+        if (handles[i]) collect(nvn_op_first(handles[i]), 0, &col, &ncol, &ccol);
+    int nwr;
+    const Wrote *wr = wr_view(&nwr, &c->seq);
+    snap_make(&c->s, col, ncol, ccol, wr, nwr);
+    c->ns = kern_now_ns() - t0;
+    return c;
+}
+
+// The replay thread, where vk_exec_record would take the copies (vk_usnap_begin): the capture becomes this submission's
+// snapshot, less the regions that GPU writes recorded since the capture touch.
+void vk_usnap_install(void *cap, uint64_t fence) {
+    UsnapCap *c = cap;
+    if (!U.mode) U.mode = rt_knob("UBO_SNAPSHOT", "1") + 1;
+    U.on = 0, U.fence = fence, U.gen++;
+    summary();
+    U.refused += c->s.refused, U.inflight += c->s.inflight;
+    if (!c->s.on) {
+        if (c->off) U.off_subs++;
+        if (c->s.arena) vk_completion_add(fence, arena_done, c->s.arena);
+        free(c->s.reg), free(c);
+        return;
+    }
+    if (U.creg < c->s.nreg) {   // U's own array, as take() keeps it
+        while (U.creg < c->s.nreg) U.reg = grow(U.reg, &U.creg, sizeof *U.reg);
+        rt_heap_note("usnap reg", U.reg, U.creg * sizeof *U.reg);
+    }
+    memcpy(U.reg, c->s.reg, sizeof *U.reg * (size_t)c->s.nreg);
+    U.nreg = c->s.nreg;
+    free(c->s.reg);
+    U.arena = c->s.arena, U.on = 1;
+    uint64_t late = 0;
+    plat_mutex_lock(&wr_lock);
+    if (wseq - c->seq > WRING_N) {   // more writes than the ring keeps: every region reads live memory
+        for (int i = 0; i < U.nreg; i++) U.reg[i].dropped |= 1;
+        late = (uint64_t)U.nreg;
+    } else {
+        for (uint64_t q = c->seq; q < wseq; q++) {
+            uint64_t lo = wring[q % WRING_N].lo, hi = wring[q % WRING_N].hi;
+            for (int i = first_above(lo); i < U.nreg && U.reg[i].lo < hi; i++)
+                if (!(U.reg[i].dropped & 1)) U.reg[i].dropped |= 1, late++;
+        }
+    }
+    plat_mutex_unlock(&wr_lock);
+    U.drops += late, U.late_drops += late;
+    U.subs++, U.captured++, U.regions += (uint64_t)U.nreg, U.bytes += c->s.total, U.copy_ns += c->ns;
+    free(c);
+}
+
+// A capture no recording took (its submission recorded nothing): the arena goes back once fence is done.
+void vk_usnap_capture_free(void *cap, uint64_t fence) {
+    UsnapCap *c = cap;
+    if (!c) return;
+    if (c->s.arena) vk_completion_add(fence, arena_done, c->s.arena);
+    free(c->s.reg), free(c);
 }
 
 // A wait in the command stream for the CPU (OP_WAIT_EVENT) has been satisfied: the commands after it read the uniform
@@ -440,9 +593,9 @@ void vk_usnap_resnap(const void *from, const uint64_t *rest, int nrest) {
     if (U.arena) U.arena->next = U.retired, U.retired = U.arena, U.arena = NULL;
     U.on = 0, U.gen++;
     U.ncol = 0;
-    collect(from, 0);
+    collect(from, 0, &U.col, &U.ncol, &U.ccol);
     for (int i = 0; i < nrest; i++)
-        if (rest[i]) collect(nvn_op_first(rest[i]), 0);
+        if (rest[i]) collect(nvn_op_first(rest[i]), 0, &U.col, &U.ncol, &U.ccol);
     U.resnaps++;
     take(t0);
 }
@@ -583,8 +736,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
 void vk_usnap_drop(uint64_t addr, uint64_t n) {
     vk_usnap_gpuw(addr, n);   // DEBUG-USNAP-GPUW
     if (!U.mode || !n) return;
-    if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr), rt_heap_note("usnap wr", U.wr, U.cwr * sizeof *U.wr);
-    U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+    wr_add(addr, n);
     if (U_other && U_other->on)   // a held rest writes: the running submission's copies of the range go too
         for (int i = 0; i < U_other->nreg; i++)
             if (U_other->reg[i].lo < addr + n && addr < U_other->reg[i].hi && !(U_other->reg[i].dropped & 1))
@@ -609,8 +761,7 @@ void vk_usnap_drop_update(uint64_t addr, uint64_t n) {
         U.on = on;
     } else {
         vk_usnap_gpuw(addr, n);
-        if (U.nwr == U.cwr) U.wr = grow(U.wr, &U.cwr, sizeof *U.wr), rt_heap_note("usnap wr", U.wr, U.cwr * sizeof *U.wr);
-        U.wr[U.nwr++] = (Wrote){addr, addr + n, U.fence};
+        wr_add(addr, n);
     }
     uint32_t s = ++U.useq;
     for (int i = first_above(addr); i < U.nreg && U.reg[i].lo < addr + n; i++)

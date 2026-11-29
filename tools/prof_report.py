@@ -131,8 +131,11 @@ def main():
     print(f'\ntop {a.top} functions')
     for k, n in funcs.most_common(a.top):
         print(f'  {100 * n / total:6.2f}%  {n:8d}  {k}')
-    print('\nthreads (samples, % of them inside the exe)')
-    for tid, n, ie in sorted(prof['threads'], key=lambda t: -t[1])[:12]:
+    # the busiest first: with every thread sampled at the same rate (REKARINA_PROFILE_GUEST) the sample counts are all
+    # equal and an order by them hid which threads run
+    busy = [t for t in prof['threads'] if t[2]]
+    print(f'\nthreads, busiest 20 of {len(busy)} with samples in the exe (samples, % of them inside the exe)')
+    for tid, n, ie in sorted(prof['threads'], key=lambda t: (-t[2], -t[1]))[:20]:
         print(f'  tid {tid:6d} {n:8d}  {100 * ie / max(n, 1):5.1f}% in exe')
     if prof['stacks']:
         report_chains(prof, name_of, in_exe, a.chains)

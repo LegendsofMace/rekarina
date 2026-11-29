@@ -61,8 +61,9 @@ FOLDERS = ('romfs-patches', 'romfs-patches-xbox', 'romfs-patches-xbox-label', 'r
 PROMPT_FILES = ('prompts-live.bin', 'prompt-previews.bin', 'prompts-keys.bin', 'prompts-hint.bin',
                 'prompts-ocarina.bin')   # the action hint's and the song screen's button images of every set
 # Prompt files a build made by an older tools/make_oot_prompts.py lacks, copied when there: every key's picture for the
-# keyboard set's action hint and song screen (prompts-keyimages.bin; without it those show the default keys)
-OPTIONAL_PROMPT_FILES = ('prompts-keyimages.bin',)
+# keyboard set's action hint and song screen (prompts-keyimages.bin; without it those show the default keys), and the
+# System page's controller pictures (prompts-pads.bin, tools/make_oot_pads.py; without it the game's own controller)
+OPTIONAL_PROMPT_FILES = ('prompts-keyimages.bin', 'prompts-pads.bin')
 # Overlay folders that are there only when the game's files were the ones their tool knows: the action hint's layout for a
 # pad mapped by label (make_oot_prompts.py hint_by_label)
 OPTIONAL_FOLDERS = ('romfs-patches-hint-label',)

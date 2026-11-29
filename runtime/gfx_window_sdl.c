@@ -131,9 +131,12 @@ static void refresh_rate_update(void) {
     gfx_window_set_refresh(hz);
 }
 
+// Before the window exists (widescreen.c at start): the primary display, where a new window opens, once SDL's video
+// is up; 0 before that.
 int gfx_window_monitor_size(int *w, int *h) {
-    if (!g_win) return 0;
-    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_win));
+    SDL_DisplayID d = g_win ? SDL_GetDisplayForWindow(g_win) : SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetPrimaryDisplay() : 0;
+    if (!d) return 0;
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(d);
     if (!m) return 0;
     *w = (int)(m->w * m->pixel_density + 0.5f);
     *h = (int)(m->h * m->pixel_density + 0.5f);
@@ -146,6 +149,17 @@ static void density_update(void) {
 }
 
 // ---- the window thread
+// The Pause key (REKARINA_PAUSE_KEY, gfx_window_win.c pause_key_vk) as an SDL scancode; SDL_SCANCODE_UNKNOWN when off.
+static SDL_Scancode pause_key_scancode(void) {
+    const char *k = cfg_value("REKARINA_PAUSE_KEY");
+    return !strcmp(k, "pause") ? SDL_SCANCODE_PAUSE : !strcmp(k, "f5") ? SDL_SCANCODE_F5 : !strcmp(k, "f6") ? SDL_SCANCODE_F6
+           : !strcmp(k, "f7") ? SDL_SCANCODE_F7 : SDL_SCANCODE_UNKNOWN;
+}
+// The game paused or going on (kernel.c kern_pause_set, on this thread): the title says it.
+void gfx_window_paused(int on) {
+    if (g_win) SDL_SetWindowTitle(g_win, on ? RT_WINDOW_TITLE " \xe2\x80\x94 Paused" : RT_WINDOW_TITLE);
+}
+
 static void handle(const SDL_Event *e) {
     if (e->type == g_ev_base + EV_RUN) {
         RunReq *r = e->user.data1;
@@ -163,6 +177,8 @@ static void handle(const SDL_Event *e) {
     menu_sdl_event(e);
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
+        if (!e->key.repeat && pause_key_scancode() != SDL_SCANCODE_UNKNOWN && e->key.scancode == pause_key_scancode())
+            kern_pause_toggle(KERN_PAUSE_KEY);   // the game stops or goes on
         if (e->key.scancode == SDL_SCANCODE_F11 && !e->key.repeat) {
             set_fullscreen(!is_fullscreen());
             cfg_set("REKARINA_FULLSCREEN", is_fullscreen() ? "1" : "0");   // the menu shows it; the next start keeps it

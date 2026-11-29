@@ -8,7 +8,7 @@ names switched off), in rekarina.ini. A mod the settings do not name yet goes be
     scan(dest)                       -> [Mod], in the game's order
     set_enabled(dest, name, on)      switch one mod
     move(dest, name, delta)          -1 up, +1 down
-    add(dest, source)                a folder or a .zip, copied into mods/ under its own name; returns the Mod
+    add(dest, source)                a folder or a .zip, .7z or .rar, copied into mods/ under its own name; returns the Mod
     remove(dest, name)               the mod's folder goes to mods-removed/ beside mods/ (nothing is deleted)
 
 A mod's code patches and code cheats are built into the game by the setup (installer/oot.py Lift). The lift writes
@@ -21,6 +21,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import time
 import zipfile
 from dataclasses import dataclass, field
@@ -225,17 +226,34 @@ def write_keys(dest, order, off):
 
 # ---- the list
 
+def _ordered(dest):
+    """(folders, off): the mod folders in the game's order and the names switched off; OSError when mods/ cannot be
+    listed."""
+    order, off = read_keys(dest)
+    folders = [p for p in mods_dir(dest).iterdir() if p.is_dir() and not p.name.startswith('.')]
+    rank = {name: i for i, name in enumerate(order)}
+    folders.sort(key=lambda p: (rank.get(p.name, len(rank)), p.name if p.name not in rank else ''))   # as strcmp orders them
+    return folders, off
+
+
+def _plain(dest):
+    """The mods in the game's order with their names and switches only: what a switch or a move rewrites. scan's
+    descriptions count every file of every mod and hash their patch files; a move took ~10 s with 30-odd mods
+    (2026-11-28, a player's report)."""
+    try:
+        folders, off = _ordered(dest)
+    except OSError:
+        return []
+    return [Mod(name=p.name, path=p, enabled=p.name not in off) for p in folders]
+
+
 def scan(dest):
     """The mods of the game folder in the game's order: the names `mods_order` lists first, as listed, then the rest by
     name. Folders whose name starts with a dot are not mods."""
-    root = mods_dir(dest)
-    order, off = read_keys(dest)
     try:
-        folders = [p for p in root.iterdir() if p.is_dir() and not p.name.startswith('.')]
+        folders, off = _ordered(dest)
     except OSError:
         return []
-    rank = {name: i for i, name in enumerate(order)}
-    folders.sort(key=lambda p: (rank.get(p.name, len(rank)), p.name if p.name not in rank else ''))   # as strcmp orders them
     found, built = [describe(p, p.name not in off) for p in folders], read_built(dest)
     for m in found:
         m.waits = not m.problem and waits(dest, m, built)
@@ -247,7 +265,7 @@ def _save(dest, mods):
 
 
 def set_enabled(dest, name, on):
-    mods = scan(dest)
+    mods = _plain(dest)
     for m in mods:
         if m.name == name:
             m.enabled = bool(on)
@@ -256,7 +274,7 @@ def set_enabled(dest, name, on):
 
 
 def move(dest, name, delta):
-    mods = scan(dest)
+    mods = _plain(dest)
     i = next((k for k, m in enumerate(mods) if m.name == name), None)
     if i is None or not 0 <= i + delta < len(mods):
         return mods
@@ -308,9 +326,40 @@ def _mod_root(top):
     return p if _is_mod_root(p) else None
 
 
+ARCHIVES = ('.zip', '.7z', '.rar')   # what Add archive takes
+
+
+def _windows_tar():
+    """Windows' own tar.exe (libarchive), which reads .7z and .rar where the system's build has them (Windows 11 lists
+    both); None where there is none."""
+    p = Path(os.environ.get('SystemRoot') or r'C:\Windows') / 'System32' / 'tar.exe'
+    return p if p.is_file() else None
+
+
+def _unpack_other(source, tmp):
+    """A .7z or .rar unpacked into tmp by Windows' tar.exe. Its own rules already refuse absolute paths and '..'; every
+    unpacked path is checked to lie inside tmp all the same, and links are refused (a link could point anywhere)."""
+    tar = _windows_tar()
+    if tar is None:
+        raise ModError('mods.archive_tool', path=str(source))
+    tmp.mkdir(parents=True)
+    try:
+        r = subprocess.run([str(tar), '-xf', str(source), '-C', str(tmp)], capture_output=True, timeout=1800,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.TimeoutExpired):
+        raise ModError('mods.archive_tool', path=str(source))
+    if r.returncode != 0:
+        raise ModError('mods.archive_tool', path=str(source))
+    base = tmp.resolve()
+    for p in tmp.rglob('*'):
+        target = p.resolve()
+        if p.is_symlink() or (base != target and base not in target.parents):
+            raise ModError('mods.bad_archive', path=str(source))
+
+
 def add(dest, source):
-    """Copies a mod into mods/: source is the mod's folder or a .zip of it. The mod keeps the folder's (or the
-    archive's) name; a second one of that name gets a number. Returns the new Mod."""
+    """Copies a mod into mods/: source is the mod's folder or a .zip, .7z or .rar of it. The mod keeps the folder's (or
+    the archive's) name; a second one of that name gets a number. Returns the new Mod."""
     source = Path(source)
     root = mods_dir(dest)
     root.mkdir(parents=True, exist_ok=True)
@@ -321,17 +370,21 @@ def add(dest, source):
         name = free_name(root, clean_name(source.name))
         shutil.copytree(inner, root / name)
         return describe(root / name)
-    if not source.is_file() or not zipfile.is_zipfile(source):
+    zipped = source.is_file() and zipfile.is_zipfile(source)
+    if not source.is_file() or not (zipped or source.suffix.lower() in ARCHIVES):
         raise ModError('mods.not_a_mod', path=str(source))
     tmp = root / f'.adding-{os.getpid()}-{int(time.time())}'
     try:
-        with zipfile.ZipFile(source) as z:
-            base = tmp.resolve()
-            for info in z.infolist():
-                target = (tmp / info.filename).resolve()
-                if base != target and base not in target.parents:   # a member that would land outside the folder
-                    raise ModError('mods.bad_archive', path=str(source))
-            z.extractall(tmp)
+        if zipped:
+            with zipfile.ZipFile(source) as z:
+                base = tmp.resolve()
+                for info in z.infolist():
+                    target = (tmp / info.filename).resolve()
+                    if base != target and base not in target.parents:   # a member that would land outside the folder
+                        raise ModError('mods.bad_archive', path=str(source))
+                z.extractall(tmp)
+        else:
+            _unpack_other(source, tmp)
         inner = _mod_root(tmp)
         if inner is None:
             raise ModError('mods.not_a_mod', path=str(source))

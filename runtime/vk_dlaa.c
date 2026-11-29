@@ -23,6 +23,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "hw_policy.h"
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "vk.h"
@@ -36,6 +37,10 @@
 static int vk_hdr_native(void) { return 0; }
 static int vk_hdr_native_picture(VkFormat f) { (void)f; return 0; }
 #include "vk_rec.h"
+#ifdef GAME_NS2
+#include "ov.h"
+#endif
+#include "tex.h"
 #include "dlaa_mv_spv.h"
 
 typedef int NgxResult;   // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
@@ -139,7 +144,7 @@ static int fsr3(void) {
         fsr3_on = !strcmp(cfg_value("REKARINA_TAA"), "fsr3");
         if (!fsr3_on && fg_asked() && !strcmp(cfg_value("REKARINA_TAA"), "fsr1")) {
             fsr3_on = 1;
-            rt_log("dlaa: FSR 3.1 in place of FSR 1 for frame generation, which needs motion vectors");
+            rt_log("dlaa: AMD FSR (temporal) in place of FSR 1 for frame generation, which needs motion vectors");
         }
     }
     return fsr3_on;
@@ -167,9 +172,21 @@ static int core_load(void) {
         return 0;
     }
     snprintf(path, sizeof path, "%s\\_nvngx.dll", dir);
-    N.core = LoadLibraryA(path);
+    // The core's own dependencies sit beside it in the driver's DriverStore folder. LoadLibraryA with a full path
+    // looks for them in the usual places only, not there, and a player's RTX 3060 Laptop (driver 576.88) got error 126
+    // (a module not found) where his other games run DLSS. The DLL's own folder joins the search for its dependencies
+    // (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR with the default folders); a Windows that refuses those flags (error 87) gets
+    // the altered search path, which also starts at the DLL's folder.
+    N.core = LoadLibraryExA(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    DWORD err = N.core ? 0 : GetLastError();
+    if (!N.core && err == ERROR_INVALID_PARAMETER) {
+        N.core = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        err = N.core ? 0 : GetLastError();
+    }
     if (!N.core) {
-        rt_log("dlaa: cannot load %s (error %lu): DLAA off", path, GetLastError());
+        DWORD at = GetFileAttributesA(path);
+        rt_log("dlaa: cannot load %s (error %lu; the file %s): DLAA off", path, err,
+               at == INVALID_FILE_ATTRIBUTES ? "is not there" : "is there (126: a module it needs was not found)");
         return 0;
     }
 #define FN(f, name) N.f = (void *)GetProcAddress((HMODULE)N.core, name)
@@ -270,6 +287,217 @@ static int utf8_to_wide(const char *in, wchar_t *out, size_t cap) {
 
 static void dlss_init(void);
 
+// DEBUG-NGXCMDS: REKARINA_NGX_COUNT=1: NGX gets its Vulkan functions through ngx_gipa / ngx_gdpa, which hand it counting
+// stand-ins for the commands it records; each feature creation then logs how many commands NGX recorded into the command
+// buffer it was given (feature_make), a refused creation included, and the command functions NGX asked for that are not
+// counted are logged once. Off: NGX gets the loader's functions, as before.
+static VkCommandBuffer ngx_watch;   // the command buffer of the creation being made
+static int ngx_cmds, ngx_asked;
+static char ngx_uncounted[512];
+static void ngx_count(VkCommandBuffer cb) {
+    if (cb == ngx_watch) __atomic_fetch_add(&ngx_cmds, 1, __ATOMIC_RELAXED);
+}
+#define NGXC(fn, params, args)                                                                                          \
+    static PFN_vkVoidFunction ngxr_##fn;                                                                                \
+    static VKAPI_ATTR void VKAPI_CALL ngxw_##fn params {                                                                \
+        ngx_count(cb);                                                                                                  \
+        ((PFN_##fn)ngxr_##fn) args;                                                                                     \
+    }
+NGXC(vkCmdBindPipeline, (VkCommandBuffer cb, VkPipelineBindPoint a, VkPipeline b), (cb, a, b))
+NGXC(vkCmdBindDescriptorSets, (VkCommandBuffer cb, VkPipelineBindPoint a, VkPipelineLayout b, uint32_t c, uint32_t d,
+                               const VkDescriptorSet *e, uint32_t f, const uint32_t *g), (cb, a, b, c, d, e, f, g))
+NGXC(vkCmdPushConstants, (VkCommandBuffer cb, VkPipelineLayout a, VkShaderStageFlags b, uint32_t c, uint32_t d,
+                          const void *e), (cb, a, b, c, d, e))
+NGXC(vkCmdPushDescriptorSetKHR, (VkCommandBuffer cb, VkPipelineBindPoint a, VkPipelineLayout b, uint32_t c, uint32_t d,
+                                 const VkWriteDescriptorSet *e), (cb, a, b, c, d, e))
+NGXC(vkCmdDispatch, (VkCommandBuffer cb, uint32_t a, uint32_t b, uint32_t c), (cb, a, b, c))
+NGXC(vkCmdDispatchIndirect, (VkCommandBuffer cb, VkBuffer a, VkDeviceSize b), (cb, a, b))
+NGXC(vkCmdPipelineBarrier, (VkCommandBuffer cb, VkPipelineStageFlags a, VkPipelineStageFlags b, VkDependencyFlags c,
+                            uint32_t d, const VkMemoryBarrier *e, uint32_t f, const VkBufferMemoryBarrier *g, uint32_t h,
+                            const VkImageMemoryBarrier *i), (cb, a, b, c, d, e, f, g, h, i))
+NGXC(vkCmdPipelineBarrier2, (VkCommandBuffer cb, const VkDependencyInfo *a), (cb, a))
+NGXC(vkCmdCopyBuffer, (VkCommandBuffer cb, VkBuffer a, VkBuffer b, uint32_t c, const VkBufferCopy *d), (cb, a, b, c, d))
+NGXC(vkCmdCopyBufferToImage, (VkCommandBuffer cb, VkBuffer a, VkImage b, VkImageLayout c, uint32_t d,
+                              const VkBufferImageCopy *e), (cb, a, b, c, d, e))
+NGXC(vkCmdCopyImage, (VkCommandBuffer cb, VkImage a, VkImageLayout b, VkImage c, VkImageLayout d, uint32_t e,
+                      const VkImageCopy *f), (cb, a, b, c, d, e, f))
+NGXC(vkCmdCopyImageToBuffer, (VkCommandBuffer cb, VkImage a, VkImageLayout b, VkBuffer c, uint32_t d,
+                              const VkBufferImageCopy *e), (cb, a, b, c, d, e))
+NGXC(vkCmdFillBuffer, (VkCommandBuffer cb, VkBuffer a, VkDeviceSize b, VkDeviceSize c, uint32_t d), (cb, a, b, c, d))
+NGXC(vkCmdUpdateBuffer, (VkCommandBuffer cb, VkBuffer a, VkDeviceSize b, VkDeviceSize c, const void *d), (cb, a, b, c, d))
+NGXC(vkCmdClearColorImage, (VkCommandBuffer cb, VkImage a, VkImageLayout b, const VkClearColorValue *c, uint32_t d,
+                            const VkImageSubresourceRange *e), (cb, a, b, c, d, e))
+NGXC(vkCmdResetQueryPool, (VkCommandBuffer cb, VkQueryPool a, uint32_t b, uint32_t c), (cb, a, b, c))
+NGXC(vkCmdWriteTimestamp, (VkCommandBuffer cb, VkPipelineStageFlagBits a, VkQueryPool b, uint32_t c), (cb, a, b, c))
+static int ngx_kernels;   // of ngx_cmds: launches of DLSS's own kernels
+static PFN_vkVoidFunction ngxr_vkCmdCuLaunchKernelNVX;
+static VKAPI_ATTR void VKAPI_CALL ngxw_vkCmdCuLaunchKernelNVX(VkCommandBuffer cb, const VkCuLaunchInfoNVX *a) {
+    if (cb == ngx_watch) __atomic_fetch_add(&ngx_kernels, 1, __ATOMIC_RELAXED);
+    ngx_count(cb);
+    ((PFN_vkCmdCuLaunchKernelNVX)ngxr_vkCmdCuLaunchKernelNVX)(cb, a);
+}
+NGXC(vkCmdBeginDebugUtilsLabelEXT, (VkCommandBuffer cb, const VkDebugUtilsLabelEXT *a), (cb, a))
+NGXC(vkCmdEndDebugUtilsLabelEXT, (VkCommandBuffer cb), (cb))
+#undef NGXC
+#define NGXT(fn, name) {name, (PFN_vkVoidFunction)ngxw_##fn, &ngxr_##fn}
+static const struct { const char *name; PFN_vkVoidFunction w; PFN_vkVoidFunction *real; } ngx_tab[] = {
+    NGXT(vkCmdBindPipeline, "vkCmdBindPipeline"), NGXT(vkCmdBindDescriptorSets, "vkCmdBindDescriptorSets"),
+    NGXT(vkCmdPushConstants, "vkCmdPushConstants"), NGXT(vkCmdPushDescriptorSetKHR, "vkCmdPushDescriptorSetKHR"),
+    NGXT(vkCmdDispatch, "vkCmdDispatch"), NGXT(vkCmdDispatchIndirect, "vkCmdDispatchIndirect"),
+    NGXT(vkCmdPipelineBarrier, "vkCmdPipelineBarrier"), NGXT(vkCmdPipelineBarrier2, "vkCmdPipelineBarrier2"),
+    NGXT(vkCmdPipelineBarrier2, "vkCmdPipelineBarrier2KHR"), NGXT(vkCmdCopyBuffer, "vkCmdCopyBuffer"),
+    NGXT(vkCmdCopyBufferToImage, "vkCmdCopyBufferToImage"), NGXT(vkCmdCopyImage, "vkCmdCopyImage"),
+    NGXT(vkCmdCopyImageToBuffer, "vkCmdCopyImageToBuffer"), NGXT(vkCmdFillBuffer, "vkCmdFillBuffer"),
+    NGXT(vkCmdUpdateBuffer, "vkCmdUpdateBuffer"), NGXT(vkCmdClearColorImage, "vkCmdClearColorImage"),
+    NGXT(vkCmdResetQueryPool, "vkCmdResetQueryPool"), NGXT(vkCmdWriteTimestamp, "vkCmdWriteTimestamp"),
+    NGXT(vkCmdCuLaunchKernelNVX, "vkCmdCuLaunchKernelNVX"),
+    NGXT(vkCmdBeginDebugUtilsLabelEXT, "vkCmdBeginDebugUtilsLabelEXT"),
+    NGXT(vkCmdEndDebugUtilsLabelEXT, "vkCmdEndDebugUtilsLabelEXT"),
+};
+#undef NGXT
+// NGX's memory: its allocations, binds and buffer addresses go through these stand-ins (ngx_mem_tab), which count them
+// by the call of ours they came in (ngx_phase: 1 a feature's creation, 2 an evaluation) with the driver's refusals and
+// the buffer addresses it answered 0 for. A creation NGX reports as made after the driver refused one of its own
+// allocations is not used (feature_make, REKARINA_NGX_ALLOC_GUARD, default on).
+static int ngx_phase;
+static struct { int n, refused, zero; uint64_t bytes; VkResult first; char what[48]; } ngx_mem;
+static void ngx_mem_note(VkResult r, uint64_t bytes, const char *what) {
+    if (!ngx_phase) return;
+    ngx_mem.n++, ngx_mem.bytes += bytes;
+    if (r != VK_SUCCESS && !ngx_mem.refused++) ngx_mem.first = r, snprintf(ngx_mem.what, sizeof ngx_mem.what, "%s", what);
+}
+static PFN_vkVoidFunction ngxr_alloc, ngxr_cbuf, ngxr_cimg, ngxr_bbuf, ngxr_bimg, ngxr_bbuf2, ngxr_bimg2, ngxr_bda;
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_alloc(VkDevice d, const VkMemoryAllocateInfo *i, const VkAllocationCallbacks *a,
+                                                 VkDeviceMemory *m) {
+    VkResult r = ((PFN_vkAllocateMemory)ngxr_alloc)(d, i, a, m);
+    ngx_mem_note(r, i ? i->allocationSize : 0, "vkAllocateMemory");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_cbuf(VkDevice d, const VkBufferCreateInfo *i, const VkAllocationCallbacks *a,
+                                                VkBuffer *b) {
+    VkResult r = ((PFN_vkCreateBuffer)ngxr_cbuf)(d, i, a, b);
+    ngx_mem_note(r, 0, "vkCreateBuffer");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_cimg(VkDevice d, const VkImageCreateInfo *i, const VkAllocationCallbacks *a,
+                                                VkImage *im) {
+    VkResult r = ((PFN_vkCreateImage)ngxr_cimg)(d, i, a, im);
+    ngx_mem_note(r, 0, "vkCreateImage");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_bbuf(VkDevice d, VkBuffer b, VkDeviceMemory m, VkDeviceSize o) {
+    VkResult r = ((PFN_vkBindBufferMemory)ngxr_bbuf)(d, b, m, o);
+    ngx_mem_note(r, 0, "vkBindBufferMemory");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_bimg(VkDevice d, VkImage im, VkDeviceMemory m, VkDeviceSize o) {
+    VkResult r = ((PFN_vkBindImageMemory)ngxr_bimg)(d, im, m, o);
+    ngx_mem_note(r, 0, "vkBindImageMemory");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_bbuf2(VkDevice d, uint32_t n, const VkBindBufferMemoryInfo *i) {
+    VkResult r = ((PFN_vkBindBufferMemory2)ngxr_bbuf2)(d, n, i);
+    ngx_mem_note(r, 0, "vkBindBufferMemory2");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_bimg2(VkDevice d, uint32_t n, const VkBindImageMemoryInfo *i) {
+    VkResult r = ((PFN_vkBindImageMemory2)ngxr_bimg2)(d, n, i);
+    ngx_mem_note(r, 0, "vkBindImageMemory2");
+    return r;
+}
+static VKAPI_ATTR VkDeviceAddress VKAPI_CALL ngxw_bda(VkDevice d, const VkBufferDeviceAddressInfo *i) {
+    VkDeviceAddress a = ((PFN_vkGetBufferDeviceAddress)ngxr_bda)(d, i);
+    if (!a && ngx_phase) ngx_mem.zero++;
+    return a;
+}
+// The addresses and handles of image views DLSS's kernels read and write (VK_NVX_image_view_handle) and its kernels'
+// modules (VK_NVX_binary_import): a failure or a 0 there counts as a refused memory call.
+static PFN_vkVoidFunction ngxr_vaddr, ngxr_vh, ngxr_vh64, ngxr_cumod, ngxr_cufn;
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_vaddr(VkDevice d, VkImageView v, VkImageViewAddressPropertiesNVX *p) {
+    VkResult r = ((PFN_vkGetImageViewAddressNVX)ngxr_vaddr)(d, v, p);
+    ngx_mem_note(r, 0, "vkGetImageViewAddressNVX");
+    if (r == VK_SUCCESS && p && !p->deviceAddress && ngx_phase) ngx_mem.zero++;
+    return r;
+}
+static VKAPI_ATTR uint32_t VKAPI_CALL ngxw_vh(VkDevice d, const VkImageViewHandleInfoNVX *i) {
+    uint32_t h = ((PFN_vkGetImageViewHandleNVX)ngxr_vh)(d, i);
+    ngx_mem_note(VK_SUCCESS, 0, "vkGetImageViewHandleNVX");
+    if (!h && ngx_phase) ngx_mem.zero++;
+    return h;
+}
+static VKAPI_ATTR uint64_t VKAPI_CALL ngxw_vh64(VkDevice d, const VkImageViewHandleInfoNVX *i) {
+    uint64_t h = ((PFN_vkGetImageViewHandle64NVX)ngxr_vh64)(d, i);
+    ngx_mem_note(VK_SUCCESS, 0, "vkGetImageViewHandle64NVX");
+    if (!h && ngx_phase) ngx_mem.zero++;
+    return h;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_cumod(VkDevice d, const VkCuModuleCreateInfoNVX *i, const VkAllocationCallbacks *a,
+                                                 VkCuModuleNVX *m) {
+    VkResult r = ((PFN_vkCreateCuModuleNVX)ngxr_cumod)(d, i, a, m);
+    ngx_mem_note(r, 0, "vkCreateCuModuleNVX");
+    return r;
+}
+static VKAPI_ATTR VkResult VKAPI_CALL ngxw_cufn(VkDevice d, const VkCuFunctionCreateInfoNVX *i, const VkAllocationCallbacks *a,
+                                                VkCuFunctionNVX *f) {
+    VkResult r = ((PFN_vkCreateCuFunctionNVX)ngxr_cufn)(d, i, a, f);
+    ngx_mem_note(r, 0, "vkCreateCuFunctionNVX");
+    return r;
+}
+static const struct { const char *name; PFN_vkVoidFunction w; PFN_vkVoidFunction *real; } ngx_mem_tab[] = {
+    {"vkGetImageViewAddressNVX", (PFN_vkVoidFunction)ngxw_vaddr, &ngxr_vaddr},
+    {"vkGetImageViewHandleNVX", (PFN_vkVoidFunction)ngxw_vh, &ngxr_vh},
+    {"vkGetImageViewHandle64NVX", (PFN_vkVoidFunction)ngxw_vh64, &ngxr_vh64},
+    {"vkCreateCuModuleNVX", (PFN_vkVoidFunction)ngxw_cumod, &ngxr_cumod},
+    {"vkCreateCuFunctionNVX", (PFN_vkVoidFunction)ngxw_cufn, &ngxr_cufn},
+    {"vkAllocateMemory", (PFN_vkVoidFunction)ngxw_alloc, &ngxr_alloc},
+    {"vkCreateBuffer", (PFN_vkVoidFunction)ngxw_cbuf, &ngxr_cbuf},
+    {"vkCreateImage", (PFN_vkVoidFunction)ngxw_cimg, &ngxr_cimg},
+    {"vkBindBufferMemory", (PFN_vkVoidFunction)ngxw_bbuf, &ngxr_bbuf},
+    {"vkBindImageMemory", (PFN_vkVoidFunction)ngxw_bimg, &ngxr_bimg},
+    {"vkBindBufferMemory2", (PFN_vkVoidFunction)ngxw_bbuf2, &ngxr_bbuf2},
+    {"vkBindBufferMemory2KHR", (PFN_vkVoidFunction)ngxw_bbuf2, &ngxr_bbuf2},
+    {"vkBindImageMemory2", (PFN_vkVoidFunction)ngxw_bimg2, &ngxr_bimg2},
+    {"vkBindImageMemory2KHR", (PFN_vkVoidFunction)ngxw_bimg2, &ngxr_bimg2},
+    {"vkGetBufferDeviceAddress", (PFN_vkVoidFunction)ngxw_bda, &ngxr_bda},
+    {"vkGetBufferDeviceAddressKHR", (PFN_vkVoidFunction)ngxw_bda, &ngxr_bda},
+    {"vkGetBufferDeviceAddressEXT", (PFN_vkVoidFunction)ngxw_bda, &ngxr_bda},
+};
+static int ngx_count_on(void);
+static PFN_vkVoidFunction ngx_hook(const char *name, PFN_vkVoidFunction real) {
+    if (!real) return real;
+    for (size_t i = 0; i < sizeof ngx_mem_tab / sizeof ngx_mem_tab[0]; i++)
+        if (!strcmp(name, ngx_mem_tab[i].name)) {
+            if (!*ngx_mem_tab[i].real) *ngx_mem_tab[i].real = real;
+            return ngx_mem_tab[i].w;
+        }
+    if (strncmp(name, "vkCmd", 5) || !ngx_count_on()) return real;
+    __atomic_fetch_add(&ngx_asked, 1, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < sizeof ngx_tab / sizeof ngx_tab[0]; i++)
+        if (!strcmp(name, ngx_tab[i].name)) {
+            if (!*ngx_tab[i].real) *ngx_tab[i].real = real;
+            return ngx_tab[i].w;
+        }
+    size_t n = strlen(ngx_uncounted), k = strlen(name);
+    if (!strstr(ngx_uncounted, name) && n + k + 2 < sizeof ngx_uncounted)
+        snprintf(ngx_uncounted + n, sizeof ngx_uncounted - n, "%s%s", n ? " " : "", name);
+    return real;
+}
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL ngx_gdpa(VkDevice d, const char *name) {
+    return ngx_hook(name, vkGetDeviceProcAddr(d, name));
+}
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL ngx_gipa(VkInstance i, const char *name) {
+    if (!strcmp(name, "vkGetDeviceProcAddr")) return (PFN_vkVoidFunction)ngx_gdpa;
+    return ngx_hook(name, vkGetInstanceProcAddr(i, name));
+}
+static int ngx_count_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = cfg_get("REKARINA_NGX_COUNT");
+        on = v && atoi(v) > 0;
+    }
+    return on;
+}
+
 // taa = dlss on a card where DLSS cannot run (AMD, Intel, a GeForce GTX, an NVIDIA driver without NGX, a missing model
 // file): AMD FSR, which runs on any card, takes its place. Until 2026-11-15 the DLSS / DLAA switch then did nothing, and
 // the DLSS mode still made the scene smaller (frame_rate.c scene_share): a soft picture. The launcher writes
@@ -314,8 +542,11 @@ static void dlss_init(void) {
 #endif
     // 231313132: the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id
     const VkCtx *c = vk_ctx();
-    NgxResult r = N.init(231313132ull, wdir, c->instance, c->phys, c->device, vkGetInstanceProcAddr,
-                         vkGetDeviceProcAddr, NGX_VERSION_API, NULL);
+    // NGX's Vulkan functions through ngx_gipa / ngx_gdpa (ngx_hook): its memory calls counted, its commands too with
+    // REKARINA_NGX_COUNT. REKARINA_NGX_GETTERS=0: the loader's, as before.
+    int wrap = rt_knob("NGX_GETTERS", "1") || ngx_count_on();
+    NgxResult r = N.init(231313132ull, wdir, c->instance, c->phys, c->device, wrap ? ngx_gipa : vkGetInstanceProcAddr,
+                         wrap ? ngx_gdpa : vkGetDeviceProcAddr, NGX_VERSION_API, NULL);
     if (!NGX_OK(r)) {
         rt_log("dlaa: NGX init failed (%08x): DLAA off", (unsigned)r);
         return;
@@ -344,7 +575,7 @@ int vk_dlaa_dlss_offered(void) {
     if (guess < 0) {
         const VkCtx *c = vk_ctx();
         if (!c) return 1;
-        guess = c->props.vendorID == 0x10de && strstr(c->props.deviceName, "RTX") && res_dlss_model_present();
+        guess = hw_pol.rtx && res_dlss_model_present();
         rt_log("dlaa: NVIDIA DLSS %s on %s (NGX not asked at this start: by the card and %s)",
                guess ? "offered" : "not offered", c->props.deviceName, DLSS_MODEL);
     }
@@ -381,6 +612,10 @@ static struct {
         VkImage out, mv;
         VmaAllocation out_mem, mv_mem;
         VkImageView out_view, mv_view;
+        VkImage sharp;           // the output sharpened before the HUD (sharpen_out), made at its first use
+        VmaAllocation sharp_mem;
+        VkImageView sharp_view;
+        int sharp_failed;        // it could not be made: the output goes unsharpened
         VkImage mask, chars[2];  // the bias mask DLSS reads, the character class mask of this and last frame (R8)
         VmaAllocation mask_mem, chars_mem[2];
         VkImageView mask_view, chars_view[2];
@@ -395,6 +630,11 @@ static struct {
     VkImage last_color;          // the target DLAA ran on last frame: another one means a new history
     NgxParam *params;
     int failed, reset;
+    int paused, pause_load, fails;   // dl_pause: the game's own scaling until the next try; failures since one worked
+    uint64_t pause_until_ns;
+    uint64_t pause_frame;            // gfx_counters.frames at the refusal (retry_safe: no try within RETRY_FRAMES)
+    int pause_final;                 // retry_safe: not NGX's out of memory: no try until a DLSS setting changes
+    NgxResult feat_res;          // NGX's answer to the last feature creation (feature_make)
     int early_full;              // the pause screens' full-size feature was made
     uint64_t evals, frames_missed;
     // jitter (vk_dlaa_viewport)
@@ -428,6 +668,13 @@ static struct {
     uint64_t mv_frames, mv_none, masked;   // masked: frames with the characters' bias mask
     uint64_t why[3];             // history resets: scene size changed, no camera, scene target changed
     uint64_t out_addr;           // the storage of the game's output picture, where DLSS ran at the scaling dispatch
+    // DLAA's picture past the game's anti-aliasing and scaler (past_scaler): the scaler's compute shader, learnt from the
+    // frame before (the last dispatch of the frame that wrote a picture of the scene's size), and this frame's
+    const GfxShader *past_cs, *past_seen;
+    int past_wait;               // this frame's picture (pic) waits for the scaler's dispatch
+    uint64_t past_done, past_missed;   // frames the scaler's dispatch took DLAA's picture / evaluated frames it did not
+    VkImage pic;                 // the picture the last evaluation showed (DLSS's output or its sharpened copy), pic_w x pic_h
+    uint32_t pic_w, pic_h;
     uint64_t at_dispatch, at_pass;   // evaluations by where they ran (vk_dlaa_dispatch / vk_dlaa_pass)
     int on;                      // the dlaa setting, read at each present (the menu switches it live)
     int preset, preset_dirty;    // the DLSS model features are created with (preset_value); a change pending
@@ -529,11 +776,81 @@ int vk_dlaa_fg_inputs(VkFfxImage *depth, VkFfxImage *mv, float *jx, float *jy, i
 const VkTexImage *vk_dlaa_swap_img;
 VkImageView vk_dlaa_swap_view;
 
-static int dl_active(void) { return N.available && !D.failed && D.on; }
+static int dl_active(void) { return N.available && !D.failed && D.on && !D.paused; }
 
 static void dl_fail(const char *what, NgxResult r) {
     rt_log("dlaa: %s failed (%08x): DLAA off for this run", what, (unsigned)r);
     D.failed = 1;
+}
+
+// A DLSS feature (or its work images, or FSR 3.1's context) that could not be made: a 4 GB RTX 3050 was refused it in
+// about half of its runs, at the first scene or later at another output size (2026-11-22/23), and dl_fail then left the
+// game's own scaling of its 960x540 scene for the rest of the run, the "grainy" picture, also from the middle of a
+// session on. NGX's answer is logged (13 in the low bits is FAIL_OutOfGPUMemory); the frames take the game's own path
+// (dl_active is 0) until the next try, DL_TRIES of them after 1, 2, 4, 8 and 16 s and then every 30 s, or sooner after
+// the next loading screen. Before a try the texture cache gives memory back (vk_mem_give_back). DLSS's first frames
+// after a pause are not jittered (D.hold), so a try that fails again shows no shake. REKARINA_DLSS_RETRY=0: dl_fail.
+#define DL_TRIES 12
+// DEBUG-DLSSRELOAD: REKARINA_DLSS_RELOAD=1: at each loading screen every DLSS feature and its images are freed
+// (vk_dlaa_frame), so the scene's first frame after it makes the feature again, under the pressure of a map's arrival:
+// one creation a map change instead of one a run (the second report's loss came at such a creation, the one right
+// after NGX had refused one). =2: also a refused creation is tried again in the next frame instead of after the pause.
+// =3: the scene's creation waits 6 s into the scene (the memory full), unless the last one was refused: then it is
+// tried in the scene's first frame, after the loading screen, as when the loss came.
+static int reload_mode(void) {
+    static int m = -1;
+    if (m < 0) {
+        const char *v = cfg_get("REKARINA_DLSS_RELOAD");
+        m = v ? atoi(v) : 0;
+    }
+    return m;
+}
+static int reload_quick;   // DEBUG-DLSSRELOAD =2: the next frame's try was given (until a creation is made)
+static int reload_refused;   // DEBUG-DLSSRELOAD =3: NGX refused the last creation
+// Longshot 3.2 (refs/longshot-now, its DLSS retry) tries a refused creation again only when NGX said out of GPU memory,
+// never at once (600 frames later), and leaves DLSS off for any other answer until a setting changes. Ours tried
+// any answer again, in the scene's first frame after a loading screen even when the refusal was a frame before it:
+// the second report's loss came at such a try (bad00002, then made at the loading screen's end, then "write
+// invalid at 0"). REKARINA_DLSS_RETRY_SAFE=1 (default) takes Longshot's rule for those two; =0 as before.
+#define RETRY_FRAMES 600
+static int retry_safe(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("DLSS_RETRY_SAFE", "1");
+    return on;
+}
+static void dl_pause(const char *what, NgxResult r) {
+    D.fails++;
+    if (D.fails > DL_TRIES || !rt_knob("DLSS_RETRY", "1")) {
+        dl_fail(what, r);
+        return;
+    }
+    int s = D.fails <= 5 ? 1 << (D.fails - 1) : 30;
+    D.paused = 1, D.pause_load = 0;
+    D.pause_until_ns = plat_now_ns() + (uint64_t)s * 1000000000ull;
+    if (reload_mode() == 2 && !reload_quick) D.pause_until_ns = plat_now_ns(), reload_quick = 1;   // DEBUG-DLSSRELOAD
+    int oom = ((unsigned)r & 0xFFF00000u) == 0xBAD00000u && ((unsigned)r & 0xFFFFF) == 13;
+    D.pause_frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    D.pause_final = retry_safe() && !oom;
+    if (D.pause_final) {
+        rt_log("dlaa: %s failed (%08x, not NGX's out of GPU memory): the game's own scaling until a DLSS setting "
+               "changes", what, (unsigned)r);
+        return;
+    }
+    vk_mem_give_back(oom ? "DLSS (NGX: out of GPU memory)" : "DLSS", 256ull << 20);
+    rt_log("dlaa: %s failed (%08x%s): the game's own scaling until it is tried again in %d s or after the next loading "
+           "screen (try %d of %d)", what, (unsigned)r, oom ? ", out of GPU memory" : "", s, D.fails + 1, DL_TRIES + 1);
+}
+
+static void dl_resume_check(void) {   // vk_dlaa_frame, while paused
+    int no_scene = perf_scene_frames_ago() >= 30;   // a loading screen (vk_texture.c)
+    if (no_scene) D.pause_load = 1;
+    if (D.pause_final) return;   // retry_safe: until a DLSS setting changes (vk_dlaa_frame)
+    if (retry_safe() && __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) - D.pause_frame < RETRY_FRAMES) return;
+    if (plat_now_ns() < D.pause_until_ns && !(D.pause_load && !no_scene)) return;
+    D.paused = 0;
+    rt_log("dlaa: DLSS is tried again (%s)", D.pause_load && !no_scene ? "a loading screen ended" : "its pause is over");
+    D.reset = 1, D.cam_prev_ok = 0, D.jit_ok = D.jit_used = D.armed = D.done = D.gbuf = D.ended = D.up = 0;
+    D.hold = 4;   // the try's frames unjittered
 }
 
 static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, VkImage *img, VmaAllocation *mem,
@@ -543,7 +860,7 @@ static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, 
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
     if (vmaCreateImage(c->vma, &ii, &ai, img, mem, NULL) != VK_SUCCESS) return 0;
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = *img,
                                 .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f,
@@ -556,6 +873,8 @@ static void free_size(struct Size *e) {
     vk_queue_lock(), vkDeviceWaitIdle(c->device), vk_queue_unlock();   // a third scene size: the evicted images may still be in flight
     if (e->out_view) vkDestroyImageView(c->device, e->out_view, NULL);
     if (e->mv_view) vkDestroyImageView(c->device, e->mv_view, NULL);
+    if (e->sharp_view) vkDestroyImageView(c->device, e->sharp_view, NULL);
+    if (e->sharp) vmaDestroyImage(c->vma, e->sharp, e->sharp_mem);
     if (e->out) vmaDestroyImage(c->vma, e->out, e->out_mem);
     if (e->mv) vmaDestroyImage(c->vma, e->mv, e->mv_mem);
     if (e->mask_view) vkDestroyImageView(c->device, e->mask_view, NULL);
@@ -762,7 +1081,7 @@ static int mv_init(void) {
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = D.mv_layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &D.mv_pipe);
+    VkResult r = vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &D.mv_pipe);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) goto fail;
     return D.mv_ok = 1;
@@ -813,6 +1132,10 @@ static void ocam_vp(const float *v, double out[16]) {
             out[r * 4 + k] = acc;
         }
 }
+
+// For the shadow mask's temporal filter (vk_maskfilter.c): the same view-projection and inverse.
+void vk_dlaa_ocam_vp(const float *rows, double out[16]) { ocam_vp(rows, out); }
+int vk_dlaa_inv4(const double m[16], double out[16]) { return inv4(m, out); }
 
 // Frame generation's camera (vk_dlaa_fg_camera) from the OoT block: the projection is rows 7-10, the view rows 0-2
 // (rows: right, up, back; the camera looks down -z), m the reprojection from this frame's clip space to last frame's.
@@ -1060,7 +1383,7 @@ static int mask_init(void) {
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = R.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &R.pipe);
+    VkResult r = vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &R.pipe);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) goto fail;
     return R.ok = 1;
@@ -1372,6 +1695,13 @@ static const float *cj_clean(uint64_t at) {
     return e && e->have && !memcmp(g, e->wrote, sizeof e->wrote) ? e->clean : g;
 }
 
+// vk_backend.c: the submitting thread takes a submission's copies itself only while no jitter goes into them: the
+// jitter reads the replay's bound state (VkExec), which is the submissions' before it.
+int vk_dlaa_scene_jitter_live(void) {
+    sj_read();
+    return SJ.mode == 2 && dl_active();
+}
+
 // vk_exec.c vk_exec_record, before the submission's mirror and uniform copies are taken.
 void vk_dlaa_scene_jitter(VkExec *ex, const uint64_t *handles, int n) {
     sj_read();
@@ -1649,10 +1979,16 @@ static void next_jitter(uint32_t w, uint32_t ow) {
     D.jit_ok = !D.hold && !nj && D.cam_size == CAM_BLOCK && !fsr1();   // FSR 1 keeps no history to fill
 }
 
-// DEBUG-FEATFLAGS: REKARINA_DLAA_FEAT_OR=<bits> adds NGX feature flags (4: the motion vectors include the jitter)
+// DEBUG-FEATFLAGS: REKARINA_DLAA_FEAT_OR=<bits> adds NGX feature flags (4: the motion vectors include the jitter, 8: the
+// depth is inverted); REKARINA_DLAA_FEAT_CLR=<bits> takes flags away (1: IsHDR, 64: AutoExposure)
 static int dbg_feat_flags(void) {
     static int f = -1;
     if (f < 0) { const char *v = cfg_get("REKARINA_DLAA_FEAT_OR"); f = v ? atoi(v) : 0; }
+    return f;
+}
+static int dbg_feat_clear(void) {
+    static int f = -1;
+    if (f < 0) { const char *v = cfg_get("REKARINA_DLAA_FEAT_CLR"); f = v ? atoi(v) : 0; }
     return f;
 }
 
@@ -1661,10 +1997,27 @@ static int dbg_feat_flags(void) {
 // K, j is the other transformer model, which NVIDIA describes as slightly less ghosting at the cost of extra flicker, e
 // the older CNN model, cheaper on slower RTX cards. The value is an NVSDK_NGX_DLSS_Hint_Render_Preset (1 A ... 13 M),
 // read when a feature is created; a change recreates the features (preset_check).
+// On a card with under 7 GiB of its own video memory (cards of 4 and 6 GB, the line Texture quality's Automatic and the
+// far shadow map take) default is E in every mode: a tester's RTX 3060 Laptop (6 GB, 2560x1440, 2.0.0-rc.4) crashed
+// often and slowed down with K and ran stable with E at the same settings, and the transformer models cost such cards
+// several times E's time a frame. In video memory the two are close (the Market at 1080p with DLAA on the RTX 5070: the
+// driver holds about 30 MiB more outside the allocator with K, NGX's own allocations 81.5 against 54.2 MiB), so it is
+// the card's time, not its memory, that E spares. A letter in the setting still takes that model on any card.
+double vk_mem_card_gib(void);   // vk_memory.c: the card's own video memory, 0 on an integrated GPU, -1 before the device
 static int preset_value(void) {
     const char *v = cfg_get("REKARINA_DLSS_PRESET");
     int c = v && v[0] && !v[1] ? v[0] | 0x20 : 0;
-    return c >= 'a' && c <= 'm' ? c - 'a' + 1 : 0;
+    if (c >= 'a' && c <= 'm') return c - 'a' + 1;
+    static int small = -1, said;
+    if (small < 0) {
+        double gib = vk_mem_card_gib();
+        if (gib < 0) return 0;   // no device yet: asked again
+        small = gib > 0 && gib < 7.0;
+        if (small && !said++)
+            rt_log("dlaa: DLSS model E in every mode on this card (%.1f GiB of video memory, REKARINA_DLSS_PRESET=default; "
+                   "k, j, m or l in the setting take those models)", gib);
+    }
+    return small ? 5 : 0;
 }
 
 // How strongly DLSS favours the current frame on characters and where they just were (REKARINA_DLSS_CHAR_MASK, percent,
@@ -1690,6 +2043,88 @@ static int perf_quality(uint32_t w, uint32_t ow) {
 static void hudless(VkCommandBuffer cb, VkImage src, uint32_t w, uint32_t h);
 static void hudless_log(void);
 
+// The feature's creation in a command buffer of its own (REKARINA_DLSS_OWN_CREATE, default on). NGX records the new
+// feature's first commands into the command buffer it is given, and a creation that NGX refused could leave commands
+// recorded before it gave up (on a 4 GB card under memory pressure: bad00002, a Vulkan allocation refused inside NGX).
+// Recorded into the frame's command buffer, they went to the GPU with the frame. In its own command buffer a refused
+// creation's commands are dropped unsubmitted; a made one's are queued at once, in queue order before the part being
+// recorded (vk_sync.c vk_sync_submit_upload: through the submitter thread, behind every part queued before), and a full
+// barrier in the frame's command buffer puts the frame's DLSS work after them. The command buffers are freed once
+// their fence has signalled, looked at with the next creation; the CPU never waits for them. With all CR_N in flight
+// (several sizes made in a few frames) the creation takes the frame's command buffer, as before.
+// REKARINA_DLSS_OWN_CREATE=0: always the frame's command buffer, as before.
+#define CR_N 4
+static struct { VkCommandPool pool; VkCommandBuffer cb[CR_N]; VkFence fence[CR_N]; int slot; } CR;
+int vk_sync_submit_upload(VkCommandBuffer cb, VkFence vkfence);   // vk_sync.c
+
+static void create_reap(void) {
+    const VkCtx *c = vk_ctx();
+    for (int i = 0; i < CR_N; i++)
+        if (CR.fence[i] && vkGetFenceStatus(c->device, CR.fence[i]) == VK_SUCCESS) {
+            vkFreeCommandBuffers(c->device, CR.pool, 1, &CR.cb[i]);
+            vkDestroyFence(c->device, CR.fence[i], NULL);
+            CR.cb[i] = VK_NULL_HANDLE, CR.fence[i] = VK_NULL_HANDLE;
+        }
+}
+
+static VkCommandBuffer create_cb(void) {   // VK_NULL_HANDLE: take the frame's
+    static int on = -1;
+    if (on < 0) on = rt_knob("DLSS_OWN_CREATE", "1");
+    const VkCtx *c = vk_ctx();
+    if (!on) return VK_NULL_HANDLE;
+    if (!CR.pool) {
+        VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                      .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = c->gfx_family};
+        if (vkCreateCommandPool(c->device, &pi, NULL, &CR.pool) != VK_SUCCESS) return CR.pool = VK_NULL_HANDLE, VK_NULL_HANDLE;
+    }
+    create_reap();
+    int i = 0;
+    while (i < CR_N && (CR.cb[i] || CR.fence[i])) i++;
+    if (i == CR_N) return VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = CR.pool,
+                                      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    if (vkAllocateCommandBuffers(c->device, &ai, &CR.cb[i]) != VK_SUCCESS) return CR.cb[i] = VK_NULL_HANDLE, VK_NULL_HANDLE;
+    if (vkBeginCommandBuffer(CR.cb[i], &bi) != VK_SUCCESS) {
+        vkFreeCommandBuffers(c->device, CR.pool, 1, &CR.cb[i]);
+        return CR.cb[i] = VK_NULL_HANDLE, VK_NULL_HANDLE;
+    }
+    CR.slot = i;
+    return CR.cb[i];
+}
+
+static void create_drop(VkCommandBuffer cb) {   // a refused creation's command buffer, never submitted
+    vkFreeCommandBuffers(vk_ctx()->device, CR.pool, 1, &cb);
+    CR.cb[CR.slot] = VK_NULL_HANDLE;
+    static int told;
+    if (told++ < 8) rt_log("dlaa: the refused creation's command buffer is dropped without being submitted");
+}
+
+static int create_submit(VkCommandBuffer cb) {   // 1: queued
+    const VkCtx *c = vk_ctx();
+    VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence f = VK_NULL_HANDLE;
+    if (vkEndCommandBuffer(cb) != VK_SUCCESS || vkCreateFence(c->device, &fi, NULL, &f) != VK_SUCCESS) {
+        create_drop(cb);
+        return 0;
+    }
+    if (!vk_sync_submit_upload(cb, f)) {   // no submitter thread: in queue order under the queue lock
+        VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+        vk_queue_lock();
+        VkResult r = vkQueueSubmit(c->gfx_queue, 1, &si, f);
+        vk_queue_unlock();
+        if (r != VK_SUCCESS) {
+            vkDestroyFence(c->device, f, NULL);
+            create_drop(cb);
+            rt_log("dlaa: the DLSS creation's commands were refused by the queue (%d)", (int)r);
+            return 0;
+        }
+    }
+    CR.fence[CR.slot] = f;
+    return 1;
+}
+
 // Creates the DLSS feature of a size; 0 when NGX refuses. The parameter object is the frame's (evaluate).
 static int feature_make(VkCommandBuffer cb, NgxParam *p, struct Size *e, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh,
                         VkFormat cf, VkFormat zf) {
@@ -1701,7 +2136,7 @@ static int feature_make(VkCommandBuffer cb, NgxParam *p, struct Size *e, uint32_
     p_setu(p, "OutHeight", oh);
     p_seti(p, "PerfQualityValue", perf_quality(w, ow));
     // IsHDR | MVLowRes | AutoExposure: linear scene light, motion vectors at the render size, no exposure texture
-    p_seti(p, "DLSS.Feature.Create.Flags", (1 << 0) | (1 << 1) | (1 << 6) | dbg_feat_flags());
+    p_seti(p, "DLSS.Feature.Create.Flags", ((1 << 0) | (1 << 1) | (1 << 6) | dbg_feat_flags()) & ~dbg_feat_clear());
     p_seti(p, "DLSS.Enable.Output.Subrects", 0);
     // The model per mode (NVSDK_NGX_DLSS_Hint_Render_Preset: 1 A ... 11 K, 12 L, 13 M), as NVIDIA recommends for
     // DLSS 4.5 (310.x): K (transformer) for DLAA, Quality and Balanced, M for Performance, L for Ultra Performance.
@@ -1714,16 +2149,128 @@ static int feature_make(VkCommandBuffer cb, NgxParam *p, struct Size *e, uint32_
     p_setu(p, "DLSS.Hint.Render.Preset.Balanced", (unsigned)pk);
     p_setu(p, "DLSS.Hint.Render.Preset.Performance", (unsigned)pm);
     p_setu(p, "DLSS.Hint.Render.Preset.UltraPerformance", (unsigned)pl);
-    NgxResult r = N.create(cb, NGX_FEATURE_SUPERSAMPLING, p, &e->feat);
-    if (!NGX_OK(r) || !e->feat) return 0;
+    // DEBUG-DLSSREFUSE: REKARINA_DLSS_CREATE_REFUSE=<n>: the first n creations are answered as NGX's FAIL_OutOfGPUMemory
+    // without asking NGX, to see dl_pause's path on any RTX card
+    static int refuse = -1;
+    if (refuse < 0) { const char *v = cfg_get("REKARINA_DLSS_CREATE_REFUSE"); refuse = v ? atoi(v) : 0; }
+    if (refuse > 0) {
+        refuse--;
+        D.feat_res = (NgxResult)0xBAD0000Du;
+        return 0;
+    }
+    VkCommandBuffer own = create_cb();
+    if (ngx_count_on()) ngx_watch = own ? own : cb, ngx_cmds = ngx_kernels = 0;   // DEBUG-NGXCMDS
+    memset(&ngx_mem, 0, sizeof ngx_mem);
+    ngx_phase = 1;
+    NgxResult r = N.create(own ? own : cb, NGX_FEATURE_SUPERSAMPLING, p, &e->feat);
+    ngx_phase = 0;
+    D.feat_res = r;
+    {
+        static int told;
+        if (ngx_mem.refused || ngx_mem.zero || told++ < 4)
+            rt_log("dlaa: NGX's creation (%08x): %d memory calls, %.1f MiB allocated; the driver refused %d (the first: %s, "
+                   "%d), %d buffer addresses came back 0", (unsigned)r, ngx_mem.n, ngx_mem.bytes / 1048576.0,
+                   ngx_mem.refused, ngx_mem.refused ? ngx_mem.what : "-", (int)ngx_mem.first, ngx_mem.zero);
+    }
+    if (own && NGX_OK(r) && e->feat && (ngx_mem.refused || ngx_mem.zero) && rt_knob("NGX_ALLOC_GUARD", "1")) {
+        // made by NGX's account, but without memory the driver refused it: its first evaluation wrote through a null
+        // address (two lost devices on the RTX 5070 with 8 GiB held, "write invalid at 0" from DLSS's kernel): not used.
+        // Its first commands are in its own command buffer, dropped unsubmitted (create_drop below).
+        rt_log("dlaa: NGX reported the feature made although the driver refused %d of its memory calls: not used",
+               ngx_mem.refused + ngx_mem.zero);
+        N.release(e->feat);
+        e->feat = NULL;
+        r = (NgxResult)0xBAD0000Du;   // as NGX's own out of GPU memory (dl_pause)
+        D.feat_res = r;
+    }
+    if (ngx_count_on()) {   // DEBUG-NGXCMDS
+        ngx_watch = VK_NULL_HANDLE;
+        rt_log("dlaa: NGX's %screation (%08x) recorded %d commands, %d of them kernel launches, into the %s command "
+               "buffer (NGX asked for %d command functions; not counted: %s)", NGX_OK(r) && e->feat ? "" : "refused ",
+               (unsigned)r, ngx_cmds, ngx_kernels, own ? "creation's own" : "frame's", ngx_asked,
+               ngx_uncounted[0] ? ngx_uncounted : "none");
+    }
+    if (!NGX_OK(r) || !e->feat) {
+        if (own) create_drop(own);   // never submitted: whatever NGX recorded before it gave up does not reach the GPU
+        reload_refused = 1;          // DEBUG-DLSSRELOAD
+        return 0;
+    }
+    reload_refused = 0;
+    if (own && !create_submit(own)) {   // not submitted: the feature's first commands never ran, so it goes too
+        N.release(e->feat);
+        e->feat = NULL;
+        D.feat_res = (NgxResult)0xBAD00001u;
+        return 0;
+    }
+    if (own) full_barrier(cb);   // the frame's DLSS work after the creation's commands (earlier in queue order)
+    reload_quick = 0;            // DEBUG-DLSSRELOAD
     D.reset = 1;
     int q = perf_quality(w, ow), pr = q == 0 ? pm : q == 3 ? pl : pk;
     rt_log("dlaa: DLSS feature created at %ux%u -> %ux%u, quality value %d, preset %c (scene format %d, depth format "
-           "%d)", w, h, ow, oh, q, 'A' + pr - 1, (int)cf, (int)zf);
+           "%d)%s", w, h, ow, oh, q, 'A' + pr - 1, (int)cf, (int)zf, D.fails ? " after a failed try" : "");
     return 1;
 }
 
-static void evaluate(VkExec *ex, const VkExecTarget *dst) {
+// The upscalers' own sharpness (REKARINA_UPSCALER_SHARPNESS, live), -1 for auto. 0..100 sharpens the 3D picture of
+// DLSS, DLAA and FSR at its own size before the HUD is drawn over it, whatever "Scaling to the window" says: RCAS on
+// DLSS's output (sharpen_out), FSR 3.1's and FSR 4's own RCAS (vk_ffx.cpp), FSR 1's RCAS (vk_fsr.c vk_fsr_scene); 0
+// none. auto, the default, keeps each where it was: FSR's and FSR 1's at the Sharpness row's value, DLSS's at the
+// present on the finished picture, its HUD included, and only while the window's scaling is FSR (vk_fsr.c
+// vk_fsr_record), so with Bilinear the row sharpened nothing of DLSS's picture.
+int vk_dlaa_up_sharpness(void) {
+    const char *v = cfg_get("REKARINA_UPSCALER_SHARPNESS");
+    char *end;
+    long n = v && *v ? strtol(v, &end, 10) : 0;
+    if (!v || !*v || end == v) return -1;   // unset, auto or not a number
+    return n < 0 ? 0 : n > 100 ? 100 : (int)n;
+}
+
+static void to_general(VkCommandBuffer cb, VkImage img) {
+    VkImageMemoryBarrier2 b = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                               .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                               .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                               .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                               .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                               .image = img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b};
+    vkCmdPipelineBarrier2(cb, &di);
+}
+
+// DLSS's picture sharpened before the HUD at the upscalers' own sharpness: RCAS from its output into a second image of
+// its size (made at the first use, 8 bytes a pixel), which then goes where the picture goes (the scaling dispatch's
+// image, or the light target in DLAA). FSR 3.1 and FSR 4 sharpen in their own dispatch and FSR 1 in its own chain. The
+// picture to show: the output itself where nothing sharpens. With DLAA's picture past the game's scaler (past_on) the
+// Sharpness row takes the scaler's sharpening over at auto, whatever "Scaling to the window" says: the present
+// sharpened only through FSR 1's scaling, so with Bilinear the row did nothing there (a tester, 2026-11-29).
+static int past_on(void);
+static int out_sharpness(void) {
+    int s = vk_dlaa_up_sharpness();
+    return s < 0 && past_on() ? cfg_int("REKARINA_SHARPNESS") : s;
+}
+
+static VkImage sharpen_out(VkCommandBuffer cb, struct Size *e, uint32_t ow, uint32_t oh) {
+    int s = out_sharpness();
+    if (s <= 0 || fsr3() || fsr1() || e->sharp_failed) return e->out;
+    if (!e->sharp) {
+        VkImageUsageFlags u = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (!image2d(ow, oh, VK_FORMAT_R16G16B16A16_SFLOAT, u, &e->sharp, &e->sharp_mem, &e->sharp_view)) {
+            const VkCtx *c = vk_ctx();
+            if (e->sharp) vmaDestroyImage(c->vma, e->sharp, e->sharp_mem);
+            e->sharp = VK_NULL_HANDLE, e->sharp_view = VK_NULL_HANDLE, e->sharp_failed = 1;
+            rt_log("dlaa: the sharpened picture's image (%ux%u) could not be made: DLSS's picture goes unsharpened", ow, oh);
+            return e->out;
+        }
+        to_general(cb, e->sharp);
+    }
+    if (!vk_fsr_sharpen(cb, e->out_view, e->sharp_view, ow, oh, s)) return e->out;
+    full_barrier(cb);
+    static int told = -1;
+    if (told != s) told = s, rt_log("dlaa: DLSS's picture sharpened before the HUD at %d %% (RCAS, %ux%u)", s, ow, oh);
+    return e->sharp;
+}
+
+static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing written (failed, or paused: dl_pause)
     const VkExecTarget *t = &D.color, *z = &D.depth;
     if (!dst) dst = t;
     uint32_t w = t->width, h = t->height, ow = dst->width, oh = dst->height;
@@ -1738,14 +2285,14 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
         D.last = NULL, D.preset_dirty = 0;
     }
     struct Size *e = size_for(cb, w, h, ow, oh);
-    if (!e) return dl_fail("work image creation", 0);
+    if (!e) return dl_pause("work image creation", 0), 0;
     if (e != D.last) {   // another size's history is from another moment
         D.reset = 1, D.why[0]++, e->chars_ok = 0;
         rt_log("dlaa: the scene is %ux%u now (output %ux%u, %llu frames so far)", w, h, ow, oh, (unsigned long long)D.evals);
     }
     int spatial = fsr1();
-    if (spatial && dst == t) return;   // FSR 1 at the picture's own size: nothing to scale, the scene stays as drawn
-    if (!fsr3() && !spatial && !D.params && !NGX_OK(N.alloc_params(&D.params))) return dl_fail("parameter allocation", 0);
+    if (spatial && dst == t) return 0;   // FSR 1 at the picture's own size: nothing to scale, the scene stays as drawn
+    if (!fsr3() && !spatial && !D.params && !NGX_OK(N.alloc_params(&D.params))) return dl_pause("parameter allocation", 0), 0;
     NgxParam *p = D.params;
     VkImageView zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,
                                          z->base_layer, 1, 0);
@@ -1770,13 +2317,19 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     if (timed) times_mark(cb, T_DL0);
     uint64_t c0 = timed ? kern_now_ns() : 0;
     if (spatial) {   // FSR 1 (vk_fsr.c vk_fsr_scene): through the recorder like the replay's own commands
-        if (!vk_fsr_scene(cb, cv, w, h, e->out_view, ow, oh)) return dl_fail("FSR 1", 0);
+        if (!vk_fsr_scene(cb, cv, w, h, e->out_view, ow, oh)) return dl_fail("FSR 1", 0), 0;
         goto evaluated;
     }
     rec_drain();   // NGX records into the command buffer itself: the recorder thread must have made every call so far
     if (timed) T.cpu_drain += kern_now_ns() - c0;
-    if (fsr3()) {   // FSR 3.1 (vk_ffx.cpp) in DLSS's place: the same images, then the same blit below
-        if (t->level || t->base_layer || z->level || z->base_layer) return dl_fail("FSR 3.1 on a target that is not level 0, layer 0", 0);
+    if (__builtin_expect(vk_uc_on_, 0)) {   // DEBUG-USECHECK: the images NGX or FSR 3.1 record their own commands on
+        vk_uc_note(cb, (uint64_t)(uintptr_t)t->image, UC_SAMPLED, __builtin_return_address(0));
+        vk_uc_note(cb, (uint64_t)(uintptr_t)z->image, UC_SAMPLED, __builtin_return_address(0));
+        vk_uc_note(cb, (uint64_t)(uintptr_t)e->mv, UC_SAMPLED, __builtin_return_address(0));
+        vk_uc_note(cb, (uint64_t)(uintptr_t)e->out, UC_STORAGE, __builtin_return_address(0));
+    }
+    if (fsr3()) {   // AMD FSR 4.1 or 3.1 (vk_ffx.cpp) in DLSS's place: the same images, then the same blit below
+        if (t->level || t->base_layer || z->level || z->base_layer) return dl_fail("AMD FSR on a target that is not level 0, layer 0", 0), 0;
         if (D.last_color != t->image) D.reset = 1, D.why[2]++, D.last_color = t->image;
         uint64_t now = plat_now_ns();
         double dt = D.last_eval_ns ? (now - D.last_eval_ns) / 1e6 : 0;
@@ -1784,17 +2337,22 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
         VkFfxImage fc = {t->image, t->format, w, h, 0}, fz = {z->image, z->format, w, h, 0},
                    fm = {e->mv, VK_FORMAT_R16G16_SFLOAT, w, h, 1}, fo = {e->out, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh, 1};
         if (!vk_ffx_upscale(cb, &fc, &fz, &fm, &fo, jx, jy, D.reset, dt > 0 && dt < 100 ? (float)dt : 16.67f, 0))
-            return dl_fail("FSR 3.1", 0);
+            return dl_pause("AMD FSR", 0), 0;
+        // named by the version the library's context reports (vk_ffx_running): FSR 4.1 runs on this path as well
         static int told;
-        if (!told++) rt_log("dlaa: FSR 3.1 at %ux%u -> %ux%u (scene format %d, depth format %d)", w, h, ow, oh,
-                            (int)t->format, (int)z->format);
+        const char *ver = vk_ffx_running();
+        if (!told++) rt_log("dlaa: AMD FSR %s at %ux%u -> %ux%u (scene format %d, depth format %d)", ver[0] ? ver : "3.1",
+                            w, h, ow, oh, (int)t->format, (int)z->format);
         goto evaluated;
     }
-    if (!e->feat && !feature_make(cb, p, e, w, h, ow, oh, t->format, z->format)) return dl_fail("DLSS feature creation", 0);
+    if (!e->feat && !feature_make(cb, p, e, w, h, ow, oh, t->format, z->format)) return dl_pause("DLSS feature creation", D.feat_res), 0;
     if (!D.early_full && w < ow && !fsr3() && !spatial) {
         // The game's pause screens draw the scene at the picture's full size (2560x1440 under a 1707x960 scene): that
         // feature is made now, in the scene's first frame behind the loading screen, not when the inventory first opens.
         D.early_full = 1;
+        // this frame's entry counts as used now: as the least recently used one size_for would free it (after a wait
+        // for the GPU that does not cover this command buffer, which already holds its motion pass and DLSS's work)
+        e->used = D.evals + 1;
         struct Size *full = size_for(cb, ow, oh, ow, oh);
         if (full && !full->feat) feature_make(cb, p, full, ow, oh, ow, oh, t->format, z->format);
     }
@@ -1835,9 +2393,19 @@ static void evaluate(VkExec *ex, const VkExecTarget *dst) {
     D.last_eval_ns = now;
     p_setf(p, "FrameTimeDeltaInMsec", dt > 0 && dt < 100 ? (float)dt : 16.67f);
     c0 = timed ? kern_now_ns() : 0;
+    memset(&ngx_mem, 0, sizeof ngx_mem);
+    ngx_phase = 2;
     NgxResult r = N.evaluate(cb, e->feat, p, NULL);
+    ngx_phase = 0;
     if (timed) T.cpu_ngx += kern_now_ns() - c0;
-    if (!NGX_OK(r)) return dl_fail("DLSS evaluation", r);
+    if (ngx_mem.n || ngx_mem.zero) {   // NGX allocates in an evaluation too (its first, a new size)
+        static int told;
+        if (ngx_mem.refused || ngx_mem.zero || told++ < 8)
+            rt_log("dlaa: NGX's evaluation (%08x): %d memory calls, %.1f MiB allocated; the driver refused %d (the first: %s, "
+                   "%d), %d buffer addresses came back 0", (unsigned)r, ngx_mem.n, ngx_mem.bytes / 1048576.0,
+                   ngx_mem.refused, ngx_mem.refused ? ngx_mem.what : "-", (int)ngx_mem.first, ngx_mem.zero);
+    }
+    if (!NGX_OK(r)) return dl_pause("DLSS evaluation", r), 0;
 evaluated:
     if (timed) times_mark(cb, T_DL1);   // through the recorder, after NGX's own commands
     D.fg_reset |= D.reset;
@@ -1885,8 +2453,10 @@ evaluated:
     static int maskdebug = -1;
     if (maskdebug < 0) maskdebug = rt_knob("DLAA_MASKDEBUG", "0");
     // (REKARINA_DLAA_MASKDEBUG=1 shows whichever bias mask DLSS got: the reactive one, or the characters')
-    VkImage shown = mvdebug ? e->mv : maskdebug && mk ? mk->mask : maskdebug && masked ? e->mask : e->out;
-    if (shown != e->out) b.srcOffsets[1] = (VkOffset3D){(int32_t)w, (int32_t)h, 1};
+    VkImage pic = sharpen_out(cb, e, ow, oh);
+    VkImage shown = mvdebug ? e->mv : maskdebug && mk ? mk->mask : maskdebug && masked ? e->mask : pic;
+    if (shown != pic) b.srcOffsets[1] = (VkOffset3D){(int32_t)w, (int32_t)h, 1};
+    D.pic = pic, D.pic_w = ow, D.pic_h = oh;
     vkCmdBlitImage(cb, shown, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     full_barrier(cb);
     if (dst != t) vk_dlaa_swap_img = t->img, vk_dlaa_swap_view = e->out_view;   // the scaling draw reads DLSS's picture
@@ -1909,7 +2479,7 @@ evaluated:
             D.hl_pic_addr = D.hl_pic ? D.hl_pic->addr : 0;
             D.hl_eval_w = ow, D.hl_eval_h = oh;
         } else {
-            hudless(cb, e->out, ow, oh);
+            hudless(cb, pic, ow, oh);
             D.hl_early++, D.hl_ow = ow, D.hl_oh = oh;
             hudless_log();
         }
@@ -1932,6 +2502,8 @@ evaluated:
                (unsigned long long)D.mv_frames, (unsigned long long)D.masked, (unsigned long long)D.mv_none,
                (unsigned long long)D.holds, (unsigned long long)D.why[0], (unsigned long long)D.why[1],
                (unsigned long long)D.why[2], (unsigned long long)R.made, (unsigned long long)R.missed);
+    D.fails = 0;   // the next failure has its tries anew (dl_pause)
+    return 1;
 }
 
 // The HUD-less picture (vk_dlaa_fg_hudless): the game's picture before its HUD (hudless_at_pass; DLSS's output where
@@ -2088,7 +2660,7 @@ static void hudless_at_pass(VkExec *ex) {
     D.hl_wait = 0;
     // without the picture found, the upscaler's own output, only where it has the size the copy is taken at
     VkImage src = pic ? c->image : D.hl_pic ? D.hl_pic_image
-                : D.last && D.hl_eval_w == D.hl_ow && D.hl_eval_h == D.hl_oh ? D.last->out : VK_NULL_HANDLE;
+                : D.last && D.pic && D.hl_eval_w == D.hl_ow && D.hl_eval_h == D.hl_oh ? D.pic : VK_NULL_HANDLE;
     if (!src) return;
     vk_exec_par_join();
     vk_exec_barrier(ex);   // the dispatches that wrote the picture are done (no pass is open here)
@@ -2101,10 +2673,180 @@ static void hudless_at_pass(VkExec *ex) {
     hudless_log();
 }
 
+// DLAA's picture past the game's anti-aliasing and scaler (REKARINA_DLAA_PAST_SCALER=1; off by default until the
+// pictures are chosen). In DLAA DLSS runs in place right before the game's post chain first reads the light target
+// (vk_dlaa_dispatch), and the chain then still runs on DLSS's picture: the game's anti-aliasing (three dispatches: edges,
+// blend weights, the blend into another picture of the scene's size) and its scaler's network (one dispatch, at the
+// picture's own size in DLAA), which sharpens it. In the upscaling modes DLSS takes that dispatch's place. Here the
+// scaler's dispatch is known by its compute shader: the one of the last dispatch, after DLSS ran in the frame before
+// and before the HUD's pass (the first render pass into that dispatch's picture) or the window copy, that wrote a colour
+// picture of the scene's size other than the light target. That dispatch is not run and DLSS's picture (sharpened, where
+// the upscalers' sharpness asks) is copied into its image instead, so the HUD is drawn over DLSS's picture as the game
+// drew it over its scaler's. Until the shader is known, and in a frame where it does not come, the chain runs as before:
+// DLSS's picture went into the light target first in any case.
+static int past_on(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("DLAA_PAST_SCALER", "0");
+    return on;
+}
+
+static const VkTexImage *past_seen_img;   // the picture of the frame's last such dispatch so far (past_scaler)
+
+static int past_scaler(VkExec *ex, const GfxShader *cs) {   // 1: the dispatch is replaced
+    const GfxShaderRes *r;
+    int n = gfx_shader_resources(cs, GFX_RES_IMG, &r);
+    const VkTexImage *out = NULL;
+    vk_texture_lock();
+    for (int i = 0; i < n && !out; i++) {
+        if (r[i].slot < 0 || r[i].slot >= 32) continue;
+        uint64_t h = ex->img[5][r[i].slot];   // the compute stage's images (NVN_STAGE_CS)
+        const VkTexImage *img = h ? vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL) : NULL;
+        if (img && img->image && (img->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && img != D.color.img &&
+            scene_color(img->format) && img->width == D.pic_w && img->height == D.pic_h)
+            out = img;
+    }
+    int take = out && cs == D.past_cs;
+    if (take) vk_texture_storage_bound_locked(out);   // the picture is written here, as the dispatch would have
+    vk_texture_unlock();
+    if (!out) return 0;
+    D.past_seen = cs, past_seen_img = out;
+    if (!take) return 0;
+    vk_exec_par_join();
+    vk_exec_pass_end(ex);
+    vk_exec_barrier(ex);
+    VkCommandBuffer cb = ex->cb;
+    full_barrier(cb);
+    VkImageBlit b = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .srcOffsets = {{0, 0, 0}, {(int32_t)D.pic_w, (int32_t)D.pic_h, 1}},
+                     .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .dstOffsets = {{0, 0, 0}, {(int32_t)D.pic_w, (int32_t)D.pic_h, 1}}};
+    vkCmdBlitImage(cb, D.pic, VK_IMAGE_LAYOUT_GENERAL, out->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+    full_barrier(cb);
+    ex->recorded += 3;
+    D.past_wait = 0;
+    if (!D.past_done++)
+        rt_log("dlaa: DLAA's picture goes past the game's anti-aliasing and scaler: their last dispatch (picture %llx %ux%u "
+               "format %d) takes it in its place", (unsigned long long)out->addr, out->width, out->height, (int)out->format);
+    return 1;
+}
+
+// A render pass while DLAA's picture waits for the scaler's dispatch: the HUD's pass into the last dispatch's picture,
+// or the window copy, ends the wait for this frame.
+static void past_pass(VkExec *ex) {
+    const VkExecTarget *c = &ex->color[0];
+    if (ex->pass_ncolor < 1 || !c->image) return;
+    if ((past_seen_img && c->img == past_seen_img) || (ex->pass_ncolor == 1 && !ex->depth.image && output_target(c->format)))
+        D.past_wait = 0;
+}
+
+// The game's scaler without DLSS / DLAA / FSR (REKARINA_PLAIN_SCALER=1, live; off by default until the pictures are
+// chosen). With no upscaler the game's own post chain runs as on the console: its anti-aliasing (three dispatches),
+// then its scaler's network (one dispatch), which on the console enlarges a 1920x1080 scene and sharpens as it does,
+// and here runs on a scene of the picture's own size, where all it adds is that sharpening: halos on hair and leaves
+// (a player's shot), the mean luma step between neighbours about 1.7 times the 3D drawn at twice the size and averaged
+// down, and the Sharpness row could not take it back. Here the scaler's dispatch is not run: its input (the
+// anti-aliased picture) is copied into its output, enlarged by EASU where the scene is smaller than the picture, and
+// sharpened by RCAS at the Sharpness row (vk_fsr.c vk_fsr_plain), so the row reaches the picture with no upscaler too,
+// before the HUD as the upscalers' sharpening. The dispatch is known as DLAA's (past_scaler): the scene's last pass with
+// its depth arms the frame (the composite), and the scaler is the shader of the frame before's last dispatch after it
+// that wrote a picture of the scene's size or larger, before the HUD's pass or the window copy. Its input is the image
+// of the composite's size and the scene's colour format it samples.
+static struct {
+    int on;                          // the setting this frame (vk_dlaa_frame)
+    const VkTexImage *comp;          // this frame's composite
+    uint32_t w, h;
+    int wait;                        // after the composite, before the HUD's pass: the scaler may come
+    const GfxShader *cs, *seen;      // the scaler's shader (learnt), this frame's last candidate
+    const VkTexImage *seen_img;
+    uint64_t done, frames;           // frames whose scaler was replaced / frames with a composite
+} PL;
+
+static void plain_pass(VkExec *ex) {
+    const VkExecTarget *c = &ex->color[0], *z = &ex->depth;
+    if (ex->pass_ncolor == 1 && c->img && c->image && scene_color(c->format) && z->image && z->format == VK_FORMAT_D32_SFLOAT &&
+        c->width == z->width && c->height == z->height && c->width >= DLAA_SCENE_MIN_W && c->samples <= 1 && !c->is3d) {
+        if (!PL.wait) PL.frames++;
+        PL.comp = c->img, PL.w = c->width, PL.h = c->height, PL.wait = 1, PL.seen = NULL, PL.seen_img = NULL;
+        return;
+    }
+    if (!PL.wait || ex->pass_ncolor < 1 || !c->image) return;
+    if ((PL.seen_img && c->img == PL.seen_img) || (ex->pass_ncolor == 1 && !z->image && output_target(c->format)))
+        PL.wait = 0;   // the HUD's pass, or the window copy
+}
+
+static int plain_dispatch(VkExec *ex, const GfxShader *cs) {   // 1: the dispatch is replaced
+    const GfxShaderRes *r;
+    int n = gfx_shader_resources(cs, GFX_RES_IMG, &r);
+    const VkTexImage *out = NULL, *in = NULL;
+    VkFormat in_fmt = VK_FORMAT_UNDEFINED;   // the format the scaler samples its input through
+    vk_texture_lock();
+    for (int i = 0; i < n && !out; i++) {
+        if (r[i].slot < 0 || r[i].slot >= 32) continue;
+        uint64_t h = ex->img[5][r[i].slot];
+        const VkTexImage *img = h ? vk_texture_by_id_locked((int)(h & 0xfffff), NULL, NULL) : NULL;
+        if (img && img->image && (img->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && img != PL.comp && scene_color(img->format) &&
+            img->width >= PL.w && img->height >= PL.h)
+            out = img;
+    }
+    int take = out && cs == PL.cs;
+    if (take) {   // its input: the picture of the composite's size it samples
+        int nt = gfx_shader_resources(cs, GFX_RES_TEX, &r);
+        for (int i = 0; i < nt && !in; i++) {
+            if (r[i].slot < 0 || r[i].slot >= 128) continue;
+            uint64_t h = ex->tex[5][r[i].slot];
+            view_t v;
+            int hv = 0;
+            const VkTexImage *img = h ? vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv) : NULL;
+            if (img && img->image && img != out && (img->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && scene_color(img->format) &&
+                img->width == PL.w && img->height == PL.h) {
+                TexVkFormat tf;
+                in = img, in_fmt = hv && v.set_format && tex_vk_format(v.format, &tf) ? tf.vk : img->format;
+            }
+        }
+        // The anti-aliasing writes the square roots of the light as RGB9E5 words (docs/oot-xlate.md, "integer image
+        // views"), which the scaler samples through an E5B9G9R9 view: the one input the square pass understands
+        static int told;
+        if (in && in_fmt != VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 && !told++)
+            rt_log("dlaa: the game's scaler samples its input as format %d, not the shared-exponent picture the plain "
+                   "scaling reads: the scaler stays", (int)in_fmt);
+        if (in && in_fmt != VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) in = NULL;
+        if (in) vk_texture_storage_bound_locked(out);   // the picture is written here, as the dispatch would have
+    }
+    vk_texture_unlock();
+    if (!out) return 0;
+    PL.seen = cs, PL.seen_img = out;
+    if (!take || !in) return 0;
+    vk_exec_par_join();
+    vk_exec_pass_end(ex);
+    vk_exec_barrier(ex);
+    VkCommandBuffer cb = ex->cb;
+    full_barrier(cb);
+    int s = cfg_int("REKARINA_SHARPNESS");
+    VkImageView iv = vk_exec_target_view(in, in_fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1, 0);
+    if (!iv || !vk_fsr_plain(cb, iv, in->width, in->height, out->image, out->width, out->height, s)) {
+        PL.on = 0;   // no pipeline or view: the scaler runs (this run, until the setting changes)
+        return 0;
+    }
+    full_barrier(cb);
+    ex->recorded += 6;
+    vk_exec_draw_new_cb();   // RCAS bound a pipeline and descriptors of its own: the next draw binds everything again
+    PL.wait = 0;
+    if (!PL.done++) {
+        const uint8_t *iid = gfx_shader_input_id(cs);
+        rt_log("dlaa: the game's scaler (compute program %02x%02x%02x%02x%02x%02x%02x%02x) replaced by a plain scaling: "
+               "%ux%u read as format %d -> %ux%u format %d, sharpened at the Sharpness row (%d %%)", iid[0], iid[1], iid[2],
+               iid[3], iid[4], iid[5], iid[6], iid[7], in->width, in->height, (int)in_fmt, out->width, out->height,
+               (int)out->format, s);
+    }
+    return 1;
+}
+
 static void vk_dlaa_pass_(VkExec *ex);
 void vk_dlaa_pass(VkExec *ex) {
     int armed0 = D.armed, done0 = D.done, ended0 = D.ended;
     if (D.hl_wait) hudless_at_pass(ex);
+    if (D.past_wait) past_pass(ex);
+    if (PL.on && !dl_active()) plain_pass(ex);
     vk_dlaa_pass_(ex);
     if (vk_dlaa_pathlog()) {
         const VkExecTarget *c = &ex->color[0], *z = &ex->depth;
@@ -2130,6 +2872,8 @@ int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs) {
     static int on = -1;
     if (on < 0) on = rt_knob("DLAA_AT_DISPATCH", "1");
     if (D.hl_wait && cs) hudless_track(ex, cs);   // after the evaluation: the picture the HUD-less copy is taken of
+    if (D.past_wait && cs && dl_active() && past_scaler(ex, cs)) return 1;   // DLAA's picture in place of the game's scaler's
+    if (PL.on && PL.wait && cs && !dl_active() && plain_dispatch(ex, cs)) return 1;   // no upscaler: a plain scaling
     if (!on || !dl_active() || D.done || !D.armed || deferred || !cs) return 0;
     const GfxShaderRes *r;
     if (!res_dlss_upscales()) {
@@ -2149,7 +2893,10 @@ int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs) {
         if (!reads) return 0;
         vk_exec_pass_end(ex);
         D.ended = D.done = 1, D.up = 0, D.at_dispatch++;
-        D.hl_later = 1, evaluate(ex, NULL), D.hl_later = 0;
+        D.hl_later = 1;
+        int wrote = evaluate(ex, NULL);
+        D.hl_later = 0;
+        if (wrote && past_on() && D.pic) D.past_wait = 1, past_seen_img = NULL;   // past_scaler
         return 0;
     }
     int n = gfx_shader_resources(cs, GFX_RES_IMG, &r);
@@ -2178,8 +2925,10 @@ int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs) {
         rt_log("PATHLOG   DLSS at the scaling dispatch: storage %llx %ux%u vkfmt %d, light %llx %ux%u", (unsigned long long)out->addr,
                out->width, out->height, (int)out->format, D.color.img ? (unsigned long long)D.color.img->addr : 0ull, D.color.width,
                D.color.height);
-    D.hl_later = 1, evaluate(ex, &dst), D.hl_later = 0;
-    return 1;
+    D.hl_later = 1;
+    int wrote = evaluate(ex, &dst);
+    D.hl_later = 0;
+    return wrote;   // nothing written (dl_pause): the game's own dispatch scales this frame
 }
 
 static void vk_dlaa_pass_(VkExec *ex) {
@@ -2232,7 +2981,16 @@ static void vk_dlaa_pass_(VkExec *ex) {
         if (one && c->width > D.color.width && c->height > D.color.height) {
             D.ended = D.done = D.up = 1;
             D.at_pass++;
-            evaluate(ex, c);
+            VkExecTarget sub = *c;
+#ifdef GAME_NS2
+            // Handheld (REKARINA_OPERATION_MODE=handheld): the pause screen's scene goes straight into the 2560x1440
+            // window target, whose top left 3/4 is the picture the present shows (nvn_api_obj.c). DLSS made the whole
+            // target from a 1920x1080 scene: 1.8 times the pixels for nothing on a laptop's RTX 3050 (41-54 ms a frame,
+            // 20 fps in the menu, a tester's log, rc.12), and the shown quarter was the scene's top left enlarged.
+            if (ov_handheld() && c->width * 3 / 4 >= D.color.width && c->height * 3 / 4 >= D.color.height)
+                sub.width = c->width * 3 / 4, sub.height = c->height * 3 / 4;
+#endif
+            evaluate(ex, &sub);
         } else if (one && output_target(c->format) && c->width == D.color.width &&
                    c->height == D.color.height) {
             D.ended = D.done = 1;
@@ -2260,10 +3018,13 @@ static void vk_dlaa_pass_(VkExec *ex) {
 // pixel and its picture goes soft within a few frames, and sharp again at the next camera motion. The present sharpens
 // DLSS's picture on every frame (vk_fsr.c), standing or not: RCAS's limiter narrows that difference from 5.5x to 1.7x.
 // Following the camera instead switched the sharpening on and off through a dialogue, which showed as flicker.
+// With the upscalers' own sharpness set (vk_dlaa_up_sharpness) DLSS's picture is sharpened before the HUD instead
+// (sharpen_out), and the present leaves it alone.
 int vk_dlaa_sharpens(void) {
     static int on = -1;
     if (on < 0) on = rt_knob("DLAA_SHARPEN", "1");
-    return on && dl_active() && !fsr3() && !fsr1();   // FSR 1 runs its own RCAS (vk_fsr_scene)
+    // FSR 1 runs its own RCAS (vk_fsr_scene); past the game's scaler sharpen_out does (out_sharpness)
+    return on && dl_active() && !fsr3() && !fsr1() && vk_dlaa_up_sharpness() < 0 && !past_on();
 }
 
 // The first DLSS feature of a process costs seconds, the model loading and its shaders compiling, and it fell into the
@@ -2333,8 +3094,57 @@ static void dlss_mode(void) {
         res_dlss_mode(m);
         bias_on = -1;
     }
+    {   // DEBUG-UPSHARPCYCLE: REKARINA_UPSCALER_SHARPNESS_CYCLE (or REKARINA_SHARPNESS_CYCLE, the Sharpness row's)
+        // =<v1>,<v2>,...:<presents> steps that sharpness through the values, each for that many presents (one camera,
+        // several values in one run)
+        static struct { const char *knob, *key; int nv, vals[8], cur; unsigned per; } cy[2] = {
+            {"REKARINA_UPSCALER_SHARPNESS_CYCLE", "REKARINA_UPSCALER_SHARPNESS", -1, {0}, -1, 0},
+            {"REKARINA_SHARPNESS_CYCLE", "REKARINA_SHARPNESS", -1, {0}, -1, 0}};
+        uint64_t presents = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);   // the frame the shots log
+        for (int k = 0; k < 2; k++) {
+            if (cy[k].nv < 0) {
+                cy[k].nv = 0;
+                const char *e = cfg_get(cy[k].knob), *colon = e ? strchr(e, ':') : NULL;
+                for (const char *p = e; colon && p < colon && cy[k].nv < 8; p++) {
+                    cy[k].vals[cy[k].nv++] = atoi(p);
+                    while (p < colon && *p != ',') p++;
+                }
+                cy[k].per = colon ? (unsigned)atoi(colon + 1) : 0;
+                if (!cy[k].per) cy[k].nv = 0;
+            }
+            if (!cy[k].nv) continue;
+            int want = cy[k].vals[(presents / cy[k].per) % (unsigned)cy[k].nv];
+            if (want == cy[k].cur) continue;
+            char v[16];
+            snprintf(v, sizeof v, "%d", cy[k].cur = want);
+            cfg_set(cy[k].key, v);
+            rt_log("dlaa: test cycle: %s %d from frame %llu", cy[k].key, want, (unsigned long long)presents);
+        }
+    }
+    // The texture bias. REKARINA_DLSS_BIAS_FOLLOW=1 (a test): the upscaling modes' extra level below log2(render /
+    // output), NVIDIA's -1, is taken by the upscalers' sharpness (the Sharpness row's at auto) in quarter levels: none at
+    // 0 %, all of it at 100 %.
     int b = dl_active();
-    if (b != bias_on) bias_on = b, vk_sampler_dlss_bias(b ? (fsr1() ? fsr1_bias() : res_dlss_lod_bias()) : 0.0f);
+    static float bias_now = 0.0f;
+    float bias = 0.0f;
+    if (b && fsr1()) bias = fsr1_bias();
+    else if (b) {
+        static int follow = -1;
+        if (follow < 0) follow = rt_knob("DLSS_BIAS_FOLLOW", "0");
+        int up = vk_dlaa_up_sharpness();
+        float share = !follow ? 1.0f : (float)(up >= 0 ? up : cfg_int("REKARINA_SHARPNESS")) / 100.0f;
+        bias = res_dlss_lod_bias_share(share < 0 ? 0.0f : share > 1 ? 1.0f : share);
+        if (follow) bias = roundf(bias * 4.0f) / 4.0f;
+        // DEBUG-DLAABIAS: REKARINA_DLAA_BIAS=<levels>: a texture bias in DLAA too, where log2(render / output) is 0 and
+        // the extra level of the upscaling modes is not taken (the 3D drawn at twice the size samples one level finer)
+        static float dlaa_bias = 1e9f;
+        if (dlaa_bias > 1e8f) { const char *e = cfg_get("REKARINA_DLAA_BIAS"); dlaa_bias = e && *e ? (float)atof(e) : 0.0f; }
+        if (!res_dlss_upscales()) bias += dlaa_bias;
+    }
+    if (b != bias_on || bias != bias_now) {
+        if (b == bias_on && bias != bias_now) rt_log("dlaa: texture bias %.2f with the sharpness", bias);
+        bias_on = b, bias_now = bias, vk_sampler_dlss_bias(bias);
+    }
     // The sharpness slider below its default (80 %) takes back the game's own texture sharpening as well, all of it at
     // 0 % (vk_sampler_sharpness): at a native picture no RCAS runs, and 0 % still showed the game's sharp textures.
     // At the default and above the game's textures stay as they are.
@@ -2381,6 +3191,16 @@ void vk_dlaa_frame(void) {
     vk_dlaa_swap_img = NULL, vk_dlaa_swap_view = VK_NULL_HANDLE;
     dlss_mode();
     preset_check();
+    // the game's scaler with no upscaler (plain_dispatch): the frame's last candidate is the scaler from now on
+    if (PL.seen && PL.seen != PL.cs) PL.cs = PL.seen;
+    PL.wait = 0, PL.seen = NULL, PL.seen_img = NULL, PL.comp = NULL;
+    PL.on = cfg_bool("REKARINA_PLAIN_SCALER");
+    if (PL.on && (PL.frames == 300 || (PL.frames && PL.frames % 18000 == 0))) {
+        static uint64_t told;
+        if (told != PL.frames)
+            told = PL.frames, rt_log("dlaa: the game's scaler replaced by a plain scaling in %llu of %llu frames with a scene",
+                                     (unsigned long long)PL.done, (unsigned long long)PL.frames);
+    }
     int on = N.available && cfg_bool("REKARINA_DLAA");
     if (on != D.on) {
         rt_log("dlaa: %s", on ? "on" : "off");
@@ -2388,11 +3208,47 @@ void vk_dlaa_frame(void) {
         // either way the next DLAA frame starts a new history from an unjittered frame
         D.reset = 1, D.cam_prev_ok = 0, D.jit_ok = D.jit_used = D.armed = D.done = D.gbuf = D.ended = D.up = 0;
         D.hold = 0;
+        D.paused = 0, D.fails = 0, D.pause_final = 0;   // switched on again: tried at once (dl_pause)
+        D.past_wait = 0, D.past_seen = NULL, past_seen_img = NULL;
         return;
     }
     if (D.hl_wait) D.hl_missed++, D.hl_wait = 0;   // no pass of the HUD or the window copy came: no HUD-less picture
     D.hl_pic = NULL, D.hl_pic_image = VK_NULL_HANDLE, D.hl_pic_addr = 0;
+    // DLAA past the game's scaler (past_scaler): the frame's last dispatch of a picture is the scaler's from now on
+    if (D.past_seen && D.past_seen != D.past_cs) {
+        if (D.past_cs) D.past_missed++;
+        D.past_cs = D.past_seen;
+    }
+    if (D.past_wait) D.past_missed++, D.past_wait = 0;
+    D.past_seen = NULL, past_seen_img = NULL;
+    if (past_on() && (D.past_done == 300 || (D.past_done && D.past_done % 18000 == 0))) {
+        static uint64_t told;
+        if (told != D.past_done)
+            told = D.past_done, rt_log("dlaa: %llu frames past the game's scaler, %llu evaluated frames not",
+                                       (unsigned long long)D.past_done, (unsigned long long)D.past_missed);
+    }
+    if (D.paused && D.on && !D.failed) {   // a failed creation's pause (dl_pause)
+        dl_resume_check();
+        return;
+    }
     if (!dl_active()) return;
+    if (__builtin_expect(reload_mode() > 0, 0)) {   // DEBUG-DLSSRELOAD
+        static int was;
+        int no_scene = perf_scene_frames_ago() >= 30;   // a loading screen (vk_texture.c)
+        if (no_scene && !was) {
+            int n = 0;
+            for (int i = 0; i < 5; i++)
+                if (D.sizes[i].out || D.sizes[i].feat) free_size(&D.sizes[i]), n++;   // waits for the GPU first
+            D.last = NULL, D.early_full = 0, D.fails = 0;
+            static int reloads;
+            rt_log("dlaa: DEBUG-DLSSRELOAD: a loading screen: %d sizes freed (reload %d)", n, ++reloads);
+        }
+        if (!no_scene && was && reload_mode() == 3 && !reload_refused) {   // =3: the scene's creation 6 s into it
+            D.paused = 1, D.pause_load = 0, D.pause_until_ns = plat_now_ns() + 6000000000ull;
+            rt_log("dlaa: DEBUG-DLSSRELOAD: the scene's DLSS is made 6 s into it");
+        }
+        was = no_scene;
+    }
     if (!D.done) D.frames_missed++;
     if (D.jit_used && !D.done) D.hold = 60, D.holds++;   // jittered but not resolved: that frame shook
     else if (D.hold) D.hold--;

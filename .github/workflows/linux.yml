@@ -1,7 +1,7 @@
 name: Linux checks
 
-# What can run without game files: the content guard, the platform audit, the platform layer's tests and the installer's
-# unit tests. The container is Fedora because Ubuntu's runner image has no SDL3 headers (runtime/platform/linux.c).
+# What can run without game files: the content guard, the platform audit, the platform layer's tests, the defaults by
+# the PC and the installer's unit tests. The container is Fedora because Ubuntu's runner image has no SDL3 headers (runtime/platform/linux.c).
 on:
   push:
   pull_request:
@@ -22,6 +22,11 @@ jobs:
           clang -O1 tests/mem_backed_check.c runtime/platform/linux.c runtime/platform/common.c -Iruntime/platform \
               $(pkg-config --cflags --libs sdl3) -lpthread -ldl -o build/mem_backed_check
           build/mem_backed_check
+      - name: The defaults by the PC (runtime/hw_policy.c) on made-up PCs
+        run: |
+          mkdir -p build
+          clang -O1 -Iruntime tests/hw_policy_check.c runtime/hw_policy.c -o build/hw_policy_check
+          build/hw_policy_check
       - name: Installer unit tests
         run: |
           pip install -r tools/requirements-installer.txt

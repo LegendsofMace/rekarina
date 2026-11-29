@@ -14,6 +14,7 @@
 #include "input_map.h"
 #include "input_wsys.h"
 #include "nvn_api.h"
+#include "platform/platform.h"
 #include "ui/menu.h"
 #include "vk.h"
 
@@ -105,6 +106,96 @@ static int mouse_raw(void) {
     }
     return (int)r;
 }
+// The mouse's report rate as the window thread sees it (one WM_INPUT a report, and a WM_MOUSEMOVE beside it): a mouse
+// polled at 4 or 8 kHz sends that many a second while it moves. A player saw 60 fps fall to 40 while moving a high-DPI
+// mouse; the log names each new highest rate (from 1,000 a second up, doubling), so his log says what his mouse sends.
+// Window thread only: no locking.
+static void mouse_rate_note(void) {
+    static ULONGLONG second;
+    static unsigned count, logged = 500;
+    ULONGLONG now = GetTickCount64();
+    if (now - second >= 1000) {
+        if (count >= logged * 2)
+            logged = count, rt_log("input: the mouse sent %u raw reports in a second (the window thread handles each)", count);
+        second = now, count = 0;
+    }
+    count++;
+}
+
+// Key state (REKARINA_KEY_STATE, default window; read once). window: the window thread keeps which keys and mouse
+// buttons are held from WM_INPUT (raw keyboard and mouse), and ikb_down reads that table. async: every read asks
+// GetAsyncKeyState, as before 2026-11-28. The game reads the pad about twice a frame on its job threads, and each read
+// asked about all 108 keys: 48 us on the 9700X, and 200-320 us while a mouse sent 8,000 reports a second (the system
+// handles every report under the same lock; measured with injected zero moves, scratch\n28\mb\flood.c). A player saw
+// 60 fps fall to 40 while moving a high-DPI mouse. The table is cleared when the window loses the focus and filled from
+// GetAsyncKeyState when it gets it back (a key held through Alt+Tab reads as held, as before). Under Wine the
+// async reads stay. If keys come as WM_KEYDOWN but never as raw input, the reads go back to async (logged).
+static int key_src = -1;                    // 1 the window table, 0 GetAsyncKeyState
+static volatile uint8_t key_held[256];      // virtual key -> 1 while held (window thread writes, any thread reads)
+static unsigned legacy_downs, raw_downs;    // window thread: WM_KEYDOWNs and raw key presses seen
+static int key_source(void) {
+    if (key_src < 0) {
+        const char *e = cfg_get("REKARINA_KEY_STATE");
+        key_src = !(e && !strcmp(e, "async")) && !plat_is_wine();
+    }
+    return key_src;
+}
+static void keys_clear(void) { memset((void *)key_held, 0, sizeof key_held); }
+static void keys_seed(void) {
+    for (int vk = 1; vk < 256; vk++) key_held[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
+// A release the window never saw (a switch to the secure desktop by Ctrl+Alt+Del, the lock screen): every IDLE_TICK_MS
+// the keys the table holds are asked once more and dropped when no longer down. Only held keys are asked: none or a
+// few calls. Window thread.
+static void keys_reconcile(void) {
+    for (int vk = 1; vk < 256; vk++)
+        if (key_held[vk] && !(GetAsyncKeyState(vk) & 0x8000)) key_held[vk] = 0;
+}
+// The numeric keypad by scan code (no E0 prefix): its digit with Num Lock on, its navigation key with it off, as
+// GetAsyncKeyState reports them. A release clears both, so a Num Lock change while a key is held leaves nothing held.
+static int numpad_vk(int sc, int num) {
+    static const uint8_t dig[0x54] = {[0x47] = VK_NUMPAD7, [0x48] = VK_NUMPAD8, [0x49] = VK_NUMPAD9, [0x4B] = VK_NUMPAD4,
+                                      [0x4C] = VK_NUMPAD5, [0x4D] = VK_NUMPAD6, [0x4F] = VK_NUMPAD1, [0x50] = VK_NUMPAD2,
+                                      [0x51] = VK_NUMPAD3, [0x52] = VK_NUMPAD0, [0x53] = VK_DECIMAL};
+    static const uint8_t nav[0x54] = {[0x47] = VK_HOME, [0x48] = VK_UP, [0x49] = VK_PRIOR, [0x4B] = VK_LEFT,
+                                      [0x4C] = VK_CLEAR, [0x4D] = VK_RIGHT, [0x4F] = VK_END, [0x50] = VK_DOWN,
+                                      [0x51] = VK_NEXT, [0x52] = VK_INSERT, [0x53] = VK_DELETE};
+    if (sc < 0x47 || sc > 0x53 || !dig[sc]) return 0;
+    return num ? dig[sc] : nav[sc];
+}
+
+// A raw keyboard report: the left and right Shift, Ctrl and Alt by their scan code and E0 prefix (VKey says only
+// VK_SHIFT, VK_CONTROL, VK_MENU); the shift that an E0 prefix carries is the fake one Windows adds around the
+// navigation keys with Num Lock on, not a key. Window thread.
+static void key_raw(const RAWKEYBOARD *k) {
+    int vk = k->VKey, up = (k->Flags & RI_KEY_BREAK) != 0, e0 = (k->Flags & RI_KEY_E0) != 0;
+    if (vk <= 0 || vk >= 255 || (k->Flags & RI_KEY_E1)) return;   // E1: the Pause key's sequence, no bindable key
+    if (!e0 && numpad_vk(k->MakeCode, 1)) {
+        if (up) key_held[numpad_vk(k->MakeCode, 1)] = key_held[numpad_vk(k->MakeCode, 0)] = 0;
+        else key_held[numpad_vk(k->MakeCode, GetKeyState(VK_NUMLOCK) & 1)] = 1, raw_downs++;
+        return;
+    }
+    if (vk == VK_SHIFT) {
+        if (e0) return;
+        vk = k->MakeCode == 0x36 ? VK_RSHIFT : VK_LSHIFT;
+    } else if (vk == VK_CONTROL) vk = e0 ? VK_RCONTROL : VK_LCONTROL;
+    else if (vk == VK_MENU) vk = e0 ? VK_RMENU : VK_LMENU;
+    key_held[vk] = (uint8_t)!up;
+    if (!up) raw_downs++;
+}
+// The mouse buttons of a raw mouse report (the physical buttons, as GetAsyncKeyState reads them).
+static void buttons_raw(USHORT f) {
+    static const struct { USHORT down, up; int vk; } b[] = {
+        {RI_MOUSE_BUTTON_1_DOWN, RI_MOUSE_BUTTON_1_UP, VK_LBUTTON}, {RI_MOUSE_BUTTON_2_DOWN, RI_MOUSE_BUTTON_2_UP, VK_RBUTTON},
+        {RI_MOUSE_BUTTON_3_DOWN, RI_MOUSE_BUTTON_3_UP, VK_MBUTTON}, {RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, VK_XBUTTON1},
+        {RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP, VK_XBUTTON2},
+    };
+    for (size_t i = 0; i < sizeof b / sizeof *b; i++) {
+        if (f & b[i].down) key_held[b[i].vk] = 1;
+        if (f & b[i].up) key_held[b[i].vk] = 0;
+    }
+}
+
 // Bits: CUR_REL, Esc or activation by a click on the title bar or border: until a client click; CUR_ESC, set with CUR_REL
 // by Esc (not when it was already set): closing the menu gives the capture back. One word, changed by one CAS.
 enum { CUR_REL = 1, CUR_ESC = 2 };
@@ -167,6 +258,11 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_CREATE: {
         RAWINPUTDEVICE rid = {.usUsagePage = 1, .usUsage = 2, .dwFlags = 0, .hwndTarget = h};   // generic mouse
         if (!RegisterRawInputDevices(&rid, 1, sizeof rid)) rt_log("input: raw mouse registration failed (%lu)", GetLastError());
+        if (key_source()) {
+            RAWINPUTDEVICE kb = {.usUsagePage = 1, .usUsage = 6, .dwFlags = 0, .hwndTarget = h};   // keyboard
+            if (RegisterRawInputDevices(&kb, 1, sizeof kb)) rt_log("input: key state from the window thread (raw input)");
+            else key_src = 0, rt_log("input: raw keyboard registration failed (%lu): keys read by GetAsyncKeyState", GetLastError());
+        }
         idle_since = GetTickCount64();
         SetTimer(h, IDLE_TIMER, IDLE_TICK_MS, NULL);
         break;
@@ -182,6 +278,7 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         break;
     case WM_TIMER:
         if (w != IDLE_TIMER) break;
+        if (key_src > 0) keys_reconcile();
         if (!idle_hidden && !cur_captured && idle_due()) {
             POINT p;
             int over = 0;
@@ -203,14 +300,21 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     case WM_INPUT: {
         RAWINPUT ri;
         UINT sz = sizeof ri;
-        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        if (GetRawInputData((HRAWINPUT)l, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) == (UINT)-1) break;
+        if (ri.header.dwType == RIM_TYPEKEYBOARD) {
+            if (key_src > 0) key_raw(&ri.data.keyboard);
+            break;
+        }
+        if (ri.header.dwType != RIM_TYPEMOUSE) break;
+        if (key_src > 0 && ri.data.mouse.usButtonFlags) buttons_raw(ri.data.mouse.usButtonFlags);
+        if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG x = ri.data.mouse.lLastX, y = ri.data.mouse.lLastY;
             InterlockedAdd(&mouse_travel, (x < 0 ? -x : x) + (y < 0 ? -y : y));
             if (cur_captured && mouse_raw()) {
                 InterlockedAdd(&mouse_dx, x);
                 InterlockedAdd(&mouse_dy, y);
             }
+            mouse_rate_note();
         }
         break;   // DefWindowProc must see WM_INPUT for cleanup
     }
@@ -222,6 +326,12 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         break;
     case WM_KEYDOWN:   // Esc is unbound in the game layout: it releases the cursor and opens the menu (menu_window_msg)
         if (w == VK_ESCAPE && !(cur_rel & CUR_REL)) { cur_rel_update(rel_esc); cursor_update(h); }
+        // keys that come as messages but never as raw input (some remapping tool or a compatibility layer): the table
+        // would stay empty, so the reads go back to GetAsyncKeyState
+        if (key_src > 0 && !(l & (1 << 30)) && ++legacy_downs >= 4 && !raw_downs) {
+            key_src = 0;
+            rt_log("input: %u key presses came without raw input: keys read by GetAsyncKeyState from now on", legacy_downs);
+        }
         break;
     case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:   // client area only; poll_merged drops the click
         if (cur_rel & CUR_REL) { cur_rel_update(rel_clear); cursor_update(h); }
@@ -231,10 +341,15 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         break;
     case WM_ACTIVATEAPP:
         if (!w) cur_rel_update(rel_clear);   // Alt+Tab back in captures again
+        if (key_src > 0) { if (w) keys_seed(); else keys_clear(); }
         InterlockedExchange(&cur_active, w != 0);
         cursor_update(h);
         break;
-    case WM_SETFOCUS: case WM_KILLFOCUS: case WM_SIZE: case WM_MOVE:
+    case WM_SETFOCUS: case WM_KILLFOCUS:
+        if (key_src > 0) { if (m == WM_SETFOCUS) keys_seed(); else keys_clear(); }
+        cursor_update(h);
+        break;
+    case WM_SIZE: case WM_MOVE:
         cursor_update(h);
         break;
     case WM_ENTERSIZEMOVE:
@@ -251,7 +366,10 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
     return 0;
 }
 
-static int key_down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+static int key_down(int vk) {
+    if (key_src > 0) return key_held[vk & 0xff] != 0;
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
 
 int input_flight_key(void) {
     HWND w = gfx_window_handle();

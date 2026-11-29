@@ -27,9 +27,13 @@ static _Atomic int newer;       // 1: `latest` names a release newer than this b
 static char latest[32];         // written before `newer` is set, never after
 
 // "1.0.1", "v1.0.1" or "1.0.1+abc" as three numbers; 0 when the text is not a version.
-static int version_parse(const char *s, int v[3]) {
+// v[0..2] the numbers, v[3] 1 for a release and 0 for a test build (a '-' after the numbers, "2.0.0-rc.1"), v[4]
+// the test build's last number: the launcher's order (installer/update.py version_key), so a test build comes before
+// the release it leads to and the release is news to a player who runs the test build.
+static int version_parse(const char *s, int v[5]) {
     if (*s == 'v' || *s == 'V') s++;
-    v[0] = v[1] = v[2] = 0;
+    v[0] = v[1] = v[2] = v[4] = 0;
+    v[3] = 1;
     for (int i = 0; i < 3; i++) {
         if (*s < '0' || *s > '9') return 0;
         char *end;
@@ -40,13 +44,24 @@ static int version_parse(const char *s, int v[3]) {
         if (*s != '.') break;
         s++;
     }
+    while (*s == '.' || (*s >= '0' && *s <= '9')) s++;   // a fourth number is not part of the order
+    if (*s == '-') {
+        v[3] = 0;
+        for (s++; *s && *s != '+'; s++) {   // the last number of the suffix: rc.2 -> 2, rc10 -> 10
+            if (*s < '0' || *s > '9') continue;
+            char *end;
+            long n = strtol(s, &end, 10);
+            v[4] = n < 0 || n > 100000 ? 0 : (int)n;
+            s = end - 1;
+        }
+    }
     return 1;
 }
 
 int update_version_newer(const char *candidate, const char *current) {
-    int a[3], b[3];
+    int a[5], b[5];
     if (!version_parse(candidate, a) || !version_parse(current, b)) return 0;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 5; i++)
         if (a[i] != b[i]) return a[i] > b[i];
     return 0;
 }

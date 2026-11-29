@@ -26,7 +26,9 @@ float cam_speed_wanted(void) {
     return (float)(v < 0.1 ? 0.1 : v > 3 ? 3 : v);
 }
 
-float cam_speed_applied(void) { return applied; }
+// OoT has no camera pack (applied stays 1): its stick camera speed goes through the patch set camspeed
+// (oot_options.c), whose factor the mouse camera's stick emulation is divided by in the same way (1 in TotK).
+float cam_speed_applied(void) { return applied * oot_camera_speed(); }
 
 static int u32_at(const uint8_t *p, size_t n, size_t off, uint32_t *v) {
     if (off > n || n - off < 4) return 0;

@@ -6,24 +6,31 @@
   var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   root.classList.add('js');
 
-  // ---- blocks rise into place the first time they are seen; the performance table fills its bars and counts up
-  function countUp(el) {
-    var m = /^(\d+)(.*)$/.exec(el.textContent);
-    if (!m) return;
-    var end = +m[1], tail = m[2], t0 = 0;
-    function step(t) {
-      if (!t0) t0 = t;
-      var k = Math.min(1, (t - t0) / 1100), e = 1 - Math.pow(1 - k, 3);
-      el.textContent = Math.round(end * e) + tail;
-      if (k < 1) requestAnimationFrame(step);
-    }
-    el.textContent = '0' + tail;
-    requestAnimationFrame(step);
+  // ---- the launcher's pages: a tab shows its picture. Without this file every picture is shown, one under another
+  var tabs = document.querySelectorAll('.tabs [role="tab"]');
+  function pick(tab) {
+    Array.prototype.forEach.call(tabs, function (t) {
+      var on = t === tab, view = document.getElementById(t.getAttribute('aria-controls'));
+      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      t.tabIndex = on ? 0 : -1;
+      if (view) view.classList.toggle('on', on);
+    });
   }
-  function show(el) {
-    el.classList.add('on');
-    if (!calm && el.classList.contains('perf')) Array.prototype.forEach.call(el.querySelectorAll('.c b'), countUp);
-  }
+  Array.prototype.forEach.call(tabs, function (tab, i) {
+    tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+    tab.addEventListener('click', function () { pick(tab); });
+    tab.addEventListener('keydown', function (e) {   // the arrows go from tab to tab, as in a tab list
+      var n = tabs.length, j = /^(ArrowDown|ArrowRight)$/.test(e.key) ? (i + 1) % n
+        : /^(ArrowUp|ArrowLeft)$/.test(e.key) ? (i + n - 1) % n : -1;
+      if (j < 0) return;
+      e.preventDefault();
+      tabs[j].focus();
+      pick(tabs[j]);
+    });
+  });
+
+  // ---- blocks rise into place the first time they are seen
+  function show(el) { el.classList.add('on'); }
   var blocks = document.querySelectorAll('.rv');
   if (calm || !('IntersectionObserver' in window)) {
     Array.prototype.forEach.call(blocks, function (el) { el.classList.add('on'); });

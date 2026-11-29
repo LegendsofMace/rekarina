@@ -9,7 +9,9 @@
 // PL_PAD: the frame's pad read (frame_start.c: the first nn::hid::GetNpadStates on any thread after the frame's update
 // start, else the newest before it); PL_UPD: the main thread's update start (its return from the hand-over of the frame
 // before, after any frame start hold).
-enum { PL_ACQ, PL_CALL, PL_RET, PL_FLIP, PL_GPU, PL_VIS, PL_BLIT, PL_GTS, PL_PAD, PL_UPD, PL_N };
+// PL_HAND: the game's handover (nvn_api_obj.c, the presenting thread's first submission after its present);
+// PL_SLOT: the display time the held present gave the frame (REKARINA_PRESENT_HOLD).
+enum { PL_ACQ, PL_CALL, PL_RET, PL_FLIP, PL_GPU, PL_VIS, PL_BLIT, PL_GTS, PL_PAD, PL_UPD, PL_HAND, PL_SLOT, PL_N };
 // Durations per frame in microseconds (frame_start.c): the hold before its update start, the main thread's waits from
 // its acquire to the next update start (the acquire's own and its kernel waits), its wait on the hand-over queue alone,
 // and the present's wait for the GPU (nvn_api_obj.c nvnQueuePresentTexture, the present sync).

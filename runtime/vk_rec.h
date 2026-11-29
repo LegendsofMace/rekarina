@@ -16,11 +16,18 @@
 #pragma once
 
 void rec_begin(VkCommandBuffer cb, uint64_t fence);   // the submitting thread, sub_lock held; fence: the part's value
+// rec_begin for a command buffer the caller has not begun: the recorder begins it (1); 0: the recorder is off or
+// REKARINA_REC_BEGIN=0, and the caller begins cb, records what goes first, then calls rec_begin.
+int rec_begin_new(VkCommandBuffer cb, uint64_t fence);
 void rec_end(void);                   // waits for the recorder; no-op when rec_begin did not start it
 // The end of part cb: the breadcrumb crumb (0: none, vk_crumbs.c), then vkEndCommandBuffer, both made by the recorder
 // when it records cb, and the wait for it (1); otherwise rec_end and the breadcrumb, and the caller ends cb (0).
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n);
 int rec_end_async(VkCommandBuffer cb, volatile int32_t *ended);   // the same end without the wait; *ended is set when done
+// The end of part cb where chunks of a draw stretch are chained behind it (vk_sync.c vk_sync_chain): made by the
+// recorder without a wait, its flag being the part's last one's (1); 0: the recorder does not record cb.
+int rec_chain_end(VkCommandBuffer cb);
+int rec_crumb(VkCommandBuffer cb, int kind, uint64_t n);   // vk_crumb through the recorder (1) or not its cb (0)
 void rec_drain(void);                 // waits until the recorder made every call queued so far
 void rec_stats_log(void);             // REKARINA_TRACE=perf: packets, bytes, drains and waits since the last call
 // REKARINA_REC_CHECK=1 (debug, recorder on): vk_memory.c reports each object it defers (destroy 0, stamped tl) or destroys

@@ -232,6 +232,13 @@ int mem_frozen(uint64_t a);                                // the 2 MiB region o
 void mem_thaw(uint64_t a, uint64_t n);                     // makes the frozen regions over [a, a+n) writable again;
                                                            // before a kernel write (file read) into guest memory
 void mem_freeze_stats(uint64_t *frozen, uint64_t *freezes, uint64_t *fault_thaws, uint64_t *other_thaws);
+void mem_cold_start(void);                                 // memory.c "Cold memory given back": its thread, once
+// vk_memory.c (memory.c has a weak 0): up to max pools that hold texture storage alone (no buffer object, never
+// imported) and that the texture code has not asked about for three 64-frame spans: their guest ranges.
+uint32_t vk_mem_cold_pools(uint64_t *lo, uint64_t *size, uint32_t max);
+void mem_heap_need(uint64_t a, uint64_t n);                // commits the heap's reserved regions over [a, a+n): before
+                                                           // the kernel reads a guest buffer (a file write from it)
+void mem_heap_commit(uint64_t *committed, uint64_t *size); // the heap's committed bytes and its size
 // GPU result watch (REKARINA_RESULT_WATCH=1, a diagnostic for running frames ahead of the GPU): the guest pages that hold a
 // result the GPU produces (counter reports, events) are made inaccessible when the replay records the command and
 // accessible again when the completion thread writes the value; the first access before that is logged with the
@@ -366,6 +373,10 @@ void kern_event_signal(uint32_t writable);
 void kern_bind_system_event(Cpu *c, uint64_t ev, int autoclear);   // guest thread only
 void kern_signal_system_event(uint64_t ev);                // any thread
 int kern_svc(Cpu *c, uint32_t imm);                        // thread/sync SVCs; 1 if handled
+enum { KERN_PAUSE_KEY = 1, KERN_PAUSE_BG = 2 };              // the reasons of a pause (kernel.c kern_pause_set)
+int kern_pause_set(int bit, int on);                         // 1: paused now (some reason left)
+int kern_pause_toggle(int bit);
+int kern_paused(void);
 uint64_t kern_now_ns(void);
 extern uint64_t rt_guest_start_ns;   // kern_now_ns when the guest started (boot.c), 0 before
 typedef struct { uint64_t svcs, threads, host_calls; } RtStats;
@@ -404,6 +415,7 @@ int res_heapdef_build(const void *in, size_t n, void **out, size_t *out_n);   //
 void res_heapdef_served(void);                             // romfs.c serves the grown table
 void res_init(void);                                       // after rt_patches_init: the patch page and the sets
 float res_dlss_lod_bias(void);                             // REKARINA_DLSS upscaling: texture LOD bias (<= 0)
+float res_dlss_lod_bias_share(float share);                // ... with share (0..1) of its extra level
 int res_dlss_upscales(void);                               // a DLSS mode that scales; 0: DLAA, scene = output
 int res_dlss_mode(const char *mode);                       // REKARINA_DLSS changed while running: new scene size
 int res_dlss_model_present(void);                          // the DLSS model file is beside the executable (or unknown)
@@ -414,7 +426,11 @@ void res_sizes(unsigned out[2], unsigned scene[2]);      // the output and scene
 int res_is_16x9(unsigned w, unsigned h);                   // within 1% of 16:9 (the test res_init and romfs.c share)
 int res_wants_wide_overlay(const unsigned out[2]);         // not 16:9 on a game version with the camera aspect patch
 void res_wanted(unsigned out[2]);                          // the output size REKARINA_OUTPUT_RES asks for
+double wide_fov_factor(void);                              // widescreen.c: the vertical angle's factor of a narrower picture
 void res_fov_live(void);                                   // REKARINA_FOV to the camera (set fov); on a settings change
+void oot_options_live(void);                               // OoT: text speed, stick camera speed (oot_options.c)
+void rt_exit_guard(const char *why);                       // an exit path began: the process ends within the grace (main.c)
+float oot_camera_speed(void);                              // OoT: the stick camera speed in effect, 1 while camspeed is off
 // ---- code patches (patches.c) and the frame step (frame_rate.c)
 void rt_patches_init(void);                                // after ldr_load: switches from the environment, the patch
                                                            // page committed; logs the sets

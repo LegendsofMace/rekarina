@@ -19,11 +19,12 @@
 #include "nvn_api.h"
 #include "vk.h"
 #include "report.h"
+#include "hw_policy.h"
 
 static PFN_vkCmdWriteBufferMarkerAMD write_marker;
 static VkBuffer buf;
 static VmaAllocation alloc;
-static volatile uint32_t *words;   // 0, 1: crumbs; 2, 3: pass marks
+static volatile uint32_t *words;   // 0, 1: crumbs; 2, 3: pass marks; 4, 5: draw marks (vk_exec_draw.c)
 
 // Pass marks (below)
 int vk_pass_marks_on;
@@ -33,7 +34,7 @@ static void pass_marks_init(VkCtx *c);
 
 static void buffer_init(VkCtx *c) {
     write_marker = (PFN_vkCmdWriteBufferMarkerAMD)vkGetDeviceProcAddr(c->device, "vkCmdWriteBufferMarkerAMD");
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 16,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 32,
                              .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
                                   .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT,
@@ -45,7 +46,7 @@ static void buffer_init(VkCtx *c) {
         return;
     }
     words = info.pMappedData;
-    words[0] = words[1] = words[2] = words[3] = 0;
+    for (int i = 0; i < 8; i++) words[i] = 0;
     rt_log("vk: GPU breadcrumbs on (VK_AMD_buffer_marker)");
 }
 
@@ -62,11 +63,21 @@ void vk_crumbs_release(void) {
     vk_pass_marks_on = pm_amd = 0, set_checkpoint = NULL;
 }
 
+int rec_crumb(VkCommandBuffer cb, int kind, uint64_t n);   // vk_rec.c
+static int draw_top_only;   // the draws' marks are written at the top of the pipe only (vk_draw_marks_top_only)
+
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t n) {
+    if (!write_marker || !cb || rec_crumb(cb, kind, n)) return;
+    vk_crumb_now(cb, kind, n);
+}
+
+void vk_crumb_now(VkCommandBuffer cb, int kind, uint64_t n) {
     if (!write_marker || !cb) return;
     uint32_t code = (uint32_t)kind << 28 | (uint32_t)(n & 0x0fffffff);
-    write_marker(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, buf, 0, code);
-    write_marker(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, buf, 4, code);
+    VkDeviceSize at = kind == VK_CRUMB_DRAW ? 16 : 0;   // a draw's mark has words of its own: the parts' stay readable
+    write_marker(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, buf, at, code);
+    if (kind == VK_CRUMB_DRAW && draw_top_only) return;   // (vk_draw_marks_top_only below)
+    write_marker(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, buf, at + 4, code);
 }
 
 static void describe(uint32_t code, char *o, size_t size) {
@@ -124,6 +135,28 @@ void vk_crumbs_report(void) {
     describe(words[1], finished, sizeof finished);
     rt_log("vk: GPU breadcrumbs: the GPU last reached %s", reached);
     rt_log("vk: GPU breadcrumbs: everything before %s had finished", finished);
+    void vk_exec_draw_marks_report(uint32_t reached, uint32_t finished);   // vk_exec_draw.c
+    vk_exec_draw_marks_report(words[4] & 0x0fffffff, words[5] & 0x0fffffff);
+}
+
+// The draw marks' default (vk_exec_draw.c draw_marks_on): the run after a lost graphics device, where the buffer marks
+// exist, on AMD. There the end-of-pipe write is an event the hardware signals as work retires, with no wait, and a
+// lost device on AMD's drivers reports no fault address ("No fault detected": a hang, not a bad read), so the marks
+// are the only way to name the draw. Off AMD the marks are never on by themselves: the end-of-pipe write waits for
+// the GPU to drain there (the pass marks' tenth of a frame, pass_marks_init below), and the top-of-pipe mark alone
+// (REKARINA_DRAW_CRUMBS=top, vk_draw_marks_default_top) still took 4 to 8 % of the frame rate on an RTX 5070 at 1440p
+// (86.9 / 91.2 fps against 94.0 / 94.8, 2026-11-25), which a player's run does not pay unasked: a player with such a
+// loss is asked to set the switch for a run.
+static int marks_after_loss(void);
+int vk_draw_marks_default(void) { return write_marker && words && hw_pol.amd && marks_after_loss(); }
+int vk_draw_marks_default_top(void) { return !hw_pol.amd; }
+void vk_draw_marks_top_only(int on) { draw_top_only = on; }
+int vk_draw_marks_is_top_only(void) { return draw_top_only; }
+int vk_draw_marks_possible(void) { return write_marker && words; }
+int vk_draw_marks_read(uint32_t *reached, uint32_t *finished) {   // DEBUG-DRAWMARKSTEST: the words as they stand
+    if (!words) return 0;
+    *reached = words[4] & 0x0fffffff, *finished = words[5] & 0x0fffffff;
+    return 1;
 }
 
 // ---- pass marks
@@ -133,18 +166,22 @@ void vk_crumbs_report(void) {
 // records changed pipeline state also notes the shaders of a pass's first draw. A full barrier already precedes every
 // pass and dispatch (vk_exec.c vk_exec_pass_begin, vk_exec_draw.c op_dispatch), so the end-of-pipe write adds no wait.
 static VkPassMark ring[VK_PASS_MARKS];
-static uint32_t seq;                        // marks made; only the replay thread writes it
+static uint32_t seq;                        // marks made; the replay thread and chunk threads take ids atomically
 
 // REKARINA_PASS_CRUMBS: unset, buffer marks where VK_AMD_buffer_marker exists; 1, also NVIDIA checkpoints; 0, neither.
-// After a run whose graphics device was lost (report.c report_last_run_lost_device: logs/rekarina.1.log at this start),
-// a player's run (one that writes logs/rekarina.log) marks its passes as REKARINA_PASS_CRUMBS=1 would, unless the
-// setting says otherwise: the logs that two players sent of such losses said only which submission's part the GPU was
-// in (2026-11-19), and the marks cost about a tenth of the GPU's frame, so not every run pays for them.
+// After a run whose graphics device was lost (report.c report_recent_run_lost_device: logs/rekarina.1.log to .3.log at
+// this start, the three runs before this one), a player's run (one that writes logs/rekarina.log) marks its passes as
+// REKARINA_PASS_CRUMBS=1 would, unless the setting says otherwise: the logs that two players sent of such losses said
+// only which submission's part the GPU was in (2026-11-19), and the marks cost about a tenth of the GPU's frame, so not
+// every run pays for them. Three runs and not one: a player's losses come with clean runs between them, and with the
+// run right after a loss alone the next loss came without its marks (an RX 6800's four losses, 2026-11-26).
+static int lost_runs_ago;   // marks_after_loss: which run before this one lost the device (1 the previous one)
 static int marks_after_loss(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = cfg_get("REKARINA_PASS_CRUMBS");
-        on = (!e || !*e) && rt_log_path() && report_last_run_lost_device();
+        lost_runs_ago = (!e || !*e) && rt_log_path() ? report_recent_run_lost_device(3) : 0;
+        on = lost_runs_ago > 0;
     }
     return on;
 }
@@ -164,7 +201,9 @@ static void pass_marks_init(VkCtx *c) {
     // 13.5 ms of GPU time a frame, without them 12.2 (68 against 75 fps, standing camera, RTX 5070).
     if ((!e || !*e) && !cfg_get("REKARINA_GPU_PASSTIME") && !marks_after_loss()) off = 1;   // the pass timing needs the marks
 #endif
-    if (marks_after_loss()) rt_log("vk: the last run lost the graphics device: this one marks its passes for the report");
+    if (marks_after_loss())
+        rt_log("vk: %s lost the graphics device: this one marks its passes for the report",
+               lost_runs_ago == 1 ? "the last run" : lost_runs_ago == 2 ? "the run before the last" : "a run three starts ago");
     set_checkpoint = c->has_nv_checkpoints
                          ? (PFN_vkCmdSetCheckpointNV)vkGetDeviceProcAddr(c->device, "vkCmdSetCheckpointNV") : NULL;
     pm_amd = !off && write_marker && words;
@@ -305,11 +344,12 @@ void vk_pass_mark_cmd(VkCommandBuffer cb, uint32_t id, int end) {
 
 VkPassMark *vk_pass_mark_begin(VkCommandBuffer cb, int kind, uint64_t fence) {
     if (!vk_pass_marks_on || !cb) return NULL;
-    uint32_t id = ++seq;
-    if (!id) id = ++seq;   // 0 means no mark
-    pt_mark(id);
+    uint32_t id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);
+    if (!id) id = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);   // 0 means no mark
+    if (kind != VK_MARK_CHUNK) pt_mark(id);   // the pass timing's state belongs to the replay thread
     VkPassMark *m = &ring[id & (VK_PASS_MARKS - 1)];
     m->id = id, m->kind = (uint8_t)kind, m->fence = fence, m->draws = UINT32_MAX;
+    m->chunk = m->nchunks = 0, m->mesh_draws = m->cond_draws = m->stretch_draws = 0;
     rec_pass_mark(cb, id, 0);
     return m;
 }
@@ -360,7 +400,7 @@ static void describe_mark(uint32_t id, char *o, size_t size) {
         snprintf(o, size, "no record (a later mark took its slot)");
         return;
     }
-    if (m->kind >= VK_MARK_PROLOGUE) {
+    if (m->kind >= VK_MARK_PROLOGUE && m->kind <= VK_MARK_WBCOPY) {
         static const char *const k[] = {"mirror prologue", "write-back and merges", "merge dispatches", "write-back copies"};
         snprintf(o, size, "%s of submission %llu", k[m->kind - VK_MARK_PROLOGUE], (unsigned long long)m->fence);
         return;
@@ -370,22 +410,35 @@ static void describe_mark(uint32_t id, char *o, size_t size) {
                  (unsigned long long)m->fence, m->w, m->h, m->d, m->w ? "" : " (indirect)", shader_id(m->first[0]));
         return;
     }
-    size_t n = (size_t)snprintf(o, size, "pass %u of submission %llu: %ux%u, %u layer%s, colour formats", m->step,
-                                (unsigned long long)m->fence, m->w, m->h, m->d, m->d == 1 ? "" : "s");
+    size_t n;
+    if (m->kind == VK_MARK_CHUNK)
+        n = (size_t)snprintf(o, size, "chunk %u of up to %u of the draw stretch after pass %u of submission %llu: %ux%u, %u layer%s, colour formats",
+                             m->chunk + 1u, m->nchunks, m->step, (unsigned long long)m->fence, m->w, m->h, m->d, m->d == 1 ? "" : "s");
+    else
+        n = (size_t)snprintf(o, size, "pass %u of submission %llu: %ux%u, %u layer%s, colour formats", m->step,
+                             (unsigned long long)m->fence, m->w, m->h, m->d, m->d == 1 ? "" : "s");
     for (int i = 0; i < m->ncolor && i < 8 && n < size; i++)
         n += (size_t)snprintf(o + n, size - n, "%s%d", i ? "," : " ", (int)m->color[i]);
     if (!m->ncolor && n < size) n += (size_t)snprintf(o + n, size - n, " none");
     if (n < size) n += (size_t)snprintf(o + n, size - n, ", depth format %d", (int)m->depth);
     if (n >= size) return;
     if (m->draws == UINT32_MAX)
-        snprintf(o + n, size - n, ", still recording; first draw vs %016llx fs %016llx", shader_id(m->first[0]),
-                 shader_id(m->first[1]));
+        n += (size_t)snprintf(o + n, size - n, ", still recording; first draw vs %016llx fs %016llx", shader_id(m->first[0]),
+                              shader_id(m->first[1]));
     else if (!m->draws)
-        snprintf(o + n, size - n, ", no draws");
+        n += (size_t)snprintf(o + n, size - n, ", no draws");
     else
-        snprintf(o + n, size - n, ", %u draws; first vs %016llx fs %016llx, last vs %016llx fs %016llx", m->draws,
-                 shader_id(m->first[0]), shader_id(m->first[1]), shader_id(m->last[0]), shader_id(m->last[1]));
+        n += (size_t)snprintf(o + n, size - n, ", %u draws; first vs %016llx fs %016llx, last vs %016llx fs %016llx", m->draws,
+                              shader_id(m->first[0]), shader_id(m->first[1]), shader_id(m->last[0]), shader_id(m->last[1]));
+    if (n >= size) return;
+    if (m->kind == VK_MARK_CHUNK && m->draws != UINT32_MAX)
+        snprintf(o + n, size - n, " (%u through mesh shaders, %u under a GPU render condition)", m->mesh_draws, m->cond_draws);
+    else if (m->kind == VK_MARK_PASS && m->nchunks)
+        snprintf(o + n, size - n, "; a draw stretch of %u draws in up to %u chunks follows it (the chunks have marks of their own)",
+                 m->stretch_draws, m->nchunks);
 }
+
+void vk_pass_mark_text(uint32_t id, char *o, size_t size) { describe_mark(id, o, size); }
 
 VkMarkImage vk_pass_mark_image(const void *tex_image) {
     const VkTexImage *t = tex_image;
@@ -409,7 +462,7 @@ static size_t mark_image_text(const VkMarkImage *i, char *o, size_t size) {
 void vk_pass_mark_detail(uint32_t id, char *o, size_t size) {
     const VkPassMark *m = vk_pass_mark_record(id);
     o[0] = 0;
-    if (!m || m->kind != VK_MARK_PASS || !(m->tgt.flags & VK_MARK_IMG_SET)) return;
+    if (!m || (m->kind != VK_MARK_PASS && m->kind != VK_MARK_CHUNK) || !(m->tgt.flags & VK_MARK_IMG_SET)) return;
     uint32_t vk_texture_image_serial_now(void);
     size_t n = (size_t)snprintf(o, size, "vk:   mark %u renders into ", (unsigned)id);
     if (n < size) n += mark_image_text(&m->tgt, o + n, size - n);

@@ -10,18 +10,21 @@ extern "C" {
 #endif
 
 // Writes <game folder>/reports/rekarina-report-<date>-<time>.zip: system.txt (OS, CPU, RAM, GPU and driver, the device
-// profile, the build and game versions, the settings in effect, the shader cache's state), the logs of the last five
-// runs (each its last 16 MiB), rekarina.ini, the setup's record, the mods folder's names, and README.txt saying what is
-// inside. No save data and no game files; the user's name and home folder in any path are replaced. path (n bytes)
-// receives the zip's path. 1 on success.
+// profile, the build and game versions, the hero's latest place in OoT, the settings in effect, the shader cache's
+// state), the logs of the last five runs (each its last 16 MiB), rekarina.ini, the setup's record, the mods folder's
+// names, and README.txt saying what is inside. No save data and no game files; the user's name and home folder in any
+// path are replaced. path (n bytes) receives the zip's path. 1 on success.
 int report_make(char *path, size_t n);
 // The folder the reports go into (<game folder>/reports, made if missing). 0 on failure.
 int report_folder(char *out, size_t n);
 // 1 when the previous run's log (logs/rekarina.1.log at this start) ended with an error: a crash (FATAL), a lost GPU
 // device or a failed start. Read once.
 int report_last_run_failed(void);
+void report_last_run_os_events(void);   // a run before that ended without a word: what Windows recorded (a thread)
 // 1 when that log says the graphics device was lost (vk_crumbs.c turns the pass marks on for this run). Read once.
 int report_last_run_lost_device(void);
+// 1..runs: the run that many starts back lost the graphics device (1: the previous one); 0: none of them did.
+int report_recent_run_lost_device(int runs);
 // `rekarina --make-report`: makes the report without starting the game, prints its path, shows the folder; exit code.
 int report_main(void);
 // At the end of a crash or a fatal error of a game run that writes logs/rekarina.log (a player's run, not a test run

@@ -5,14 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Releases | Rekarina</title>
 <meta name="description" content="Every version of Rekarina with its release notes, its files and their SHA-256.">
-<meta name="theme-color" content="#2a1d12">
+<meta name="theme-color" content="#0b100c">
 <link rel="canonical" href="https://rekarina.dev/releases/">
 <link rel="icon" href="/assets/icon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/assets/icon-64.png" sizes="64x64" type="image/png">
 <link rel="apple-touch-icon" href="/assets/icon-180.png">
-<link rel="preload" href="/assets/fonts/Roboto-Medium.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/assets/site.css?v=20261120">
-<script src="/assets/site.js" defer></script>
+<link rel="preload" href="/assets/fonts/AlegreyaSans-Regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="/assets/fonts/AlegreyaSC-ExtraBold.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="/assets/site.css?v=20261129d">
+<script src="/assets/site.js?v=20261129c" defer></script>
 </head>
 <body>
 <canvas id="motes" aria-hidden="true"></canvas>
@@ -22,10 +23,14 @@
   <div class="in">
     <a class="logo" href="/" aria-label="Rekarina"><img src="/assets/logo-band.png" alt="Rekarina" width="360" height="66"></a>
     <nav aria-label="Site">
-      <a href="/">Home</a>
+      <a href="/#install">How it works</a>
+      <a href="/#features">Features</a>
+      <a href="/#requirements">Requirements</a>
+      <a href="/roadmap/">2.0</a>
+      <a href="/releases/">Releases</a>
       <a href="/#help">Help</a>
-      <a href="https://discord.gg/6N8PKr9zZA" rel="noopener">Discord</a>
     </nav>
+    <a class="chat" href="https://discord.gg/6N8PKr9zZA" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><span>Discord</span></a>
   </div>
 </header>
 
@@ -37,9 +42,127 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v1.2.10">
-          <div class="head"><h2>Rekarina 1.2.10</h2><span class="meta">22 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.0">
+          <div class="head"><h2>Rekarina 2.0.0</h2><span class="meta">29 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.0: steadier frames, less memory, Linux and Steam Deck, fewer crashes</h3>
+            <p>Updating from 1.2.10</p>
+            <ul>
+              <li>The update builds the game's code again and translates every shader again, once: from about 20 minutes on a fast PC to over an hour on a laptop. Your saves and settings stay.</li>
+              <li>The first start after it is slower once too: cards with 7 GB or more remake their texture cache in a better format (BC7), and Radeon RX 5000 and 6000 store their compiled graphics programs, so later starts take seconds, not minutes (thanks the_artspear).</li>
+            </ul>
+            <p>Performance</p>
+            <ul>
+              <li>The long frames of 25 to 35 ms at a steady frame rate are gone: on 4 cores the Market's 1 % low went from 41 to 56 fps here (thanks RaeCom).</li>
+              <li>Frames reach the screen at a steady pace, which fixes the stutter when turning the camera (thanks auditionsanz).</li>
+              <li>Smaller processors keep more of their time for the game: idle threads sleep instead of spinning (thanks zekrah), and the Market runs up to 6 % faster with four threads.</li>
+              <li>Keys and mouse buttons are read far more cheaply, which matters with a fast mouse (thanks Laxander).</li>
+              <li>Fewer hitches in new places: 14,000 graphics programs from your reports are prepared before the title (thanks huchi001, Laxander, Jin, Tak and Romeo).</li>
+              <li>Starts and save loads are quicker, and a slow hard disk no longer stalls frames while textures are read (thanks Thecool12).</li>
+              <li>No stutter when the pause screen closes on cards short of video memory, and no 20 fps pause screen with Console mode on Handheld and DLSS (thanks Thecool12).</li>
+              <li>Fewer hitches in the Market when many textures come in at once: a texture that is still on screen no longer waits for its replacement.</li>
+            </ul>
+            <p>Memory</p>
+            <ul>
+              <li>About 3 GB less memory in use on our PC: the game takes memory only when it needs it (thanks Laxander and everyone on 16 GB).</li>
+              <li>4 to 8 GB cards hold much less video memory over a long session of many maps (thanks auditionsanz, notnaki, huchi001, Laxander, ByFrik, Camper871 and chintu). Half and Quarter textures also shrink the ground's large textures (thanks Tac). On cards under 7 GB the DLSS model's Automatic takes model E, the lightest (thanks huchi001).</li>
+              <li>Cards under 7 GB and PCs under 20 GB prepare at the start only the graphics programs your PC has drawn before, so in your first session some things appear a moment late, once. Radeon RX 5000, 6000 and older still prepare all of them (thanks Romeo).</li>
+              <li>16 GB PCs: much less locked memory (thanks RentaRou), memory given back when Windows runs short (thanks notnaki and BatzZie), no stalls of 35 to 150 ms when Windows pushed the game out first (thanks to the Longshot project, and Trustyjusty and Meow!), and less time lost when memory is nearly full (thanks Laxander).</li>
+            </ul>
+            <p>Graphics</p>
+            <ul>
+              <li>The block tops in a dungeon room show their paintings again instead of flat green; the ghost portraits use the same picture (thanks DALiPOR, Sable, thebigevan and Doktor Nubel).</li>
+              <li>On NVIDIA, tree and bush shadows reach as far as the game draws them again, and far shadows shimmer less in motion (thanks Kris, nightshade51s and Avenge). A Shadow resolution row on the Screen tab goes up to 3072 (thanks to the Longshot project for the idea).</li>
+              <li>Radeon RX 7000 and 9000: the far shadows in the forest no longer flicker (thanks BatzZie). For now the shadow of something very tall right above the hero can be missing.</li>
+              <li>Gone: one-frame white and cyan specks (thanks Tak and Jin), water going darker for a moment above 60 fps, broken pots flickering near the fairy with HDR (thanks Arrant), the flash after the item bar closes outdoors (thanks antonio), and the dark wall in the Key Items screen.</li>
+              <li>The field of view you choose now also reaches the copy of the camera the game keeps from frame to frame (thanks oké).</li>
+              <li>The title screen after a few trips back to it (load a save, back to the title, load, back again) shows its movie again instead of the last frame of play under dark blue blocks (thanks auditionsanz and Thecool12).</li>
+              <li>upscaler_sharpness (0 to 100) in rekarina.ini sharpens the upscaled picture before the HUD is drawn (thanks spooky and kaiiboraka). The picture shape holds in fullscreen, and narrow pictures fill a 16:10 screen (thanks Kirbone and Laxander).</li>
+            </ul>
+            <p>DLSS, FSR and frame generation</p>
+            <ul>
+              <li>DLSS 310.9.16, downloaded once by the update (about 56 MB). A DLSS file you put in yourself stays.</li>
+              <li>DLSS Frame Generation is offered from RTX 20 on. RTX 20 and 30 cards need a community mod for it: a button on the launcher's home screen installs or removes the Vulkan build of dlssg_for_sm86 (its MFG version) and says it is a community mod (thanks huchi001 and NDimez). With it the overlay counts the frames on the screen (thanks huchi001).</li>
+              <li>The Frame rate limit counts the frames you see, also with frame generation at 2x to 4x (thanks BigRob). With two cards in a laptop, frame generation keeps the one you chose.</li>
+              <li>DLSS that fails to start is tried again, and it loads a safer way where it failed with error 126 (thanks Иoʞi?, Camper871, o8.iso, and the Longshot project for the retry rule).</li>
+              <li>AMD frame generation no longer flickers the HUD in HDR10 (thanks miwoj). FSR 4 may run on RX 6000 and the Radeon 8060S (thanks Enfluence and Jyuze).</li>
+              <li>dlaa_past_scaler = 1 in rekarina.ini takes the game's own sharpening off DLAA's picture, and the Sharpness slider then sharpens it from none at 0, whatever Scaling to the window says (thanks oké).</li>
+            </ul>
+            <p>Radeon RX 5000 and 6000</p>
+            <ul>
+              <li>The driver crash when new effects and enemies come up, such as the first dungeon's larvae, is fixed (thanks emilly and the_artspear).</li>
+              <li>RX 6600 to RX 6950 XT: the lost graphics device in the forest, the field and the village is fixed. These cards now take our compute path for mesh work, at some cost in frame rate (thanks Jin, Razz, zakku and dodge charger). The grass no longer flashes white in patches (thanks the_artspear, who found that turning the mesh emulation off made it go away).</li>
+              <li>Grass and plants no longer go missing for a while after a start, on the Steam Deck too (thanks the_artspear).</li>
+            </ul>
+            <p>New</p>
+            <ul>
+              <li>Microphone: with the game's own option to play the instrument by voice on, humming a song plays it, as on the console. The Sound tab's Microphone row picks the device (thanks jedinegan).</li>
+              <li>Pause: the Pause key stops the whole game, cutscenes too (F5, F6 or F7 for keyboards without one), and Pause in the background stops it while another window is in front (thanks ml.ysf and noctisvxiii).</li>
+              <li>Amiibo and cheats: the menu's Amiibo page takes your amiibo dumps, and F4 taps the last one again without the menu, handy on a handheld PC with no NFC reader. The Cheats page lists the cheats of cheat files you add as a mod (thanks G3RA).</li>
+            </ul>
+            <p>Controls and menus</p>
+            <ul>
+              <li>Dash (sprint): the left stick's press is a toggle (thanks Avenge).</li>
+              <li>New rows: Text speed up to Instant and Stick camera speed (thanks Zen), Voice language, which now holds after a restart (thanks Hwahui), and Calibrate gyro (thanks DQ; adapted from a pull request to the recompiler Rekarina is built on).</li>
+              <li>A half-pressed trigger on a wireless receiver no longer takes over from your pad (thanks to the Longshot project for finding it). A click that brings the window back no longer changes a setting (thanks Иoʞi? and Laxander).</li>
+              <li>The pause screen's System page shows your controller, the Xbox Elite included, in a lighter picture (thanks OmniiOMEGA). Triggers and the Create button have their own prompts (shapes from Kenney's Input Prompts, CC0), and the top right button is no longer squeezed.</li>
+              <li>Vibration: RenHDrum 0.6.1, with the Switch 2 Pro Controller (experimental) and no rumble left hanging (thanks Three-Dola for the library).</li>
+              <li>Above 60 fps, ledge climbs and backflips move as they do at 60. Movies play at 60 fps at any frame limit (thanks Kugelblitz). Your Discord status shows your session (the Discord Rich Presence row).</li>
+            </ul>
+            <p>Saves</p>
+            <ul>
+              <li>Playthroughs on the launcher's Saves page: start a new one, switch, rename, delete; each keeps its own backups (thanks INUYAAL08 and Sable). A Save backups row on the Game tab keeps 1 to 50 of your last saves.</li>
+            </ul>
+            <p>Linux and Steam Deck</p>
+            <ul>
+              <li>A Linux AppImage (Download for Linux on the front page) builds the game from your own copy, about half an hour on a Deck, and runs at full speed on Linux 6.7 or newer (thanks GavlanWantSoul and DarthNosam).</li>
+              <li>A Steam Deck or ROG Ally gets handheld settings: 20 to 30 fps in the forest on a Deck instead of 10, with a 640x360 3D scene and the fog a little darker; mesh_emulate = 0 in rekarina.ini gives the old picture (thanks GavlanWantSoul and Sean). Two crashes of the Deck's mode are fixed (thanks GavlanWantSoul and DarthNosam). Other handheld PCs under Linux take the Deck's compute path for mesh work, which avoids a lost device on a ROG Ally X (thanks Sean).</li>
+              <li>On a Steam Deck and other handheld PCs under Linux the game's memory lives in the GPU driver's own memory instead of a copy kept in sync with it: on a ROG Ally X the field went from 18-20 to 24-28 fps, with 3.3 GB of memory in use instead of 8 (thanks Sean, and GavlanWantSoul for the Deck logs). linux_guest_memory = shadow in rekarina.ini goes back to the copy.</li>
+              <li>NVIDIA on Linux: much faster, no frames alternating brighter and darker, and DLSS and DLAA (thanks oké). Frame generation stays Windows-only.</li>
+              <li>Linux with driver memory: the freeze going into the castle town and the stop leaving it are fixed. Writes are now watched in 64 KiB blocks, which keeps the game far below the system's limit of memory mappings that a long session reached, as the log numbers from DarthNosam showed (thanks DarthNosam).</li>
+              <li>Proton: the shader step no longer takes hours, and two setup stops are fixed (thanks DarthNosam and bridge).</li>
+            </ul>
+            <p>A new look</p>
+            <ul>
+              <li>The launcher, the in-game menu, the performance overlay and the shader preparation screen at the start have a new look: a night forest clearing behind dark glass and amber, in Alegreya fonts. The launcher's window can be resized and maximised, and on Windows it draws its own minimise and close.</li>
+              <li>The menu's Screen, Game and Controls tabs group their rows under headings, each description names the setting's default, and an amber dot marks a setting you changed. Twenty rows that had no translation now have one in all thirteen languages, and the Presentation row says what each mode does (thanks oké).</li>
+            </ul>
+            <p>Launcher and setup</p>
+            <ul>
+              <li>The Versions page installs an earlier release and keeps it (thanks zekrah). Downloads go on where they were cut (thanks DanTango). A half-finished update says so, and closing the launcher while it prepares no longer hangs (thanks OmniiOMEGA). The Mods page takes .7z and .rar and stays fast with many mods (thanks Knightmarish). The Enter key no longer shows an error in a window the launcher did not draw itself (thanks GavlanWantSoul). On Linux an update no longer stops at a file of the previous AppImage (thanks GavlanWantSoul).</li>
+              <li>On Linux the launcher no longer closes when you switch its language, the folder picker is readable, and its lists and pages fit your system's fonts in every language; the window's class is Rekarina, for a tiling window manager's float rule (thanks oké).</li>
+              <li>Closing the launcher ends it at once, as Play already did, which should also stop a rare Fatal Error box at that moment (thanks auditionsanz).</li>
+            </ul>
+            <p>Crashes and problem reports</p>
+            <ul>
+              <li>A refused memory request no longer ends the game on 4 GB cards and 16 GB PCs (thanks ByFrik, Camper871, Иoʞi? and emilly), and a graphics program the driver refuses is built again instead of left out (thanks to the ReLink and Longshot projects).</li>
+              <li>Fixed: the lost device after Alt+Tab on NVIDIA laptops (thanks Laxander and yolouolo), starts that stopped inside NVIDIA's driver while the game prepared its graphics programs: after the second such stop on a card and driver, that step builds one program at a time (thanks DaddyMackB), textures missing updates after hours of play (thanks to the NX2navi project), a crash after a lost device (thanks Jin), and Quit not ending a hung game (thanks Mist and Cruzius).</li>
+              <li>Problem reports fit Discord's 10 MB and say more: the draw the card could not finish (thanks Jin), why a game closed without a word, whether GPU scheduling is on (thanks auditionsanz), and which presentation modes your driver offers (thanks Jin).</li>
+              <li>Make a problem report works on PCs where it said it did not work (it is made right away instead of in the background there), and a report that still fails says why in logs/rekarina.log (thanks oké).</li>
+            </ul>
+            <p>Not ready yet</p>
+            <ul>
+              <li>On a Steam Deck the forest can still end in a graphics fault (thanks GavlanWantSoul).</li>
+              <li>Foliage can still pop in and out at a field of view under 85 % or over 115 % (thanks oké).</li>
+              <li>A crash on one RTX 5070 Ti in a hall with enemies (thanks Shwick).</li>
+              <li>Slow frames in busy places on 6-core processors, where handing each frame to the GPU is the limit (thanks Jin, Max Ningen, BigRob and huchi001 for the tests).</li>
+              <li>Intel Arc draws grass without textures (thanks DFTrucker). On Radeon RX 5000 the grass can still flash white.</li>
+              <li>Above 60 fps some sounds can go missing, such as the scrape of a pushed block or the hum of the item that shows hidden things. sound_job = 2 in rekarina.ini, under [audio], brings them back for about 4 % of the frame rate (thanks Shwick).</li>
+              <li>The flicker near the guard's rail in the desert fortress (thanks OmniiOMEGA), the frame rate with HDR and Psycho tone mapping, black rings around leaves with HDR on (thanks kaiiboraka), and items that take seconds to collect (NDimez, err0rdev).</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.0/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.0/Rekarina-Setup-2.0.0-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.0/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.0</b><code>d411d81143bed5304af9c355ccde6670be57f3214249f0780cd3501bf7ee3625</code></div>
+        </article>
+        <article class="rel panel rv" id="v1.2.10">
+          <div class="head"><h2>Rekarina 1.2.10</h2><span class="meta">22 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 1.2.10: vibration, the dash without the roll, real HDR, and fixes for Radeon and smaller PCs</h3>
             <p>Controls</p>
@@ -591,7 +714,7 @@
 <footer>
   <div class="in">
     <div>
-      <img src="/assets/logo-band.png" alt="Rekarina" width="360" height="66">
+      <img src="assets/logo-band.png" alt="Rekarina" width="360" height="66">
       <p>Rekarina is an independent, non-commercial fan project. It is not affiliated with, endorsed by or sponsored by the game's publisher or any platform holder. All trademarks belong to their owners.</p>
       <p>This site hosts no game files, dumps or keys. You need your own copy of the game.</p>
       <p>Rekarina stands on <a href="https://github.com/valentderah/totk-pc-recomp" rel="noopener">the recompiler</a> by Valiantsin Dzerakh. Rekarina is free software under the <a href="https://www.gnu.org/licenses/gpl-3.0.html" rel="noopener">GNU General Public License, version 3</a> (GPL-3.0). This site sets no cookies and loads nothing from other sites.</p>
@@ -600,6 +723,7 @@
       <a href="https://discord.gg/6N8PKr9zZA" rel="noopener">Discord</a>
       <a href="/#help">Help</a>
       <a href="/releases/">Releases</a>
+      <a href="/roadmap/">Big update 2.0</a>
       <a href="https://git.rekarina.dev/rekarina/rekarina" rel="noopener">Source code</a>
     </nav>
   </div>

@@ -21,6 +21,7 @@
 
 #include "astc_decode_spv.h"
 #include "bc3_encode_spv.h"
+#include "bc7_encode_spv.h"
 #include "cfg.h"
 #include "host.h"
 #include "tex.h"
@@ -104,7 +105,8 @@ static struct {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline pipe;
-    VkPipeline bc_pipe;           // the BC3 encoder (REKARINA_ASTC_BC): the decoder's layout, bindings 0 and 1
+    VkPipeline bc_pipe;           // the BC3 or BC7 encoder (REKARINA_ASTC_BC): the decoder's layout, bindings 0 and 1
+    int bc7;                      // 1: the encoder writes BC7 (REKARINA_ASTC_BC7), images are BC7
     int bc;                       // 1: ASTC images are BC3 (vk_astc_bc)
     PFN_vkCmdPushDescriptorSetKHR push;
     VkBuffer tab;                 // device-local copy of the tables
@@ -286,7 +288,7 @@ static int create_pipeline(VkCtx *c) {
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = G.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &G.pipe);
+    VkResult r = vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &G.pipe);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) return 0;
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = TAB_SIZE,
@@ -325,15 +327,28 @@ static int create_bc_pipeline(VkCtx *c) {
         rt_log("vk: REKARINA_ASTC_BC: the device does not sample BC3; ASTC stays RGBA8");
         return 0;
     }
-    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof bc3_encode_spv,
-                                   .pCode = bc3_encode_spv};
+    // REKARINA_ASTC_BC7 = auto (default) | 0 | 1: BC7 instead of BC3, the same 8 bits a texel. BC3's colour has four
+    // steps between its endpoints (BC1's), which turned smooth surfaces and normal maps into 4x4 terraces (reflections
+    // on the key-items marble, 2026-11-25); BC7 has sixteen (bc7_encode.comp). Opaque textures then stay BC7, where BC3
+    // made them BC1 at 4 bits a texel (vk_texture.c bc1_on): auto takes BC7 where the largest device-local heap has
+    // 7 GiB or more, and cards with less keep BC3 and BC1 for their memory.
+    const char *e7 = cfg_get("REKARINA_ASTC_BC7");
+    int want7 = e7 && *e7 && strcmp(e7, "auto") ? *e7 != '0' : vram >= (7ull << 30);
+    VkFormatProperties p7;
+    vkGetPhysicalDeviceFormatProperties(c->phys, VK_FORMAT_BC7_SRGB_BLOCK, &p7);
+    G.bc7 = want7 && (p7.optimalTilingFeatures & need) == need;
+    rt_log("vk: ASTC textures are encoded to %s (REKARINA_ASTC_BC7%s)", G.bc7 ? "BC7" : "BC3",
+           want7 && !G.bc7 ? ": the device does not sample BC7" : "");
+    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                   .codeSize = G.bc7 ? sizeof bc7_encode_spv : sizeof bc3_encode_spv,
+                                   .pCode = G.bc7 ? bc7_encode_spv : bc3_encode_spv};
     VkShaderModule m = VK_NULL_HANDLE;
     if (vkCreateShaderModule(c->device, &mi, NULL, &m) != VK_SUCCESS) return 0;
     VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = G.layout};
-    VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &G.bc_pipe);
+    VkResult r = vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &G.bc_pipe);
     vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) {
         G.bc_pipe = VK_NULL_HANDLE;
@@ -404,6 +419,15 @@ int vk_astc_gpu(void) {
     return ok;
 }
 
+int vk_astc_bc7(void) {   // the BC encoder writes BC7 (vk_formats.c, the texture cache's .bc7 files)
+    VkCtx *c = vk_ctx();
+    if (!c || vk_astc_mode() != VK_ASTC_GPU) return 0;
+    plat_mutex_lock_shared(&g_lock);
+    int on = G.dev == c->device && G.bc && G.bc7;
+    plat_mutex_unlock_shared(&g_lock);
+    return on;
+}
+
 int vk_astc_bc(void) {
     VkCtx *c = vk_ctx();
     if (!c || vk_astc_mode() != VK_ASTC_GPU) return 0;
@@ -411,6 +435,16 @@ int vk_astc_bc(void) {
     int on = G.dev == c->device && G.bc;
     plat_mutex_unlock_shared(&g_lock);
     return on;
+}
+
+// REKARINA_BC1_GPU=0|1 (default 1): the decoder also fills a BC1 image (vk_astc_record bc 2). The BC3 encoder's colour
+// half of each block is a BC1 block that decodes the same (four-colour mode: its endpoints are ordered c0 > c1, or
+// every index is 0), the bytes vk_texture_bc3_to_bc1 keeps for a .bc1 file; the image copy takes those halves with a
+// row length of twice the blocks, one region per column of blocks. BC3 mode only: with BC7 no image is BC1.
+int vk_astc_bc1_gpu(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("BC1_GPU", "1") != 0;
+    return on && vk_astc_bc() && !vk_astc_bc7();
 }
 
 static void mem_barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst,
@@ -464,6 +498,7 @@ static int astc_record_(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size,
     VkPipeline pipe = G.dev == c->device ? G.pipe : VK_NULL_HANDLE, bc_pipe = G.dev == c->device ? G.bc_pipe : VK_NULL_HANDLE;
     plat_mutex_unlock_shared(&g_lock);
     if (!pipe || (bc && !bc_pipe)) return 0;
+    if (bc == 2 && G.bc7) return 0;   // a BC1 image takes the BC3 encoder's colour halves (vk_astc_bc1_gpu)
     if (bc) {
         readback = VK_NULL_HANDLE;
         for (int i = 0; i < n; i++)   // a BC copy starts on a block corner; a WriteTexels region of a 5x5 or 6x6 footprint may not
@@ -615,7 +650,28 @@ static int astc_record_(VkCommandBuffer cb, VkBuffer src, VkDeviceSize src_size,
         }
         mem_barrier(cb, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)(i1 - i0), copies);
+        if (bc == 2) {   // a BC1 image: each region's BC3 blocks, one column of blocks at a time, their colour halves
+            uint32_t ncol = 0;
+            for (int i = i0; i < i1; i++) ncol += (rg[i].w + 3) / 4;
+            VkBufferImageCopy *col = calloc(ncol ? ncol : 1, sizeof *col);
+            if (!col) rt_fatal("vk: out of memory (BC1 columns)");
+            uint32_t m = 0;
+            for (int i = i0; i < i1; i++) {
+                const VkAstcRegion *r = &rg[i];
+                const VkBufferImageCopy *cp = &copies[i - i0];   // its BC3 blocks: rows of bx4 blocks of 16 bytes
+                uint32_t bx4 = (r->w + 3) / 4, by4 = (r->h + 3) / 4;
+                for (uint32_t x = 0; x < bx4; x++)
+                    col[m++] = (VkBufferImageCopy){.bufferOffset = cp->bufferOffset + 16ull * x + 8,
+                                                   .bufferRowLength = 8 * bx4, .bufferImageHeight = by4 * 4,
+                                                   .imageSubresource = cp->imageSubresource,
+                                                   .imageOffset = {r->offset.x + (int32_t)(4 * x), r->offset.y, r->offset.z},
+                                                   .imageExtent = {r->w - 4 * x < 4 ? r->w - 4 * x : 4, r->h, r->slices}};
+            }
+            vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, m, col);
+            free(col);
+        } else {
+            vkCmdCopyBufferToImage(cb, sb, img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)(i1 - i0), copies);
+        }
         if (bc_copy && bc_chunk) {   // the same blocks for the texture cache
             VkBufferCopy rc = {cap_in + cap_out, bc_off, bc_chunk};
             vkCmdCopyBuffer(cb, sb, bc_copy, 1, &rc);

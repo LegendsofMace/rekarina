@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rekarina</title>
 <meta name="description" content="Rekarina is a native PC port made by static recompilation, not emulation. It is built on your PC from your own copy of the game.">
-<meta name="theme-color" content="#2a1d12">
+<meta name="theme-color" content="#0b100c">
 <link rel="canonical" href="https://rekarina.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Rekarina">
@@ -16,26 +16,31 @@
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="assets/icon-32.png" sizes="32x32" type="image/png">
-<link rel="icon" href="assets/icon-64.png" sizes="64x64" type="image/png">
-<link rel="apple-touch-icon" href="assets/icon-180.png">
-<link rel="preload" href="assets/fonts/Roboto-Medium.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="assets/site.css?v=20261120">
-<script src="assets/site.js" defer></script>
+<link rel="icon" href="/assets/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/assets/icon-64.png" sizes="64x64" type="image/png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="preload" href="/assets/fonts/AlegreyaSans-Regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="/assets/fonts/AlegreyaSC-ExtraBold.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="/assets/night.jpg" as="image">
+<link rel="stylesheet" href="/assets/site.css?v=20261129d">
+<script src="/assets/site.js?v=20261129c" defer></script>
 </head>
-<body>
+<body class="front">
 <canvas id="motes" aria-hidden="true"></canvas>
 <a class="skip" href="#top">Skip to content</a>
 
 <header class="band">
   <div class="in">
-    <a class="logo" href="#top" aria-label="Rekarina"><img src="assets/logo-band.png" alt="Rekarina" width="360" height="66"></a>
+    <a class="logo" href="/" aria-label="Rekarina"><img src="/assets/logo-band.png" alt="Rekarina" width="360" height="66"></a>
     <nav aria-label="Site">
-      <a href="#install">How it works</a>
-      <a href="#requirements">Requirements</a>
-      <a href="#help">Help</a>
-      <a href="https://discord.gg/6N8PKr9zZA" rel="noopener">Discord</a>
+      <a href="/#install">How it works</a>
+      <a href="/#features">Features</a>
+      <a href="/#requirements">Requirements</a>
+      <a href="/roadmap/">2.0</a>
+      <a href="/releases/">Releases</a>
+      <a href="/#help">Help</a>
     </nav>
+    <a class="chat" href="https://discord.gg/6N8PKr9zZA" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><span>Discord</span></a>
   </div>
 </header>
 
@@ -43,71 +48,136 @@
 
 <section class="hero">
   <div class="in">
-    <div>
-      <h1 class="rv"><img src="assets/logo-cream.png" alt="Rekarina" width="1040" height="192"></h1>
-      <p class="lead rv d1"><b>A native PC port</b> made by static recompilation, not emulation.</p>
-      <p class="sub rv d1">Built on your own PC from your own copy of the game: 100+ fps, a sharp native picture, DLSS and FSR, a mod manager and save import.</p>
-      <div class="get rv d2" id="release">
+    <div class="copy">
+      <a class="new" href="/roadmap/"><i class="hole on" aria-hidden="true"></i>What is new in 2.0</a>
+      <h1>The game, native on&nbsp;your&nbsp;PC</h1>
+      <p class="lead">Rekarina turns your own copy of the game into a real PC program. Static recompilation, not emulation: 100+ fps, a sharp picture, DLSS and FSR, mods and your saves.</p>
+      <div class="dl" id="release">
+        <div class="dl-item">
         <!-- release:hero -->
         <a class="plate play cursor" href="/download">Download for Windows</a>
-        <span class="meta">Rekarina.exe &middot; version 1.2.10 &middot; 156 MB &middot; Windows 10 or 11, 64-bit</span>
+        <span class="meta">Rekarina.exe &middot; version 2.0.0 &middot; 158 MB &middot; Windows 10 or 11, 64-bit</span>
         <!-- /release:hero -->
-        <a class="plate join" href="https://discord.gg/6N8PKr9zZA" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><span>Join the Discord</span></a>
-        <span class="meta">Help with the setup, news of new versions, and where to report a problem.</span>
-        <div class="more">
-          <a class="plate" href="#install">How it works</a>
-          <a class="plate" href="#requirements">Requirements</a>
+        </div>
+        <div class="dl-item">
+        <!-- release:linux -->
+        <a class="plate play" href="https://dl.rekarina.dev/releases/2.0.0/Rekarina-2.0.0-x86_64.AppImage">Download for Linux</a>
+        <span class="meta">AppImage &middot; version 2.0.0 &middot; 216 MB &middot; Linux and Steam Deck, 64-bit &middot; <a href="https://dl.rekarina.dev/releases/2.0.0/SHA256SUMS-linux">SHA-256</a></span>
+        <!-- /release:linux -->
         </div>
       </div>
-      <p class="own rv d3"><b>No game files are included, and none are downloaded.</b> You need your own legally obtained copy of the game, dumped from your own console.</p>
+      <p class="own">No game files inside, and none are downloaded: you need your own dump of the game. <a href="#help">Every release is signed.</a></p>
     </div>
-    <figure class="pv rv d2">
-      <img src="assets/launcher-home.jpg" alt="The Rekarina launcher with the game built and ready to play" width="1120" height="700">
-    </figure>
+  </div>
+</section>
+
+<section class="numbers" id="performance">
+  <div class="in">
+    <div class="stats">
+      <div class="stat rv"><b>99</b><span>fps at 2560 &times; 1440, native</span></div>
+      <div class="stat rv d1"><b>159</b><span>fps with DLSS Quality and frame generation</span></div>
+      <div class="stat rv d2"><b>240</b><span>fps limit, or your monitor&rsquo;s rate</span></div>
+    </div>
+    <details class="perf">
+      <summary>All the numbers</summary>
+      <table>
+        <thead><tr><th></th><th>Native 2560 &times; 1440</th><th>DLSS Quality + frame generation</th></tr></thead>
+        <tbody>
+          <tr><th>Forest village</th><td><b>99 fps</b> <small>1 % low 64</small></td><td><b>159 fps</b> <small>1 % low 116</small></td></tr>
+          <tr><th>Open field</th><td><b>101 fps</b> <small>1 % low 68</small></td><td><b>158 fps</b> <small>1 % low 107</small></td></tr>
+          <tr><th>Town market</th><td><b>111 fps</b> <small>1 % low 66</small></td><td><b>165 fps</b> <small>1 % low 96</small></td></tr>
+        </tbody>
+      </table>
+      <p>The second minute of a run in each place, the camera turning in place; running through the field or the market gives 73 to 80 fps. With frame generation the number is frames on screen: the game draws half of them. NVIDIA GeForce RTX 5070, AMD Ryzen 7 9700X, Windows 11.</p>
+    </details>
+  </div>
+</section>
+
+<section class="block promises">
+  <div class="in">
+    <ul class="three">
+      <li class="rv"><span class="holes" aria-hidden="true"><i class="on"></i><i></i><i></i></span>
+        <h2>Native, not emulated</h2><p>The game&rsquo;s code is translated ahead of time into a real program. No CPU emulator, no JIT.</p></li>
+      <li class="rv d1"><span class="holes" aria-hidden="true"><i class="on"></i><i class="on"></i><i></i></span>
+        <h2>Sharp and smooth</h2><p>Any resolution, 21:9 and 32:9 too. DLSS, DLAA and FSR 4.1 with frame generation, and a game that keeps its pace above 60 fps.</p></li>
+      <li class="rv d2"><span class="holes" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i></span>
+        <h2>Yours to keep</h2><p>Saves from other ports and emulators come along. Mods turn on and off in the launcher or in the game&rsquo;s menu.</p></li>
+    </ul>
+  </div>
+</section>
+
+<section class="block" id="asked">
+  <div class="in">
+    <div class="head rv"><h2>What players asked for</h2><a class="more-link" href="/roadmap/">Everything in 2.0</a></div>
+    <ul class="asked">
+      <li class="rv"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="7" width="19" height="10" rx="3"/><circle cx="6.5" cy="12" r="1.5"/><circle cx="17.5" cy="12" r="1.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/></svg></span>
+        <h3>Linux and Steam Deck</h3><p>An AppImage beside the Windows download, with DLSS on RTX cards and handheld settings on a Deck.</p></li>
+      <li class="rv d1"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="12" height="9" rx="1.5"/><rect x="9" y="10" width="12" height="9" rx="1.5"/></svg></span>
+        <h3>Frame generation on RTX 20 and 30</h3><p>NVIDIA&rsquo;s frame generation through a community mod the launcher installs on request, or AMD FSR frame generation on any card.</p></li>
+      <li class="rv d2"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9h8a4 4 0 014 4v1.2a2 2 0 01-3.5 1.3L15 14H9l-1.5 1.5A2 2 0 014 14.2V13a4 4 0 014-4z"/><path d="M2.5 6.5l1.5 1.5M21.5 6.5L20 8M6 4l.8 2M18 4l-.8 2"/></svg></span>
+        <h3>Vibration that feels right</h3><p>DualSense haptics and trigger effects, all four motors of an Xbox pad, HD rumble.</p></li>
+      <li class="rv d3"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19L3.5 7.5M12 19l8.5-11.5"/><path d="M6 10.6a9 9 0 0112 0"/><circle cx="12" cy="19" r="1"/></svg></span>
+        <h3>Field of view</h3><p>A slider from 70 to 140 % of the game&rsquo;s own.</p></li>
+      <li class="rv"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h10v17l-5-3.5L8 20z"/><path d="M5 6v15l3-2.2"/></svg></span>
+        <h3>Several playthroughs</h3><p>Start a new game without losing the old one, and switch on the Saves page.</p></li>
+      <li class="rv d1"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21M9 21h6"/></svg></span>
+        <h3>Songs by voice</h3><p>With the game&rsquo;s option to play by voice on, hum a song into your microphone.</p></li>
+      <li class="rv d2"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg></span>
+        <h3>Pause anywhere</h3><p>The Pause key stops the whole game, cutscenes too.</p></li>
+      <li class="rv d3"><span class="ic"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10a4 4 0 014 4v2.5a2.5 2.5 0 01-4.5 1.5L15 14H9l-1.5 2A2.5 2.5 0 013 14.5V12a4 4 0 014-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="15.5" cy="12" r=".6"/><circle cx="17.5" cy="13.5" r=".6"/></svg></span>
+        <h3>Your controller, drawn</h3><p>Xbox, DualSense, DualShock 4, Steam Deck: the controls page shows the one in your hands.</p></li>
+    </ul>
   </div>
 </section>
 
 <section class="block" id="features">
   <div class="in">
-    <div class="sheet rv">
-      <h2>What you get</h2>
-      <ul class="feats">
-        <li><h3>Native code, not emulation</h3><p>100+ fps where the console runs at 60, with a frame limit up to 240 or the monitor's rate. There is no CPU emulator and no JIT at run time.</p></li>
-        <li><h3>Smooth above 60 fps</h3><p>The game's own clock follows real time, and the places where it counted frames are corrected: water ripples, the pick-up counter, physics steps on moving platforms, movie cutscenes.</p></li>
-        <li><h3>A sharp native picture</h3><p>At any 16:9 resolution, plus 21:9 and 32:9 with the camera and the interface in that shape.</p></li>
-        <li><h3>DLSS, DLAA and FSR 4.1</h3><p>NVIDIA DLSS and DLAA with a choice of model, and DLSS Frame Generation on RTX 40 and 50 cards. AMD FSR 4.1 on the Radeon cards that run it and FSR 3.1 on any other GPU, both with frame generation. For older cards and handhelds, AMD FSR 1 scales a smaller 3D scene up without motion vectors or history, at the same small cost on every GPU. The launcher fetches each vendor's library from its official repository; nothing of theirs is bundled.</p></li>
-        <li><h3>Your save comes along</h3><p>The launcher's Saves page finds a save in the folders of another port of the game or of an emulator, or takes one from a folder or a .zip you pick, and copies it into the game. The save it replaces is kept, and one press brings it back.</p></li>
-        <li><h3>Mods, with a manager</h3><p>Turn mods on and off and set their order in the launcher or on the game's own Mods tab; add one from a .zip or a folder. Texture, model and text mods load as they are, cheats turn on one by one, and code patches (.ips, .pchtxt) are built into the game by a rebuild of a few minutes that keeps saves, settings and shaders.</p></li>
-        <li><h3>Shaders ready before you play</h3><p>The launcher prepares the game's shaders and pipelines while it builds, and its textures if you leave that step on, so the game starts in a few seconds and does not stop to build them in the middle of play.</p></li>
-        <li><h3>Settings that apply while you play</h3><p>The in-game menu (Esc or F1) is drawn in the game's own menu style, with a live picture beside the rows, so a change to the render scale, sharpening, colour or frame limit shows at once. Number settings are bars you drag with the mouse or step with the keys and the pad.</p></li>
-        <li><h3>Settings that explain themselves</h3><p>Where the menu used to describe, it now draws: the picture's whole chain with your values, from the 3D scene through the upscaler to the window; your controller, live, with its sticks over their dead zones; the keyboard with the button each bound key presses; frame times with CPU and GPU time and memory; the card, driver and profile the game runs on.</p></li>
-        <li><h3>Your pad, or the keyboard and mouse</h3><p>Xbox and PlayStation pads, and the console's own controllers with HD rumble and gyro. With several connected, the one you press is the one the game reads. The mouse turns the camera by raw input, exactly as far as you move it, with its own speed for each axis. The button prompts follow the device you use, change in the running game, and the keyboard prompts show the keys you bind.</p></li>
-        <li><h3>Older cards and built-in graphics</h3><p>The launcher picks the first settings from your GPU and its video memory. FSR 1 scales a smaller scene up for built-in graphics and 4 GB cards, and the trees, bushes and grass are drawn on GPUs without mesh shaders.</p></li>
-        <li><h3>Skip what you have seen</h3><p>Every cutscene can be skipped, the three the console keeps unskippable included. An option runs the dialogue on without the pauses between phrases.</p></li>
-        <li><h3>Voice acting, music and movies</h3><p>As on the console: Opus voice lines in nine languages, AV1 cutscenes.</p></li>
-        <li><h3>A launcher with updates</h3><p>It builds the game, shows each step with the time it takes, and installs new releases after checking their signature, rebuilding only what changed; the game itself tells you when one is out.</p></li>
-        <li><h3>A problem report in one press</h3><p>If something goes wrong, the menu or the launcher writes one .zip with the logs, the settings and the computer's details: no saves, no game files, your user name taken out of every path, and nothing is sent anywhere. You attach it where you ask for help.</p></li>
-      </ul>
-      <p class="also">Also: a texture cache, so ground you have crossed before streams in with far fewer hitches; a screenshot key of its own (F12); a pointer that hides when it rests; sound that can mute while the window is in the background; the menu and the launcher in every language the game has; HDR10 output (experimental); a performance overlay (F10); Discord Rich Presence (off by default). Rekarina is free software under the GPL-3.0.</p>
-    </div>
+    <h2 class="rv">And the rest</h2>
+    <ul class="feats">
+      <li class="rv"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5-8 4.5-8-4.5z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/></svg>
+        <h3>Shaders ready before you play</h3><p>The setup prepares them, so play rarely stops to build one.</p></li>
+      <li class="rv d1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <h3>A menu that shows its changes</h3><p>Esc or F1: every setting with a live picture beside it.</p></li>
+      <li class="rv d2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 8h10a4 4 0 014 4v2.5a2.5 2.5 0 01-4.5 1.5L15 14H9l-1.5 2A2.5 2.5 0 013 14.5V12a4 4 0 014-4z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="15.5" cy="12" r=".6"/><circle cx="17.5" cy="13.5" r=".6"/></svg>
+        <h3>Your pad, or keys and mouse</h3><p>Xbox, PlayStation and the console&rsquo;s own pads; the mouse by raw input.</p></li>
+      <li class="rv"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg>
+        <h3>Older cards and handhelds</h3><p>FSR 1 for small GPUs, and the plants drawn where mesh shaders are missing.</p></li>
+      <li class="rv d1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l8 6-8 6z"/><path d="M12 6l8 6-8 6z"/></svg>
+        <h3>Skip any cutscene</h3><p>The three the console keeps unskippable included.</p></li>
+      <li class="rv d2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>
+        <h3>Voices, music, movies</h3><p>As on the console, with voice lines in nine languages.</p></li>
+      <li class="rv"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>
+        <h3>Updates you can trust</h3><p>Signed releases; an update rebuilds only what changed.</p></li>
+      <li class="rv d1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M11 5h2M11 8h2M11 11h2"/><rect x="10.5" y="13.5" width="3" height="4" rx="1"/></svg>
+        <h3>A problem report in one press</h3><p>Logs and settings in one .zip; no saves, nothing sent.</p></li>
+      <li class="rv d2"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>
+        <h3>A texture cache</h3><p>Places you have seen stream in with far fewer hitches.</p></li>
+      <li class="rv"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/></svg>
+        <h3>Every language the game has</h3><p>The launcher and the menu too.</p></li>
+      <li class="rv d1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+        <h3>Screenshots and an overlay</h3><p>F12 takes a screenshot, F10 shows frame times.</p></li>
+      <li class="rv d2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>
+        <h3>Free software</h3><p>GPL-3.0; the <a href="https://git.rekarina.dev/rekarina/rekarina" rel="noopener">source code</a> is public.</p></li>
+    </ul>
   </div>
 </section>
 
-<section class="block" id="performance">
+<section class="block" id="launcher">
   <div class="in">
-    <h2 class="rv">Performance</h2>
-    <div class="panel perf rv">
-      <div class="row head"><div class="l"></div><div class="c">Native 2560 &times; 1440</div><div class="c">DLSS Quality + frame generation</div></div>
-      <div class="row"><div class="l">Forest village</div>
-        <div class="c"><i class="w41"></i><b>99 fps</b><small>1 % low 64</small></div>
-        <div class="c"><i class="w66"></i><b>159 fps</b><small>1 % low 116</small></div></div>
-      <div class="row"><div class="l">Open field</div>
-        <div class="c"><i class="w42"></i><b>101 fps</b><small>1 % low 68</small></div>
-        <div class="c"><i class="w66"></i><b>158 fps</b><small>1 % low 107</small></div></div>
-      <div class="row"><div class="l">Town market</div>
-        <div class="c"><i class="w46"></i><b>111 fps</b><small>1 % low 66</small></div>
-        <div class="c"><i class="w69"></i><b>165 fps</b><small>1 % low 96</small></div></div>
-      <p class="foot">Second minute of a run in each place with the camera turning in place; with frame generation the number is frames on screen, the game renders half. A full bar is 240 fps, the game's own ceiling. Running through the field or the market gives 73 to 80 fps on the same machine. NVIDIA GeForce RTX 5070, AMD Ryzen 7 9700X, Windows 11 Pro; a development build of Rekarina 1.0.0.</p>
+    <h2 class="rv">The launcher</h2>
+    <div class="gallery rv">
+      <div class="tabs" role="tablist" aria-label="The launcher's pages">
+        <button type="button" role="tab" id="t-home" aria-controls="g-home" aria-selected="true"><i class="hole" aria-hidden="true"></i><b>Home</b><span>Play, your playthrough, updates, and what the game runs on.</span></button>
+        <button type="button" role="tab" id="t-build" aria-controls="g-build" aria-selected="false"><i class="hole" aria-hidden="true"></i><b>The build</b><span>Each step with the time it has left.</span></button>
+        <button type="button" role="tab" id="t-saves" aria-controls="g-saves" aria-selected="false"><i class="hole" aria-hidden="true"></i><b>Saves</b><span>A save from another port or an emulator, in with one press. The one it replaces is kept.</span></button>
+        <button type="button" role="tab" id="t-mods" aria-controls="g-mods" aria-selected="false"><i class="hole" aria-hidden="true"></i><b>Mods</b><span>On, off and in order; code patches go in with a short rebuild.</span></button>
+      </div>
+      <div class="views">
+        <figure class="pv on" id="g-home" role="tabpanel" aria-labelledby="t-home"><img src="/assets/launcher-home.jpg" alt="The launcher's home: the game ready to play, Play, the playthrough it continues, and what the game runs on" width="1120" height="700" loading="lazy"></figure>
+        <figure class="pv" id="g-build" role="tabpanel" aria-labelledby="t-build"><img src="/assets/launcher-install.jpg" alt="The launcher building the game: eight steps with their times and the whole run's progress" width="1120" height="700" loading="lazy"></figure>
+        <figure class="pv" id="g-saves" role="tabpanel" aria-labelledby="t-saves"><img src="/assets/launcher-saves.jpg" alt="The launcher's Saves page: two saves found in other programs' folders, with Import, Choose folder and Choose .zip" width="1120" height="700" loading="lazy"></figure>
+        <figure class="pv" id="g-mods" role="tabpanel" aria-labelledby="t-mods"><img src="/assets/launcher-mods.jpg" alt="The launcher's Mods page: six mods that are on, off, waiting for a rebuild or not supported" width="1120" height="700" loading="lazy"></figure>
+      </div>
     </div>
   </div>
 </section>
@@ -115,74 +185,53 @@
 <section class="block" id="install">
   <div class="in">
     <h2 class="rv">How it works</h2>
-    <div class="two">
-      <ol class="steps rv">
-        <li>
-          <div class="row"><div class="n">1</div><div class="l">Point the launcher at your dump</div><div class="c">about a minute</div></div>
-          <p>Start <b>Rekarina.exe</b>. It is the whole launcher in one file: at its first start it asks for a folder, on any disk, and keeps everything there: its tools, the build and the game. Then choose the folder with your game dump.</p>
-        </li>
-        <li>
-          <div class="row"><div class="n">2</div><div class="l">It builds the game</div><div class="c">about an hour, once</div></div>
-          <p>Press <b>Start</b>. The launcher checks the dump, recompiles the game's code, builds the executable, fetches the graphics components for your GPU and prepares every shader the game has, so none of them is built while you play. That takes about an hour on a 16-thread processor and up to two on an 8-thread one. Each step shows how long it has left.</p>
-        </li>
-        <li>
-          <div class="row"><div class="n">3</div><div class="l">Play</div><div class="c go">Play</div></div>
-          <p>Saves and settings live in the game folder and survive updates and rebuilds. When a release is out, the launcher offers <b>Update</b> and rebuilds only what changed. <b>Rekarina.exe</b> in the game folder is the game itself; the launcher is one click away through the <b>Rekarina Launcher</b> shortcut beside it, on the desktop and in the Start menu.</p>
-        </li>
-      </ol>
-      <div class="rv d2">
-        <figure class="pv"><img src="assets/launcher-install.jpg" alt="The launcher building the game" width="1120" height="700" loading="lazy"></figure>
-        <p class="cap">The launcher building the game.</p>
-      </div>
-    </div>
-  </div>
-</section>
-
-<section class="block" id="launcher">
-  <div class="in">
-    <h2 class="rv">Saves and mods</h2>
-    <div class="two">
-      <div class="rv">
-        <figure class="pv"><img src="assets/launcher-saves.jpg" alt="The launcher's Saves page: two saves found in other programs' folders, with their slots and dates, and the plates Import, Choose folder, Choose .zip, Restore previous and Open folder" width="1120" height="700" loading="lazy"></figure>
-        <p class="cap">The Saves page lists the saves the launcher found, newest first. <b>Import</b> copies one into the game folder and leaves the original as it was; <b>Choose folder</b> and <b>Choose .zip</b> take a save from anywhere else, and <b>Restore previous</b> brings back the save it replaced.</p>
-      </div>
-      <div class="rv d1">
-        <figure class="pv"><img src="assets/launcher-mods.jpg" alt="The launcher's Mods page: six mods that are on, off, waiting for a rebuild or not supported, and the plates to add, order, remove and rebuild" width="1120" height="700" loading="lazy"></figure>
-        <p class="cap">The Mods page shares its list with the game's Mods tab. The higher mod wins a file two mods change; a mod with a code patch waits for <b>Rebuild</b>, and one that brings compiled code of its own is marked as not supported.</p>
-      </div>
-    </div>
+    <ol class="steps">
+      <li class="rv"><span class="n">1</span><h3>Point it at your dump</h3><span class="t">about a minute</span>
+        <p>Start <b>Rekarina.exe</b>, choose a folder for the game and the folder with your dump.</p></li>
+      <li class="rv d1"><span class="n">2</span><h3>It builds the game</h3><span class="t">about an hour, once</span>
+        <p>It recompiles the code and prepares every shader. Each step shows the time it has left.</p></li>
+      <li class="rv d2"><span class="n">3</span><h3>Play</h3><span class="t">and keep playing</span>
+        <p>Saves and settings live in the game folder. An update rebuilds only what changed.</p></li>
+    </ol>
   </div>
 </section>
 
 <section class="block" id="requirements">
   <div class="in">
     <h2 class="rv">Requirements</h2>
-    <div class="panel req rv">
-      <div class="row head"><div class="l"></div><div class="c">Minimum</div><div class="c">Recommended</div></div>
-      <div class="row"><div class="l">System</div><div class="c">Windows 10 or 11, 64-bit</div><div class="c">Windows 11</div></div>
-      <div class="row"><div class="l">GPU</div><div class="c">Vulkan 1.3, 6 GB</div><div class="c">NVIDIA RTX with 8 GB or more</div></div>
-      <div class="row"><div class="l">CPU</div><div class="c">6 cores with AVX2</div><div class="c">8 cores</div></div>
-      <div class="row"><div class="l">Memory</div><div class="c">16 GB</div><div class="c">32 GB</div></div>
-      <div class="row"><div class="l">Disk</div><div class="c wide">40 GB free on an SSD (the game, its shader caches, the prepared textures and the build); 30 GB with the texture preparation turned off</div></div>
-      <p class="foot">NVIDIA RTX cards are what the port is developed and tested on. For AMD and Intel GPUs, see the known issues below.</p>
+    <div class="spec rv">
+      <div class="sr head"><span></span><span>Minimum</span><span>Recommended</span></div>
+      <div class="sr"><span>System</span><span>Windows 10 or 11, 64-bit</span><span>Windows 11</span></div>
+      <div class="sr"><span>GPU</span><span>Vulkan 1.3, 6 GB</span><span>NVIDIA RTX, 8 GB or more</span></div>
+      <div class="sr"><span>CPU</span><span>6 cores with AVX2</span><span>8 cores</span></div>
+      <div class="sr"><span>Memory</span><span>16 GB</span><span>32 GB</span></div>
+      <div class="sr"><span>Disk</span><span class="wide">40 GB free on an SSD; 30 GB without the prepared textures</span></div>
     </div>
+    <p class="foot rv">On Linux and the Steam Deck: the AppImage above. The port is made and tested on NVIDIA RTX cards; for AMD and Intel, see the known issues.</p>
   </div>
 </section>
 
 <section class="block" id="help">
   <div class="in">
     <h2 class="rv">Help</h2>
-    <div class="two">
-      <div class="note rv">
-        <h3>How you know a download is ours</h3>
-        <p>Every release is signed with the project's key. The launcher installs an update only when that signature fits, so a changed file is refused wherever it came from.</p>
+    <div class="help">
+      <div class="side">
+        <div class="card rv">
+          <h3>Is the file ours?</h3>
+          <p>Every release is signed with the project&rsquo;s key, and the launcher refuses an update whose signature does not fit.</p>
         <!-- release:sums -->
         <p>Rekarina.exe has no code-signing certificate, so Windows SmartScreen shows an &ldquo;unknown publisher&rdquo; page until enough people have run the file. To be sure the file is the one published here, compare its SHA-256 with the line below.</p>
-        <div class="sum"><b>SHA-256 of Rekarina.exe 1.2.10</b><code>4d2475306dc0c8b58e5272a75b3266eb3436e619958f272f0e38e2a88866a118</code></div>
+        <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.0</b><code>d411d81143bed5304af9c355ccde6670be57f3214249f0780cd3501bf7ee3625</code></div>
         <p class="how">In a terminal: <code>certutil -hashfile Rekarina.exe SHA256</code></p>
         <!-- /release:sums -->
+        </div>
+        <div class="card ask rv d1">
+          <h3>Ask on Discord</h3>
+          <p>One post per problem in the help forum, with the log file from the <code>logs</code> folder beside the game.</p>
+          <a class="plate join" href="https://discord.gg/6N8PKr9zZA" rel="noopener"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><span>Join the Discord</span></a>
+        </div>
       </div>
-      <div class="issues panel rv d1">
+      <div class="card issues rv d1">
         <h3>Known issues</h3>
         <ul>
           <li><b>AMD GPUs</b> have been run on one integrated Radeon only. A discrete Radeon, a Steam Deck and a ROG Ally have not been run.</li>
@@ -196,10 +245,8 @@
           <li>Shadows and trees in the distance can flicker, and some lights inside dungeons. Being worked on.</li>
           <li>The game uses about 15 GB of memory: with 16 GB in the PC it can stutter. Being worked on.</li>
           <li>HDR10 output is experimental and off by default.</li>
-          <li>Releases are Windows only for now. A native Linux build is in development; it has not run on a Linux PC with a graphics card or on a Steam Deck yet.</li>
+          <li>Linux and Steam Deck are new: the Download for Linux button. With an NVIDIA card on Linux the game can freeze while the castle town loads, and on a Steam Deck the forest runs at 20 to 30 fps; tell us how it runs on yours.</li>
         </ul>
-        <a class="plate" href="https://discord.gg/6N8PKr9zZA" rel="noopener">Ask on Discord</a>
-        <p class="cap">One post per problem in the help forum, with the log file from the <code>logs</code> folder beside the game.</p>
       </div>
     </div>
   </div>
@@ -217,8 +264,9 @@
     </div>
     <nav aria-label="Links">
       <a href="https://discord.gg/6N8PKr9zZA" rel="noopener">Discord</a>
-      <a href="#help">Help</a>
+      <a href="/#help">Help</a>
       <a href="/releases/">Releases</a>
+      <a href="/roadmap/">Big update 2.0</a>
       <a href="https://git.rekarina.dev/rekarina/rekarina" rel="noopener">Source code</a>
     </nav>
   </div>

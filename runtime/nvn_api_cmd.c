@@ -842,6 +842,28 @@ NVN_API(nvnCommandBufferSetRenderTargets) {
     }
     r->depth = tex_pin(dt);
     copy_view(&r->dview, &r->has_dview, dv);
+    {   // DEBUG-RTWHO: REKARINA_RTWHO=<w>x<h>: SetRenderTargets with no colour target and a depth target of that size (OoT's
+        // four 640x360 depth passes of its 42/44-clear frames): the game's return address and its frame-pointer chain,
+        // 8 levels, the first 40 calls; for finding the code that decides those passes
+        static int on = -1, n;
+        static unsigned ww, hh;
+        if (on < 0) { const char *e = cfg_get("REKARINA_RTWHO"); on = e && sscanf(e, "%ux%u", &ww, &hh) == 2; }
+        if (on && n < 40 && !r->n && r->depth && r->depth->d.width == ww && r->depth->d.height == hh) {
+            char line[512];
+            int o = snprintf(line, sizeof line, "RTWHO frame %llu lr %#llx chain",
+                             (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED),
+                             (unsigned long long)c->x[30]);
+            uint64_t fp = c->x[29];
+            for (int k = 0; k < 8 && fp >= 0x10000 && fp < 0x8000000000ull && !(fp & 7) && o < (int)sizeof line - 24; k++) {
+                const uint64_t *f = (const uint64_t *)(uintptr_t)fp;
+                o += snprintf(line + o, sizeof line - (size_t)o, " %#llx", (unsigned long long)f[1]);
+                if (f[0] <= fp) break;
+                fp = f[0];
+            }
+            n++;
+            rt_log("%s", line);
+        }
+    }
     big_api("set-rt-depth", r->depth, c, r->has_dview, r->dview.base_level);   // DEBUG-BIGLOG
     for (int i = 0; i < n; i++) big_api("set-rt-color", r->color[i], c, i, n);   // DEBUG-BIGLOG
 }

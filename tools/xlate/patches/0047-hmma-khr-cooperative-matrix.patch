@@ -1,0 +1,364 @@
+TOTK: HMMA.16816 with an f16 accumulator on VK_KHR_cooperative_matrix's 16 x 16 x 16 f16 matrices at subgroup scope when the
+host has them in subgroups of 32 lanes and not VK_NV_cooperative_matrix's 16 x 8 x 16 (the job's "coop_matrix": "khr";
+IGpuAccessor.QueryHostSupportsCooperativeMatrixKhr): AMD's RDNA 3 and 4 run it on their matrix units (WMMA), where every
+other card without the NV extension computed it lane by lane in shared memory (patch 0033 left those as they were). The
+multiply runs 16 columns wide, as the 16 x 8 one would on a 16 x 16 matrix: the subgroup's block of the HMMA scratch is
+384 words (HelperFunctionManager.HmmaBlockWords), A row-major at 0, B column-major at 128 (the lanes write columns 0..7),
+C row-major at 256, 8 words a row (the lanes write columns 0..7); D is stored over C. Columns 8..15 of B and C make only
+columns 8..15 of D, which no lane reads back. A module with such a multiply-add takes the Vulkan memory model, which
+SPV_KHR_cooperative_matrix asks for in a shader (SPV_KHR_vulkan_memory_model, VulkanMemoryModel and its device scope; the
+device features of the same names). Without the field every translation is as before.
+
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/CodeGenContext.cs
+@@ -33,6 +33,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+         public Dictionary<int, Instruction> StorageBuffersF32 { get; } = new();   // TOTK: float aliases for OpAtomicFAddEXT (Instructions.StorageBufferF32)
+         public bool UsesFloatAtomicAdd { get; set; }
+         public bool UsesCooperativeMatrix { get; set; }   // TOTK: its capabilities and extension are declared (MatrixMultiplyAddShared)                              // TOTK: its capability and extension are declared
++        public bool UsesCooperativeMatrixKhr { get; set; }   // TOTK: the same for MatrixMultiplyAddSharedKhr
+ 
+         public Dictionary<int, Instruction> LocalMemories { get; } = new();
+         public Dictionary<int, Instruction> SharedMemories { get; } = new();
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/Instructions.cs
+@@ -11,6 +11,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+ {
+     using SpvInstruction = Spv.Generator.Instruction;
+     using SpvLiteralInteger = Spv.Generator.LiteralInteger;
++    using SpvModule = Spv.Generator.Module;
+ 
+     static class Instructions
+     {
+@@ -44,6 +45,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             Add(Instruction.Barrier,                  GenerateBarrier);
+             Add(Instruction.SubgroupBarrier,          GenerateSubgroupBarrier);
+             Add(Instruction.MatrixMultiplyAddShared,  GenerateMatrixMultiplyAddShared);
++            Add(Instruction.MatrixMultiplyAddSharedKhr, GenerateMatrixMultiplyAddSharedKhr);
+             Add(Instruction.BitCount,                 GenerateBitCount);
+             Add(Instruction.BitfieldExtractS32,       GenerateBitfieldExtractS32);
+             Add(Instruction.BitfieldExtractU32,       GenerateBitfieldExtractU32);
+@@ -353,6 +355,46 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+             return OperationResult.Invalid;
+         }
+ 
++        // TOTK: the same on VK_KHR_cooperative_matrix's 16 x 16 x 16 f16 matrices at subgroup scope (AMD's RDNA 3 and 4, wave32):
++        // the subgroup's 384-word block holds A row-major (words 0..127, 8 a row), B column-major (128..255, 8 words of k a column:
++        // the lanes write columns 0..7, so 192..255 is left over) and C row-major (256..383, 8 a row: the lanes write words 0..3 of each
++        // row); D is stored over C. Columns 8..15 of B and C only make columns 8..15 of D, which no lane reads back. The words are read as
++        // packed halves: strides count words.
++        private static OperationResult GenerateMatrixMultiplyAddSharedKhr(CodeGenContext context, AstOperation operation)
++        {
++            if (!context.UsesCooperativeMatrixKhr)
++            {
++                context.UsesCooperativeMatrixKhr = true;
++                context.AddCapability(SpvModule.CapabilityCooperativeMatrixKHR);
++                context.AddCapability(Capability.Float16);
++                context.AddExtension("SPV_KHR_cooperative_matrix");
++            }
++
++            int id = ((AstOperand)operation.GetSource(0)).Value;
++            SpvInstruction shared = context.SharedMemories[id];
++            SpvInstruction u32 = context.TypeU32();
++            SpvInstruction block = context.Get(AggregateType.U32, operation.GetSource(1));
++            SpvInstruction C(int v) => context.Constant(u32, v);
++            SpvInstruction f16 = context.TypeFloat(16);
++            SpvInstruction scope = C((int)Scope.Subgroup);
++            SpvInstruction matA = context.TypeCooperativeMatrixKHR(f16, scope, C(16), C(16), C(SpvModule.CooperativeMatrixUseA));
++            SpvInstruction matB = context.TypeCooperativeMatrixKHR(f16, scope, C(16), C(16), C(SpvModule.CooperativeMatrixUseB));
++            SpvInstruction matC = context.TypeCooperativeMatrixKHR(f16, scope, C(16), C(16), C(SpvModule.CooperativeMatrixUseAccumulator));
++            SpvInstruction rowMajor = C(SpvModule.CooperativeMatrixRowMajor);
++            SpvInstruction colMajor = C(SpvModule.CooperativeMatrixColumnMajor);
++            SpvInstruction ptrType = context.TypePointer(StorageClass.Workgroup, u32);
++            SpvInstruction pa = context.AccessChain(ptrType, shared, block);
++            SpvInstruction pb = context.AccessChain(ptrType, shared, context.IAdd(u32, block, C(128)));
++            SpvInstruction pc = context.AccessChain(ptrType, shared, context.IAdd(u32, block, C(256)));
++            SpvInstruction a = context.CooperativeMatrixLoadKHR(matA, pa, rowMajor, C(8));
++            SpvInstruction b = context.CooperativeMatrixLoadKHR(matB, pb, colMajor, C(8));
++            SpvInstruction c = context.CooperativeMatrixLoadKHR(matC, pc, rowMajor, C(8));
++            SpvInstruction d = context.CooperativeMatrixMulAddKHR(matC, a, b, c);
++            context.CooperativeMatrixStoreKHR(pc, d, rowMajor, C(8));
++
++            return OperationResult.Invalid;
++        }
++
+         // nxnative: the lanes of one subgroup (Metal: simdgroup_barrier), with their workgroup memory accesses ordered
+         private static OperationResult GenerateSubgroupBarrier(CodeGenContext context, AstOperation operation)
+         {
+--- a/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
++++ b/src/Ryujinx.Graphics.Shader/CodeGen/Spirv/SpirvGenerator.cs
+@@ -159,7 +159,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                 }
+ 
+                 SpvInstruction funcType = context.TypeFunction(retType, false, funcArgs);
+-                SpvInstruction spvFunc = context.Function(retType, FunctionControlMask.MaskNone, funcType);
++                // TOTK: the HMMA helper on VK_KHR_cooperative_matrix stays a call (DontInline): AMD's compiler crashed building a
++                // network pass whose 576 calls it inlined
++                bool keepCall = function.Name == "dmsh_hmma16816_f16" && context.Properties.HmmaCooperativeMatrixKhr;
++                SpvInstruction spvFunc = context.Function(retType, keepCall ? FunctionControlMask.DontInline : FunctionControlMask.MaskNone, funcType);
+ 
+                 // nxnative: helpers whose body the shader build replaces in the Metal source keep their name (dmsh_hmma16816_f16)
+                 if (function.Name.StartsWith("dmsh_"))
+@@ -180,6 +183,17 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
+                 MeshStageWrapper.Generate(context, context.GetFunction(0).Item2, context.Properties.MeshStage);
+             }
+ 
++            // TOTK: SPV_KHR_cooperative_matrix (Instructions.GenerateMatrixMultiplyAddSharedKhr) needs the Vulkan memory model in a
++            // shader module; the module's barriers already carry their memory semantics, and it declares no Coherent or Volatile
++            if (context.UsesCooperativeMatrixKhr)
++            {
++                context.AddExtension("SPV_KHR_vulkan_memory_model");
++                context.AddCapability(Capability.VulkanMemoryModel);
++                context.AddCapability(Capability.VulkanMemoryModelDeviceScope);
++                context.SetMemoryModel(context.Properties.UsesPhysicalPointers ? AddressingModel.PhysicalStorageBuffer64 : AddressingModel.Logical,
++                    MemoryModel.Vulkan);
++            }
++
+             byte[] result = context.Generate();
+ 
+             lock (_poolLock)
+--- a/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
++++ b/src/Ryujinx.Graphics.Shader/IGpuAccessor.cs
+@@ -239,6 +239,12 @@ namespace Ryujinx.Graphics.Shader
+         // HMMA.16816 with an f16 accumulator then uses the tensor cores (HelperFunctionManager.GenerateHmma16816F16).
+         bool QueryHostSupportsCooperativeMatrix() => false;
+ 
++        // TOTK: true when the host runs 16 x 16 x 16 f16 cooperative matrices with an f16 accumulator at subgroup scope
++        // (VK_KHR_cooperative_matrix, a subgroup of 32 lanes: AMD's RDNA 3 and 4) and not the 16 x 8 x 16 ones above: HMMA.16816
++        // with an f16 accumulator then runs as one 16 x 16 x 16 multiply-add whose columns 8..15 are left over
++        // (HelperFunctionManager.GenerateHmma16816F16).
++        bool QueryHostSupportsCooperativeMatrixKhr() => false;
++
+         // TOTK: true when the host binds the memory pool table and write log of GlobalToStorage.TryGenerateRawStorageOp (storage
+         // buffers with constant buffer slot GlobalToStorage.GmemMapCbSlot): a global memory access traced to no storage buffer
+         // then goes through a physical pointer instead of being dropped.
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereTensor.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereTensor.cs
+@@ -171,14 +171,18 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             if (size == 1 && !f32 && defs.Stage == ShaderStage.Compute)
+             {
+                 int threads = defs.ComputeLocalSizeX * defs.ComputeLocalSizeY * defs.ComputeLocalSizeZ;
+-                int memoryId = context.ResourceManager.GetHmmaScratchMemoryId(System.Math.Max(1, (threads + 31) / 32));
++                // TOTK: a block of HelperFunctionManager.HmmaBlockWords words per subgroup (384 on VK_KHR_cooperative_matrix)
++                int blockWords = HelperFunctionManager.HmmaBlockWords(HelperFunctionManager.CoopMatrixMode(context.TranslatorContext.GpuAccessor));
++                int memoryId = context.ResourceManager.GetHmmaScratchMemoryId(System.Math.Max(1, (threads + 31) / 32), blockWords);
+ 
+                 Operand tidX = context.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(0));
+                 Operand tidY = context.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(1));
+                 Operand tidZ = context.Load(StorageKind.Input, IoVariable.ThreadId, null, Const(2));
+                 Operand flat = context.IAdd(tidX, context.IAdd(context.IMultiply(tidY, Const(defs.ComputeLocalSizeX)),
+                                                               context.IMultiply(tidZ, Const(defs.ComputeLocalSizeX * defs.ComputeLocalSizeY))));
+-                Operand block = context.ShiftLeft(context.ShiftRightU32(flat, Const(5)), Const(8));   // the subgroup's 256 words (Metal SIMD-groups are 32 wide, as the warp)
++                Operand block = blockWords == 256
++                    ? context.ShiftLeft(context.ShiftRightU32(flat, Const(5)), Const(8))   // the subgroup's 256 words (Metal SIMD-groups are 32 wide, as the warp)
++                    : context.IMultiply(context.ShiftRightU32(flat, Const(5)), Const(blockWords));
+ 
+                 (Operand d0, Operand d1) = context.Add(Instruction.MatrixMultiplyAdd, (Local(), Local()), Const(memoryId), ALaneId(context), block,
+                     AGpr(x.Ra), AGpr(x.Ra + 1), AGpr(x.Ra + 2), AGpr(x.Ra + 3), AGpr(x.Rb), AGpr(x.Rb + 1), AGpr(x.Rc), AGpr(x.Rc + 1));
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Instruction.cs
+@@ -131,6 +131,8 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
+         // TOTK: D = A * B + C of HMMA.16816 (f16) as cooperative matrices, from and into a subgroup's block of shared memory
+         // (HelperFunctionManager.GenerateHmma16816F16): sources the memory id (constant) and the block's word offset
+         MatrixMultiplyAddShared,
++        // TOTK: the same on VK_KHR_cooperative_matrix's 16 x 16 x 16 matrices, from and into a 384-word block
++        MatrixMultiplyAddSharedKhr,
+ 
+         Count,
+ 
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/AstOptimizer.cs
+@@ -222,6 +222,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+                     {
+                         case Instruction.Call:
+                         case Instruction.MatrixMultiplyAddShared:   // TOTK: stores D into shared memory
++                        case Instruction.MatrixMultiplyAddSharedKhr:
+                             return true;
+                         case Instruction.Barrier:
+                         case Instruction.GroupMemoryBarrier:
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/InstructionInfo.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/InstructionInfo.cs
+@@ -134,6 +134,7 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+             Add(Instruction.VoteAllEqual,             AggregateType.Bool,   AggregateType.Bool);
+             Add(Instruction.VoteAny,                  AggregateType.Bool,   AggregateType.Bool);
+             Add(Instruction.MatrixMultiplyAddShared,  AggregateType.Void,   AggregateType.S32,     AggregateType.U32);
++            Add(Instruction.MatrixMultiplyAddSharedKhr, AggregateType.Void, AggregateType.S32,     AggregateType.U32);
+ #pragma warning restore IDE0055
+         }
+ 
+--- a/src/Ryujinx.Graphics.Shader/StructuredIr/ShaderProperties.cs
++++ b/src/Ryujinx.Graphics.Shader/StructuredIr/ShaderProperties.cs
+@@ -25,6 +25,10 @@ namespace Ryujinx.Graphics.Shader.StructuredIr
+         // TOTK: an NVN2 task or mesh shader, generated as a VK_EXT_mesh_shader stage (CodeGen/Spirv/MeshStageWrapper.cs)
+         public MeshStage MeshStage { get; set; }
+ 
++        // TOTK: HMMA.16816 runs on VK_KHR_cooperative_matrix (ResourceManager.GetHmmaScratchMemoryId with a 384-word block): its helper
++        // is declared DontInline (SpirvGenerator)
++        public bool HmmaCooperativeMatrixKhr { get; set; }
++
+         public ShaderProperties()
+         {
+             _constantBuffers = new Dictionary<int, BufferDefinition>();
+--- a/src/Ryujinx.Graphics.Shader/Translation/HelperFunctionManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/HelperFunctionManager.cs
+@@ -11,9 +11,21 @@ namespace Ryujinx.Graphics.Shader.Translation
+         private readonly Dictionary<int, int> _functionIds;
+         private readonly ShaderStage _stage;
+ 
+-        private readonly bool _coopMatrix;   // TOTK: IGpuAccessor.QueryHostSupportsCooperativeMatrix
++        private readonly int _coopMatrix;   // TOTK: CoopMatrixMode
+ 
+-        public HelperFunctionManager(List<Function> functionList, ShaderStage stage, bool coopMatrix = false)
++        // TOTK: how HMMA.16816 with an f16 accumulator runs (GenerateHmma16816F16): CoopNone emulated lane by lane, CoopNv on
++        // VK_NV_cooperative_matrix's 16 x 8 x 16 matrices (IGpuAccessor.QueryHostSupportsCooperativeMatrix), CoopKhr on
++        // VK_KHR_cooperative_matrix's 16 x 16 x 16 ones (QueryHostSupportsCooperativeMatrixKhr)
++        public const int CoopNone = 0, CoopNv = 1, CoopKhr = 2;
++
++        public static int CoopMatrixMode(IGpuAccessor gpuAccessor) =>
++            gpuAccessor.QueryHostSupportsCooperativeMatrix() ? CoopNv : gpuAccessor.QueryHostSupportsCooperativeMatrixKhr() ? CoopKhr : CoopNone;
++
++        // TOTK: the words of a subgroup's block of the HMMA scratch (ResourceManager.GetHmmaScratchMemoryId; InstEmitAmpereTensor.AHmma):
++        // 256, or 384 for CoopKhr, whose B and C hold 16 columns
++        public static int HmmaBlockWords(int coopMatrix) => coopMatrix == CoopKhr ? 384 : 256;
++
++        public HelperFunctionManager(List<Function> functionList, ShaderStage stage, int coopMatrix = CoopNone)
+         {
+             _functionList = functionList;
+             _functionIds = new Dictionary<int, int>();
+@@ -210,7 +222,9 @@ namespace Ryujinx.Graphics.Shader.Translation
+         // The block holds A row-major (words 0..127, 8 a row), B transposed (128..191: row n, 8 words of k) and C / D row-major (192..255, 4 a row), so every lane stores its
+         // packed words as they are. This body computes D from the block lane by lane; the shader build replaces it in the Metal source (dmsh_build.py, HMMA_MSL) with
+         // simdgroup_matrix loads, multiply-accumulates and a store into the same block, which needs no other change: the name, the arguments and the block are the contract
+-        private static Function GenerateHmma16816F16(int id, bool coopMatrix)
++        // TOTK: with CoopKhr the block is 384 words (HmmaBlockWords) and C / D lie at 256..383, 8 words a row: a 16 x 16 matrix whose words 4..7 of
++        // each row (columns 8..15) no lane writes, as B's columns 8..15 (192..255); they give D columns no lane reads back.
++        private static Function GenerateHmma16816F16(int id, int coopMatrix)
+         {
+             EmitterContext context = new();
+ 
+@@ -229,7 +243,9 @@ namespace Ryujinx.Graphics.Shader.Translation
+             context.Store(StorageKind.SharedMemory, id, context.IAdd(Const(128), At(g, 0)), Argument(6));
+             context.Store(StorageKind.SharedMemory, id, context.IAdd(Const(128), At(g, 4)), Argument(7));
+ 
+-            Operand Ct(Operand row) => context.IAdd(bse, context.IAdd(Const(192), context.IAdd(context.ShiftLeft(row, Const(2)), t)));
++            Operand Ct(Operand row) => coopMatrix == CoopKhr
++                ? context.IAdd(bse, context.IAdd(Const(256), context.IAdd(context.ShiftLeft(row, Const(3)), t)))
++                : context.IAdd(bse, context.IAdd(Const(192), context.IAdd(context.ShiftLeft(row, Const(2)), t)));
+ 
+             context.Store(StorageKind.SharedMemory, id, Ct(g), Argument(8));
+             context.Store(StorageKind.SharedMemory, id, Ct(g8), Argument(9));
+@@ -237,10 +253,10 @@ namespace Ryujinx.Graphics.Shader.Translation
+             context.SubgroupBarrier();
+ 
+             // TOTK: with host cooperative matrices the tensor cores compute D from the block and store it over C (Spirv
+-            // Instructions.GenerateMatrixMultiplyAddShared); each lane reads its two words back
+-            if (coopMatrix)
++            // Instructions.GenerateMatrixMultiplyAddShared, GenerateMatrixMultiplyAddSharedKhr); each lane reads its two words back
++            if (coopMatrix != CoopNone)
+             {
+-                context.Add(Instruction.MatrixMultiplyAddShared, null, Const(id), bse);
++                context.Add(coopMatrix == CoopKhr ? Instruction.MatrixMultiplyAddSharedKhr : Instruction.MatrixMultiplyAddShared, null, Const(id), bse);
+                 context.SubgroupBarrier();
+ 
+                 Operand dLow = context.Load(StorageKind.SharedMemory, id, Ct(g));
+--- a/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/ResourceManager.cs
+@@ -129,11 +129,13 @@ namespace Ryujinx.Graphics.Shader.Translation
+         // workgroup, made the first time an HMMA needs it
+         public int HmmaScratchMemoryId { get; private set; } = -1;
+ 
+-        public int GetHmmaScratchMemoryId(int subgroups)
++        // TOTK: blockWords, the words of a subgroup's block (HelperFunctionManager.HmmaBlockWords)
++        public int GetHmmaScratchMemoryId(int subgroups, int blockWords = 256)
+         {
+             if (HmmaScratchMemoryId < 0)
+             {
+-                HmmaScratchMemoryId = Properties.AddSharedMemory(new MemoryDefinition("hmma_scratch", AggregateType.Array | AggregateType.U32, 256 * subgroups));
++                HmmaScratchMemoryId = Properties.AddSharedMemory(new MemoryDefinition("hmma_scratch", AggregateType.Array | AggregateType.U32, blockWords * subgroups));
++                Properties.HmmaCooperativeMatrixKhr = blockWords == HelperFunctionManager.HmmaBlockWords(HelperFunctionManager.CoopKhr);
+             }
+ 
+             return HmmaScratchMemoryId;
+--- a/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/TranslatorContext.cs
+@@ -277,7 +277,7 @@ namespace Ryujinx.Graphics.Shader.Translation
+                 funcs.Add(null);
+             }
+ 
+-            HelperFunctionManager hfm = new(funcs, Definitions.Stage, GpuAccessor.QueryHostSupportsCooperativeMatrix());
++            HelperFunctionManager hfm = new(funcs, Definitions.Stage, HelperFunctionManager.CoopMatrixMode(GpuAccessor));
+ 
+             for (int i = 0; i < functions.Length; i++)
+             {
+--- /dev/null
++++ b/src/Spv.Generator/CooperativeMatrixKhr.cs
+@@ -0,0 +1,70 @@
++using static Spv.Specification;
++
++namespace Spv.Generator
++{
++    // TOTK: the SPV_KHR_cooperative_matrix pieces the generated grammar (2021) does not have, for HMMA.16816 on AMD's RDNA 3 and
++    // 4 (Ryujinx.Graphics.Shader CodeGen/Spirv/Instructions.cs GenerateMatrixMultiplyAddSharedKhr). Values from the SPIR-V
++    // registry's unified1 spirv.core.grammar.json. The matrix's use and a load's or store's layout are constant ids.
++    public partial class Module
++    {
++        public const Capability CapabilityCooperativeMatrixKHR = (Capability)6022;
++        public const int CooperativeMatrixUseA = 0, CooperativeMatrixUseB = 1, CooperativeMatrixUseAccumulator = 2;
++        public const int CooperativeMatrixRowMajor = 0, CooperativeMatrixColumnMajor = 1;
++        private const Op OpTypeCooperativeMatrixKHR = (Op)4456;
++        private const Op OpCooperativeMatrixLoadKHR = (Op)4457;
++        private const Op OpCooperativeMatrixStoreKHR = (Op)4458;
++        private const Op OpCooperativeMatrixMulAddKHR = (Op)4459;
++
++        // A type goes with the other type declarations, once per distinct operands.
++        public Instruction TypeCooperativeMatrixKHR(Instruction componentType, Instruction scope, Instruction rows, Instruction columns, Instruction use)
++        {
++            Instruction result = NewInstruction(OpTypeCooperativeMatrixKHR);
++
++            result.AddOperand(componentType);
++            result.AddOperand(scope);
++            result.AddOperand(rows);
++            result.AddOperand(columns);
++            result.AddOperand(use);
++            AddTypeDeclaration(result, false);
++
++            return result;
++        }
++
++        public Instruction CooperativeMatrixLoadKHR(Instruction resultType, Instruction pointer, Instruction memoryLayout, Instruction stride)
++        {
++            Instruction result = NewInstruction(OpCooperativeMatrixLoadKHR, GetNewId(), resultType);
++
++            result.AddOperand(pointer);
++            result.AddOperand(memoryLayout);
++            result.AddOperand(stride);
++            AddToFunctionDefinitions(result);
++
++            return result;
++        }
++
++        public Instruction CooperativeMatrixStoreKHR(Instruction pointer, Instruction obj, Instruction memoryLayout, Instruction stride)
++        {
++            Instruction result = NewInstruction(OpCooperativeMatrixStoreKHR);
++
++            result.AddOperand(pointer);
++            result.AddOperand(obj);
++            result.AddOperand(memoryLayout);
++            result.AddOperand(stride);
++            AddToFunctionDefinitions(result);
++
++            return result;
++        }
++
++        public Instruction CooperativeMatrixMulAddKHR(Instruction resultType, Instruction a, Instruction b, Instruction c)
++        {
++            Instruction result = NewInstruction(OpCooperativeMatrixMulAddKHR, GetNewId(), resultType);
++
++            result.AddOperand(a);
++            result.AddOperand(b);
++            result.AddOperand(c);
++            AddToFunctionDefinitions(result);
++
++            return result;
++        }
++    }
++}

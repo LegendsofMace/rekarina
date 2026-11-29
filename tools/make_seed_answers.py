@@ -8,7 +8,8 @@ runtime/gfx_shader.c "answers met in play"), so the default variants the setup p
 draw or dispatch is left out until it is there; and a pipeline key of the release's seed (tools/make_seed_keys.py)
 whose shader the player's cache does not hold is dropped by the boot prewarm, so that pipeline too is built in play.
 
-Each input is a game folder that gathered these files in play: shader-answers.bin (every variant resolved, by input
+Each input is a game folder that gathered these files in play, or the met/ folder of a player's problem report
+(runtime/report.c): shader-answers.bin (every variant resolved, by input
 id), pipeline-keys.bin and pipeline-keys-mesh.bin (the shaders of every graphics, mesh and geometry pipeline built)
 and compute-used.bin (every compute shader dispatched). The seed takes the answers records of the input ids those
 key files and the release's key seeds (tools/data) name, once per (stage, program hash, answers), with the input id cleared (the translator's use mask decides

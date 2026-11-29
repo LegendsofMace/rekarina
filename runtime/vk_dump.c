@@ -742,9 +742,14 @@ void vk_dump_draw(VkExec *ex, const VkPipeState *s, VkPipeline p, const VkPipeIn
         goto out;
     }
     Str b = {0};
-    sp(&b, "vs %016llx fs %016llx prog %llu prim %d depth test %d write %d func %d blend %#x t0 src %u dst %u eq %u "
+    // the shaders by SPIR-V hash (sh_<hash>.spv) and by input id, as the logs print them (a draw's pipeline wait, the
+    // lost device's pass and draw marks)
+    unsigned long long iv = 0, ifs = 0;
+    for (int i = 0; i < 8; i++)
+        iv = iv << 8 | (s->vs ? gfx_shader_input_id(s->vs)[i] : 0), ifs = ifs << 8 | (s->fs ? gfx_shader_input_id(s->fs)[i] : 0);
+    sp(&b, "vs %016llx fs %016llx in %016llx/%016llx prog %llu prim %d depth test %d write %d func %d blend %#x t0 src %u dst %u eq %u "
            "a %u/%u/%u wmask %#x\n",
-       (unsigned long long)shader_hash(s->vs), (unsigned long long)shader_hash(s->fs),
+       (unsigned long long)shader_hash(s->vs), (unsigned long long)shader_hash(s->fs), iv, ifs,
        (unsigned long long)(ex->prog ? ex->prog->serial : 0), s->prim, (int)s->ds.dt, (int)s->ds.dw, (int)s->ds.df,
        (unsigned)s->color.blend_en, (unsigned)s->blend[0].src_rgb, (unsigned)s->blend[0].dst_rgb, (unsigned)s->blend[0].eq_rgb,
        (unsigned)s->blend[0].src_a, (unsigned)s->blend[0].dst_a, (unsigned)s->blend[0].eq_a, (unsigned)s->chmask.mask);
@@ -778,10 +783,11 @@ static void target_line(VkExec *ex, const VkExecTarget *t, const char *tag, int 
                                               t->height, 1, name) :
                       t->is3d ? "3D slice (the volume is dumped as lut<id> where it is sampled)" :
                       copy_out(ex, t->image, t->format, t->aspect, t->level, t->base_layer, t->width, t->height, 1, name);
-    fprintf(passes_f, "  %s: nvn %#x %s(%d) %ux%u level %u layers %u+%u samples %u addr %#llx -> %s.png%s%s\n", tag,
-            t->nvn_format, fmt_name(t->format, fn), (int)t->format, t->width, t->height, t->level, t->base_layer,
-            t->layers, t->samples, (unsigned long long)(uintptr_t)t->tex->mem, name, why ? " skipped: " : "",
-            why ? why : "");
+    // the image and its serial at the end: a new serial between two passes into one storage is a new image
+    fprintf(passes_f, "  %s: nvn %#x %s(%d) %ux%u level %u layers %u+%u samples %u addr %#llx -> %s.png%s%s; image %p serial %u "
+            "of %u layers\n", tag, t->nvn_format, fmt_name(t->format, fn), (int)t->format, t->width, t->height, t->level,
+            t->base_layer, t->layers, t->samples, (unsigned long long)(uintptr_t)t->tex->mem, name, why ? " skipped: " : "",
+            why ? why : "", (void *)t->image, t->img ? t->img->serial : 0u, t->img ? t->img->layers : 0u);
 }
 
 static uint64_t targets_sig(const VkExec *ex) {
@@ -1292,7 +1298,100 @@ static int probe_init(void) {
 static void probe_image(VkExec *ex, VkImage image, VkFormat format, VkImageAspectFlags aspect, uint32_t level,
                         uint32_t layer, uint32_t z, uint32_t width, uint32_t height, uint64_t addr);
 
+// DEBUG-MASKSERIES: REKARINA_MASK_SERIES=<from>:<count>:<dir>: OoT's screen-space shadow mask, every frame from present
+// <from> on for <count> frames, as <dir>/m<frame>.png. The mask is an RGBA8 colour target of the scene's size that
+// one-target passes draw into, MIN-blended: with the scene depth attached the grass's and the characters' square maps
+// in green and blue, then without it the sun's cascades and the static map in green (with red and alpha); other
+// passes (the characters' maps, a scene-size colour pass) come between them. So each pass into that target (the first
+// of a frame known by the depth beside it) copies it into the frame's one buffer, the later copy over the earlier, and
+// the buffer is written out once the frame's last copy is done (its submission's fence, taken at the first pass of the
+// next frame): red, green and blue as stored.
+typedef struct { VkBuffer buf; VmaAllocation alloc; const uint8_t *map; uint32_t w, h; char path[460]; } MaskJob;
+static void mask_done(void *arg) {
+    MaskJob *j = arg;
+    VmaAllocator vma = vk_ctx()->vma;
+    vmaInvalidateAllocation(vma, j->alloc, 0, VK_WHOLE_SIZE);
+    uint64_t n = (uint64_t)j->w * j->h;
+    uint8_t *out = malloc(n * 4);
+    if (out) {
+        for (uint64_t i = 0; i < n; i++) memcpy(out + 4 * i, j->map + 4 * i, 3), out[4 * i + 3] = 255;
+        rt_write_png(j->path, out, j->w, j->h);
+        free(out);
+    }
+    vmaDestroyBuffer(vma, j->buf, j->alloc);
+    free(j);
+}
+static void mask_series(VkExec *ex) {
+    static int on = -1;
+    static uint64_t from, count, job_frame, job_fence;
+    static char mdir[400];
+    static MaskJob *job;   // this frame's buffer, copied into by every mask pass of the frame
+    static VkImage job_image;   // the mask: the first pass of a frame into it has the scene depth, later ones may not
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    if (!on) return;
+    if (on < 0) {
+        const char *e = cfg_env("REKARINA_MASK_SERIES");
+        char *q = NULL;
+        on = 0;
+        if (!e || !*e || !(from = strtoull(e, &q, 10)) || *q != ':' || !(count = strtoull(q + 1, &q, 10)) || *q != ':') return;
+        snprintf(mdir, sizeof mdir, "%s", q + 1);
+        plat_file_mkdir_p(mdir);
+        on = 1;
+        rt_log("vk_dump: the shadow mask of presents %llu..%llu goes to %s", (unsigned long long)from,
+               (unsigned long long)(from + count - 1), mdir);
+    }
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
+    const VkExecTarget *c = &ex->color[0], *z = &ex->depth;
+    int mask = ex->pass_ncolor == 1 && c->image && c->format == VK_FORMAT_R8G8B8A8_UNORM && z->image &&
+               c->width == z->width && c->height == z->height && c->width >= 640 && !c->is3d && c->samples <= 1;
+    plat_mutex_lock(&lock);
+    if (job && job_frame != f) {   // a later frame: the earlier one's last copy is in job_fence's submission
+        vk_completion_add(job_fence, mask_done, job);
+        job = NULL, job_image = VK_NULL_HANDLE;
+    }
+    if (job && ex->pass_ncolor == 1 && c->image == job_image) mask = 1;   // the sun's pass draws without the depth
+    if (!job && mask) job_image = c->image;
+    if (mask && f >= from && f < from + count) {
+        if (job && (job->w != c->width || job->h != c->height)) {   // another size within a frame: keep the first
+            plat_mutex_unlock(&lock);
+            return;
+        }
+        if (!job) {
+            MaskJob *j = calloc(1, sizeof *j);
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 4ull * c->width * c->height,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO,
+                                          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+            VmaAllocationInfo info;
+            if (!j || vmaCreateBuffer(vk_ctx()->vma, &bi, &ai, &j->buf, &j->alloc, &info) != VK_SUCCESS || !info.pMappedData) {
+                free(j);
+                plat_mutex_unlock(&lock);
+                return;
+            }
+            j->map = info.pMappedData, j->w = c->width, j->h = c->height;
+            snprintf(j->path, sizeof j->path, "%s/m%05llu.png", mdir, (unsigned long long)f);
+            job = j, job_frame = f;
+        }
+        VkMemoryBarrier2 pre = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        VkMemoryBarrier2 post = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                 .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                                 .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+        VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &pre};
+        vkCmdPipelineBarrier2(ex->cb, &di);
+        VkBufferImageCopy r = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {c->width, c->height, 1}};
+        vkCmdCopyImageToBuffer(ex->cb, c->image, VK_IMAGE_LAYOUT_GENERAL, job->buf, 1, &r);
+        di.pMemoryBarriers = &post;
+        vkCmdPipelineBarrier2(ex->cb, &di);
+        ex->recorded += 3;
+        job_fence = ex->fence;
+    }
+    plat_mutex_unlock(&lock);
+}
+
 void vk_probe_pass_end(VkExec *ex) {
+    mask_series(ex);   // DEBUG-MASKSERIES
     if (!probe_init()) return;
     const VkExecTarget *t = ex->color[0].image ? &ex->color[0] : ex->depth.image ? &ex->depth : NULL;
     if (!t || t->is3d || t->blocks || t->samples > 1 || !t->width || !t->height) return;

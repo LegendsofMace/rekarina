@@ -17,6 +17,7 @@
 #define PG 4096ull
 
 static int fails;
+static uint64_t B = 16;   // pages per dirty block (REKARINA_DIRTY_BLOCK_KB / 4, as linux.c bk_block_init)
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 static int mfd = -1;
@@ -56,6 +57,8 @@ static void *writer(void *arg) {
 }
 
 int main(void) {
+    const char *bk = getenv("REKARINA_DIRTY_BLOCK_KB");
+    if (bk && *bk) { long kb = strtol(bk, NULL, 0); B = 1; while (B * 2 <= (uint64_t)(kb < 4 ? 4 : kb) / 4) B *= 2; }
     if (!plat_mem_reserve(BASE, N, 1) || !plat_mem_commit(BASE, N)) { printf("cannot reserve\n"); return 2; }
     uint64_t *pages = malloc(16384 * sizeof *pages);
     if (plat_mem_written(BASE, PG, pages, 1, 0) == UINT64_MAX) {   // no asynchronous write protection (a container, an old kernel)
@@ -73,7 +76,7 @@ int main(void) {
     for (uint64_t i = 0; i < N; i += PG) bad += i == 9 * PG ? m[i] != 0x11 : m[i] != (uint8_t)(i / PG * 7 + 1), bad += m[i + PG - 1] != 0x5a;
     CHECK(!bad, "%d bytes changed by the swap", bad);
     n = written(pages, 0);
-    CHECK(n == 1 && pages[0] == BASE + 9 * PG, "after backing: %llu dirty pages (first %#llx), expected page 9 only", (unsigned long long)n, n ? (unsigned long long)pages[0] : 0ull);
+    CHECK(n == B && pages[0] == BASE + (9 & ~(B - 1)) * PG, "after backing: %llu dirty pages (first %#llx), expected page 9's block", (unsigned long long)n, n ? (unsigned long long)pages[0] : 0ull);
     n = written(pages, 1);
     n = written(pages, 1);
     CHECK(n == 0, "after a reset: %llu pages", (unsigned long long)n);
@@ -81,17 +84,17 @@ int main(void) {
     m[5 * PG + 1] = 2;
     m[700 * PG] = 3;
     n = written(pages, 1);
-    CHECK(n == 2 && pages[0] == BASE + 5 * PG && pages[1] == BASE + 700 * PG, "two writes: %llu pages", (unsigned long long)n);
+    CHECK(n == 2 * B && pages[0] == BASE + (5 & ~(B - 1)) * PG && pages[B] == BASE + (700 & ~(B - 1)) * PG, "two writes: %llu pages", (unsigned long long)n);
     m[5 * PG] = 4;   // closed again by the reset: faults, is marked, opens
     n = written(pages, 1);
-    CHECK(n == 1 && pages[0] == BASE + 5 * PG, "write after reset: %llu pages", (unsigned long long)n);
+    CHECK(n == B && pages[0] == BASE + (5 & ~(B - 1)) * PG, "write after reset: %llu pages", (unsigned long long)n);
     // memory.c's protections compose: read-only, then writable again
     CHECK(plat_mem_protect(BASE + 20 * PG, 4 * PG, PLAT_PROT_READ), "protect read");
     CHECK(plat_mem_state(BASE + 20 * PG, BASE + 24 * PG, &(uint64_t){0}) == PLAT_PROT_READ, "state read");
     CHECK(plat_mem_protect(BASE + 20 * PG, 4 * PG, PLAT_PROT_RW), "protect rw");
     m[21 * PG] = 9;
     n = written(pages, 1);
-    CHECK(n == 1 && pages[0] == BASE + 21 * PG, "composed protection: %llu pages", (unsigned long long)n);
+    CHECK(n == B && pages[0] == BASE + (21 & ~(B - 1)) * PG, "composed protection: %llu pages", (unsigned long long)n);
     // no write is lost across a swap: four threads count into their own pages while the range is unbacked and backed
     PlatThread *t[4];
     for (int i = 0; i < 4; i++) t[i] = NULL;
@@ -112,14 +115,14 @@ int main(void) {
         CHECK(seen == wcount[i], "writer %d: memory holds %llu, it wrote %llu", i, (unsigned long long)seen, (unsigned long long)wcount[i]);
     }
     n = written(pages, 1);
-    CHECK(n >= 1 && n <= 5 + 4, "after the swaps: %llu dirty pages", (unsigned long long)n);
+    CHECK(n >= 1 && n <= (5 + 4) * B, "after the swaps: %llu dirty pages", (unsigned long long)n);
     // give it back: bytes kept, only the pages written since are reported
     CHECK(plat_mem_unback(BASE, N, release, NULL) == 1, "final unback");
     bad = 0;
     for (uint64_t i = 64 * PG; i < 200 * PG; i += PG) bad += m[i] != (uint8_t)(i / PG * 7 + 1);
     CHECK(!bad, "%d bytes changed on the way back", bad);
     n = written(pages, 1);
-    CHECK(n != UINT64_MAX && n <= 16, "after unback: %llu pages written", (unsigned long long)n);
+    CHECK(n != UINT64_MAX && n <= 16 * B, "after unback: %llu pages written", (unsigned long long)n);
     m[40 * PG] = 1;
     n = written(pages, 1);
     CHECK(n == 1 && pages[0] == BASE + 40 * PG, "kernel watch again: %llu pages", (unsigned long long)n);

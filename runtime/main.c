@@ -292,6 +292,42 @@ static void crash_handler(const PlatCrash *x) {
     plat_exit(71);
 }
 
+// ---- the game's end, guarded
+// Players with FSR frame generation on 8 GB cards had a frozen game whose process could not be ended (2026-11-22). Every
+// exit path (the window's close and the menu's Quit, the game's own exit, the end of a --seconds run) arms this before
+// its flushes. If the process still runs EXIT_GRACE_MS later, a thread the exit waits for (a stalled present, a driver
+// call that does not return) holds it: the log says so and the process ends without the rest (plat_terminate: no
+// libraries' detach either). What the flushes write survives a cut: saves commit through ready-<n> folders that the
+// next start rolls forward (fs_host.c), the pipeline cache through a file that replaces the old one whole.
+// REKARINA_EXIT_GRACE_MS sets the wait, REKARINA_TEST_EXIT_HANG=1 makes the exit wait for ever once armed (test switches).
+#define EXIT_GRACE_MS 30000u   // a pipeline cache of 0.6 GB written to a slow disk still fits
+static volatile int32_t exit_armed;
+static uint32_t exit_grace_ms = EXIT_GRACE_MS;
+static char exit_why[64];
+
+static void exit_guard_main(void *arg) {
+    (void)arg;
+    plat_sleep_ms(exit_grace_ms);
+    rt_log("exit: the game had not ended %.1f s after its exit began (%s; frame generation %s): something it waits for "
+           "does not come back, so the process ends now without the rest", exit_grace_ms / 1000.0, exit_why,
+           cfg_value("REKARINA_FRAMEGEN"));
+    plat_terminate(0);
+}
+
+void rt_exit_guard(const char *why) {
+    if (plat_xchg32(&exit_armed, 1)) return;
+    snprintf(exit_why, sizeof exit_why, "%s", why);
+    const char *e = cfg_env("REKARINA_EXIT_GRACE_MS");
+    if (e && atoi(e) > 0) exit_grace_ms = (uint32_t)atoi(e);
+    if (!plat_thread_spawn(exit_guard_main, NULL, "exit guard", 0)) rt_log("exit: the guard of the exit could not start");
+    const char *hang = cfg_env("REKARINA_TEST_EXIT_HANG");
+    if (hang && *hang == '1') {
+        rt_log("exit: REKARINA_TEST_EXIT_HANG: the exit (%s) waits here for ever; the guard ends it in %u ms", why,
+               exit_grace_ms);
+        for (;;) plat_sleep_ms(1000);
+    }
+}
+
 // ---- self-test: layout, dispatch table, host-function registry, without game files
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("  FAIL: " __VA_ARGS__); putchar('\n'); } } while (0)
@@ -589,6 +625,29 @@ int main(int argc, char **argv) {
     // costs a full tick. REKARINA_TIMER_1MS=0 keeps the default for comparison.
     plat_power_full();
     if (cfg_bool("REKARINA_TIMER_1MS")) plat_timer_1ms();
+    {   // The working set's soft minimum (platform.h plat_ws_floor): a quarter of the RAM, at most 4 GiB, so the game's
+        // pages are not the first Windows trims when the PC runs short of memory. REKARINA_WS_FLOOR_MB=<MiB> sets
+        // another (at most half the RAM), 0 leaves Windows' own.
+        float used = 0, total = 0, proc = 0;
+        plat_mem_info(&used, &total, &proc);
+        uint64_t ram = total > 0 ? (uint64_t)total : 0, mb = ram / 4 > 4096 ? 4096 : ram / 4;
+        const char *e = cfg_get("REKARINA_WS_FLOOR_MB");
+        if (e && *e) mb = strtoull(e, NULL, 10), mb = mb > ram / 2 ? ram / 2 : mb;
+        unsigned long err = 0;
+        if (mb && plat_ws_floor(mb, &err))
+            rt_log("main: the working set's minimum is %llu MiB of the PC's %llu MiB (REKARINA_WS_FLOOR_MB)",
+                   (unsigned long long)mb, (unsigned long long)ram);
+        else if (mb && err)
+            rt_log("main: the working set's minimum of %llu MiB was refused (error %lu)", (unsigned long long)mb, err);
+    }
+    {   // the system, and Windows' GPU scheduling (a tester's stutter went with it turned off, 2026-11-27)
+        char os[128];
+        int hs = plat_gpu_scheduling();
+        if (plat_os_version(os, sizeof os))
+            rt_log("main: %s%s%s", os, plat_is_wine() ? " (Wine)" : "",
+                   hs > 0 ? ", hardware-accelerated GPU scheduling on" : hs == 0 ? ", hardware-accelerated GPU scheduling OFF" : "");
+    }
+    mem_cold_start();
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
                      .gpu = cfg_get("REKARINA_GPU")};
     portable_paths(&cfg);   // command-line paths below still win
@@ -636,6 +695,7 @@ int main(int argc, char **argv) {
     }
     if (!mode) {
         report_last_run_failed();   // read now, while logs/rekarina.1.log is the run before this one
+        report_last_run_os_events();
         {   // The game above the desktop's other programs (process_priority = normal | above | high; above by default).
             // Its frame is some twelve busy threads on the machine's cores: with a sensor monitor, a browser and a
             // download client taking a quarter of an 8-core CPU at normal priority, the camera spin fell from 94 to

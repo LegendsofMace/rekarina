@@ -55,6 +55,10 @@
 # Build known pipelines ahead of time: before the game starts, every shader and pipeline the earlier sessions and the
 # release recorded is built (seconds when the caches have them; longer after an install or a driver update).
 # pipe_prebuild = 1
+# Of the pipelines the release recorded, which are built at the start: all, used (only those this PC has drawn; the
+# others are built at their first draw), or auto (used when the card has less than 7 GB of video memory or the PC less
+# than 20 GB of RAM, all otherwise).
+# seed_prebuild = auto
 # The picture with the count while that takes longer than about a second; 0 keeps the window closed until then.
 # prep_screen = 1
 # Threads that translate known shaders at start (1 to 64; default: half the CPU threads, at most 16).
@@ -154,7 +158,9 @@
 # The notice at the top of the picture when the game needs more video memory than the card has free (the log
 # notes it either way): 1 shows it, 0 (default) does not.
 # vram_notice = 0
-# Which GPU to use: its index in the log, or part of its name. Default: the first discrete GPU with Vulkan 1.3.
+# Which GPU to use: its index in the log, or part of its name. Default: the first discrete GPU with Vulkan 1.3. The
+# menu writes both; where the index's card does not have the name (another order after a driver update), the card
+# with the name is taken, and where no card has it, the default.
 # gpu_index = 0
 # gpu_name = NVIDIA
 # Game resolution: the size the game draws its picture and interface in (1280x720 to 7680x4320). Above 1920x1080 the
@@ -173,6 +179,15 @@
 # from 0 (off) to 100. Changes while the game runs take effect at once.
 # upscaler = fsr
 # sharpness = 80
+# The upscalers' own sharpening (DLSS, DLAA, FSR 3.1 / 4, FSR 1 on the scene): 0 to 100, applied to their 3D picture
+# before the HUD is drawn over it, whatever the scaling to the window is; auto (the default) keeps each where it was:
+# FSR's at the sharpness above, DLSS's at the present only with the scaling to the window on fsr. Changes while the game
+# runs take effect at once.
+# upscaler_sharpness = auto
+# Without DLSS, DLAA or FSR: 1 replaces the game's own scaler (a network that sharpens the picture strongly, made to
+# enlarge a smaller scene) with a plain copy sharpened by RCAS at the sharpness above, so 0 there is no sharpening at
+# all. Changes while the game runs take effect at once.
+# plain_scaler = 0
 # Picture shape when the window's shape differs from the game resolution's (a 16:9 picture in a 21:9 fullscreen
 # window): fit, the default, keeps the shape, with black bars at the sides or above and below, so a 16:9 game in a wider
 # window is no longer stretched as it used to be; stretch fills the window. Changes while the game runs take effect at
@@ -198,6 +213,16 @@
 # leaf shadows look blocky and jump) or a fixed 256, 512, 768, 1024, 1536 or 2048. Above 960 the texture heap grows with
 # it. 256 is coarser than the game's own and is for integrated GPUs short of memory bandwidth. Read at start.
 # shadow_res = game
+# OoT: the size of the sun's shadow map for trees, bushes and grass (its three cascades): auto (by the card's video
+# memory: game under 7 GiB and on an integrated GPU, 2200 under 11 GiB, 3072 from there), game (the game's 1600), 2200
+# or 3072. Larger draws those shadows finer and calmer while the camera moves; at 3072 the nearest cascade also stays
+# put in the world while the camera turns and the hero walks. Changes while the game runs take effect at once.
+# sun_shadow = auto
+# OoT: the size of the far shadow map of the towns (buildings, terrain and trunks; the game's is 12288 a side, 288 MiB of
+# video memory): auto (6144 on cards with under 7 GiB of their own video memory and on an integrated GPU, the game's on
+# the others), game, 6144 (72 MiB) or 4096 (32 MiB). Smaller draws those shadows a little softer. Taken when a map is
+# set up, so a change reaches the next map.
+# far_shadow = auto
 
 # Shadow map resolution: the game's sun cascades are 960x960 (and its static shadow maps 1440 and 720) whatever the game
 # resolution; 2 to 4 draws them that many times larger on each side, for sharper shadows. 1 = the game's. The game's
@@ -313,6 +338,13 @@
 [input]
 # Gamepad motion controls (0 = off) and vibration (0 = off).
 # motion = 1
+# The gyro's resting drift: a controller lying still whose aim still turns reads a small rate at rest. The Controls
+# tab's "Calibrate gyro" measures it (the controller on a table for two seconds) and takes it off every reading from
+# then on; 0 takes nothing off (changes while the game runs). The measured values are written by the game into
+# gyro_bias, one entry a controller ("<vendor>:<product>/<serial hash> <x> <y> <z>" in rad/s, separated by ";"): not
+# meant to be typed, and kept when gyro_calibration is 0.
+# gyro_calibration = 1
+# gyro_bias =
 # rumble = 1
 # How the vibration plays (changes while the game runs): auto, the game's fine vibration through RenHDrum
 # (renhdrum.dll beside the game) where it plays the controller: a DualSense's voice coils (on its cable or over
@@ -444,6 +476,10 @@
 # Folder with the Switch shared fonts (BFTTF files, tools/extract_fonts.py output), for Chinese and Korean text.
 # Default: shared-fonts next to rekarina.exe. REKARINA_SHARED_FONTS overrides it.
 # shared_fonts =
+# How many of its last saves the game keeps as backups in profile\save-backup, 1 to 50: each save moves the one it
+# replaces there, and the oldest beyond this count is deleted (after a lower count, at the next save). The launcher's
+# Saves page brings a backup back. The menu's Game tab sets it too. Default: 3.
+# save_backups = 3
 
 [cheats]
 # One line per cheat of the mods' cheat files, mods\<mod>\cheats\<build id>.txt (docs/cheats.md); the Cheats tab of

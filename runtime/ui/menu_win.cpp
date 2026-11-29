@@ -217,6 +217,9 @@ extern "C" int menu_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res)
     case WM_MOUSEWHEEL:
         if (menu_is_open()) menu_event_wheel(0, (float)GET_WHEEL_DELTA_WPARAM(w) / WHEEL_DELTA);
         return 0;
+    case WM_MOUSEACTIVATE:   // a press on the window while it is inactive: it activates the window, the menu does not get it
+        if (LOWORD(l) == HTCLIENT) menu_event_activating_press();
+        return 0;
     case WM_SETFOCUS:
     case WM_KILLFOCUS:
         menu_event_focus(m == WM_SETFOCUS);

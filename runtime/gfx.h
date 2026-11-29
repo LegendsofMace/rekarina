@@ -63,7 +63,8 @@ void gfx_shader_counts(uint64_t *keys, uint64_t *translated);   // distinct keys
 extern int gfx_shader_gmem;
 // 1 when the device has float atomic add on buffers (vk_device.c, before gfx_shader_set_host): jobs say "float_atomics".
 extern int gfx_shader_float_atomics;
-extern int gfx_shader_coop_matrix;   // HMMA.16816 f16 on VK_NV_cooperative_matrix (vk_device.c; translator patch 0033)
+extern int gfx_shader_coop_matrix;   // HMMA.16816 f16 on cooperative matrices (vk_device.c): 1 VK_NV_cooperative_matrix
+                                     // (translator patch 0033), 2 VK_KHR_cooperative_matrix 16 x 16 x 16 (patch 0047)
 extern int gfx_shader_mesh_whole;    // mesh shaders store a primitive's indices whole (vk_device.c; translator patch 0041)
 #define GFX_CB_GMEM (-2)
 #endif
@@ -97,7 +98,14 @@ size_t gfx_shader_warm_list(GfxWarmEnt **out);              // malloc'd; recorde
 // Disk-cache load the caller owns (*owned 1: release it), or the memory cache's entry (*owned 0). NULL if not cached.
 const GfxShader *gfx_shader_load_private(const uint8_t iid[32], int *owned);
 void gfx_shader_release_private(const GfxShader *s);
+// The shader's SPIR-V. A cached shader's words may be parked (gfx_shader.c "Shader code parked"): the call unpacks
+// them and pins them for the calling thread until its next gfx_shader_code_release, which a thread calls only when
+// it holds no pointer this function gave it (the pipeline builders, between two jobs). gfx_shader_park_start starts
+// the thread that parks what no one read for a while; before it nothing is parked.
 const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words);
+void gfx_shader_code_release(void);
+void gfx_shader_park_start(void);
+uint64_t gfx_shader_words(const GfxShader *s);             // the SPIR-V's size in words, without unpacking it
 // A shader of the runtime's own (SPIR-V and a .res.json text as the translator writes them), outside the cache and
 // never freed; its key is the sha256 of both. NULL when the SPIR-V is malformed.
 const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const char *res_json);
@@ -139,6 +147,19 @@ int gfx_shader_stage(const GfxShader *s);                   // GFX_STAGE_VS, GFX
 // generic attributes' locations in their order (*locs, up to 32); 0 for any other shader. gfx_shader_meshc_vs: the
 // vertex shader that reads those vertices back (made once, owned by the cache); NULL on failure.
 int gfx_shader_meshc(const GfxShader *s, uint32_t *vec4s, uint32_t *max_meshlets, const uint8_t **locs);
+// DEBUG-DEPTHNDC: REKARINA_DEPTH_NDC=shader (gfx_shader.c ndc_twin_make): the last stage before the rasterizer converts
+// the -w..w depth itself; gfx_shader_ndc_twin: a vertex, geometry or mesh shader's twin with the converted module (NULL:
+// none), taken by a draw where the stage is the last, whose pipeline then goes without negativeOneToOne;
+// gfx_shader_ndc_done: s is such a twin
+int gfx_mesh_ndc_shader(void);
+int gfx_shader_ndc_done(const GfxShader *s);
+const GfxShader *gfx_shader_ndc_twin(const GfxShader *s);
+// DEBUG-SHADOWCLAMP: REKARINA_SHADOW_CLAMP=shader (vk_exec_draw.c shadow_clamp_mode): the twin of a vertex, tessellation
+// evaluation, geometry or mesh shader whose module holds the depth at the near plane itself, z = max(z, near), for a
+// draw the game asked the depth clamp for and that is made without it; converted 1: the twin also converts the -w..w
+// depth as an ndc twin does (its pipeline goes without negativeOneToOne). Made at the first call for s, from any
+// thread; NULL when the module could not be patched (the draw then keeps the device's clamp).
+const GfxShader *gfx_shader_near_twin(const GfxShader *s, int converted);
 const GfxShader *gfx_shader_meshc_vs(const GfxShader *s);
 int gfx_shader_resources(const GfxShader *s, int kind, const GfxShaderRes **res);   // count of GFX_RES_* kind; array in *res
 uint32_t gfx_shader_slot_mask(const GfxShader *s);                    // texture/image slots whose type its translation read

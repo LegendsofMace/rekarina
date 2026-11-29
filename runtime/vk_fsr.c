@@ -50,7 +50,7 @@ static VkPipeline make_pipeline(VkCtx *c, const uint32_t *code, size_t size) {
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = F.layout};
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    if (vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
     vkDestroyShaderModule(c->device, m, NULL);
     return p;
 }
@@ -114,7 +114,7 @@ static int ensure_images(VkCtx *c, uint32_t w, uint32_t h) {
                                 .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
         if (vmaCreateImage(c->vma, &ci, &ai, &F.img[i], &F.alloc[i], NULL) != VK_SUCCESS) {
             F.img[i] = VK_NULL_HANDLE;
             free_images(c);
@@ -259,6 +259,8 @@ static struct {
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline enc, easu, rcas, dec;
+    VkPipeline sq;                 // the plain scaler's square pass (vk_fsr_plain), made at its first use
+    int sq_tried;
     VkSampler sampler;
     VkImage img[2];                // the encoded scene (scene size), EASU's picture before RCAS (picture size)
     VmaAllocation alloc[2];
@@ -275,7 +277,7 @@ static VkPipeline scene_pipeline(VkCtx *c, const uint32_t *code, size_t size) {
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = S.layout};
     VkPipeline p = VK_NULL_HANDLE;
-    if (vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
+    if (vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
     vkDestroyShaderModule(c->device, m, NULL);
     return p;
 }
@@ -335,8 +337,9 @@ static int scene_image(VkCtx *c, VkCommandBuffer cb, int i, uint32_t w, uint32_t
     VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
                             .format = VK_FORMAT_R16G16B16A16_SFLOAT, .extent = {w, h, 1}, .mipLevels = 1,
                             .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+                            .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                                     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};   // (vk_fsr_plain)
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
     if (vmaCreateImage(c->vma, &ci, &ai, &S.img[i], &S.alloc[i], NULL) != VK_SUCCESS) {
         S.img[i] = VK_NULL_HANDLE;
         return 0;
@@ -382,7 +385,8 @@ int vk_fsr_scene(VkCommandBuffer cb, VkImageView src, uint32_t w, uint32_t h, Vk
     VkCtx *c = vk_ctx();
     if (!S.tried) scene_init(c);
     if (!S.ok || !w || !h || !ow || !oh) return 0;
-    int sharp = cfg_int("REKARINA_SHARPNESS");
+    int sharp = vk_dlaa_up_sharpness();   // the upscalers' own sharpness; at auto, the Sharpness row's
+    if (sharp < 0) sharp = cfg_int("REKARINA_SHARPNESS");
     if (sharp < 0) sharp = 0;
     if (sharp > 100) sharp = 100;
     if (!scene_image(c, cb, 0, w, h) || (sharp > 0 && !scene_image(c, cb, 1, ow, oh))) return 0;
@@ -409,12 +413,110 @@ int vk_fsr_scene(VkCommandBuffer cb, VkImageView src, uint32_t w, uint32_t h, Vk
     return 1;
 }
 
+// RCAS alone on an upscaler's picture before the HUD is drawn over it (vk_dlaa.c sharpen_out): src and dst are RGBA16F
+// images of w x h in GENERAL, src sampled, dst written as storage. The scene FSR's pipelines (this runs on the replay
+// thread too). The caller orders the writes before and the reads after. sharp 1..100 (RCAS's stops as the present's:
+// 100 the strongest, each 50 below halves it). 0: nothing recorded.
+int vk_fsr_sharpen(VkCommandBuffer cb, VkImageView src, VkImageView dst, uint32_t w, uint32_t h, int sharp) {
+    VkCtx *c = vk_ctx();
+    if (!S.tried) scene_init(c);
+    if (!S.ok || !w || !h || sharp <= 0) return 0;
+    if (sharp > 100) sharp = 100;
+    float rcas[8] = {(float)w, (float)h, (float)(100 - sharp) / 50.0f, 0, 0, 0, 0, 0};
+    scene_pass(cb, S.rcas, src, dst, rcas);
+    vkCmdDispatch(cb, (w + 15) / 16, (h + 15) / 16, 1);
+    return 1;
+}
+
+// The game's scaler replaced by a plain scaling (vk_dlaa.c plain_dispatch). src: the scaler's input as the scaler
+// samples it, sw x sh: the game's anti-aliasing writes the square roots of the picture's light there (RGB9E5 words read
+// through an E5B9G9R9 view), close to the eye's scale, as RCAS wants it. RCAS at sharp 1..100 (0: none) there, then
+// the square pass into linear light (tools/make_fsr_scene.py), then a blit into dst (dw x dh, GENERAL), bilinear where
+// the sizes differ. The scene FSR's two work images take the input's size. 0: nothing recorded (no pipeline).
+// A scene smaller than the picture (a handheld's or a Steam Deck's: the game's scaler enlarged 640x360 to 960x540 there,
+// 3.7 ms of a Deck's 22 ms of GPU work in the forest, the frame's costliest dispatch) is enlarged by EASU instead of the
+// blit's bilinear filter: EASU into a work image of the picture's size, RCAS, the square pass, a copy of the same size.
+// The input's square roots are close to the eye's scale, as EASU wants them too. REKARINA_PLAIN_EASU=0: bilinear.
+static int plain_easu(VkCtx *c, VkCommandBuffer cb, VkImageView src, uint32_t sw, uint32_t sh, VkImage dst, uint32_t dw,
+                      uint32_t dh, int sharp) {
+    if (!scene_image(c, cb, 0, dw, dh) || !scene_image(c, cb, 1, dw, dh)) return 0;
+    // EASU into the image the next step does not write; RCAS (if any) into the other; the square pass ends in image 0
+    int e = sharp > 0 ? 0 : 1;
+    float easu[8] = {(float)sw, (float)sh, (float)sw, (float)sh, (float)dw, (float)dh, 0, 0};
+    scene_pass(cb, S.easu, src, S.view[e], easu);
+    vkCmdDispatch(cb, (dw + 15) / 16, (dh + 15) / 16, 1);
+    compute_after_compute(cb);
+    VkImageView in = S.view[e];
+    if (sharp > 0) {
+        float rcas[8] = {(float)dw, (float)dh, (float)(100 - sharp) / 50.0f, 0, 0, 0, 0, 0};
+        scene_pass(cb, S.rcas, S.view[0], S.view[1], rcas);
+        vkCmdDispatch(cb, (dw + 15) / 16, (dh + 15) / 16, 1);
+        compute_after_compute(cb);
+        in = S.view[1];
+    }
+    float sq[8] = {(float)dw, (float)dh, 0, 0, 0, 0, 0, 0};
+    scene_pass(cb, S.sq, in, S.view[0], sq);
+    vkCmdDispatch(cb, (dw + 7) / 8, (dh + 7) / 8, 1);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &d);
+    VkImageBlit whole = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .srcOffsets = {{0, 0, 0}, {(int32_t)dw, (int32_t)dh, 1}},
+                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .dstOffsets = {{0, 0, 0}, {(int32_t)dw, (int32_t)dh, 1}}};
+    vkCmdBlitImage(cb, S.img[0], VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &whole, VK_FILTER_NEAREST);
+    static int told;
+    if (!told++) rt_log("vk: the plain scaler enlarges %ux%u to %ux%u with EASU (REKARINA_PLAIN_EASU=0: bilinear)", sw, sh, dw, dh);
+    return 1;
+}
+
+int vk_fsr_plain(VkCommandBuffer cb, VkImageView src, uint32_t sw, uint32_t sh, VkImage dst, uint32_t dw, uint32_t dh,
+                 int sharp) {
+    VkCtx *c = vk_ctx();
+    if (!S.tried) scene_init(c);
+    if (S.ok && !S.sq_tried) {
+        S.sq_tried = 1;
+        S.sq = scene_pipeline(c, fsr_scene_square_spv, sizeof fsr_scene_square_spv);
+        if (!S.sq) rt_log("vk: the plain scaler's square pass could not be created: the game's scaler stays");
+    }
+    if (sharp > 100) sharp = 100;
+    static int easu_on = -1;
+    if (easu_on < 0) easu_on = rt_knob("PLAIN_EASU", "1");
+    if (S.ok && S.sq && easu_on && (dw > sw || dh > sh)) return plain_easu(c, cb, src, sw, sh, dst, dw, dh, sharp);
+    if (!S.ok || !S.sq || !scene_image(c, cb, 0, sw, sh) || (sharp > 0 && !scene_image(c, cb, 1, sw, sh))) return 0;
+    VkImageView in = src;
+    if (sharp > 0) {
+        float rcas[8] = {(float)sw, (float)sh, (float)(100 - sharp) / 50.0f, 0, 0, 0, 0, 0};
+        scene_pass(cb, S.rcas, src, S.view[1], rcas);
+        vkCmdDispatch(cb, (sw + 15) / 16, (sh + 15) / 16, 1);
+        compute_after_compute(cb);
+        in = S.view[1];
+    }
+    float sq[8] = {(float)sw, (float)sh, 0, 0, 0, 0, 0, 0};
+    scene_pass(cb, S.sq, in, S.view[0], sq);
+    vkCmdDispatch(cb, (sw + 7) / 8, (sh + 7) / 8, 1);
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+    VkDependencyInfo d = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &d);
+    VkImageBlit whole = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .srcOffsets = {{0, 0, 0}, {(int32_t)sw, (int32_t)sh, 1}},
+                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .dstOffsets = {{0, 0, 0}, {(int32_t)dw, (int32_t)dh, 1}}};
+    vkCmdBlitImage(cb, S.img[0], VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &whole,
+                   sw == dw && sh == dh ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    return 1;
+}
+
 void vk_fsr_release(void) {
     VkCtx *c = vk_ctx();
     if (c && S.tried) {
         for (int i = 0; i < 2; i++) scene_free(c, i);
-        VkPipeline ps[4] = {S.enc, S.easu, S.rcas, S.dec};
-        for (int i = 0; i < 4; i++)
+        VkPipeline ps[5] = {S.enc, S.easu, S.rcas, S.dec, S.sq};
+        for (int i = 0; i < 5; i++)
             if (ps[i]) vkDestroyPipeline(c->device, ps[i], NULL);
         if (S.sampler) vkDestroySampler(c->device, S.sampler, NULL);
         if (S.layout) vkDestroyPipelineLayout(c->device, S.layout, NULL);

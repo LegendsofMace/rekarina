@@ -291,12 +291,25 @@ void boot_shots_arm(uint64_t n) {
     rt_log("boot: shots armed: presents %llu..%llu every %llu", arm_lo, arm_hi, arm_step);
 }
 
+// boot_shots_window(first, count, step): count shots, one every step presents from present first, into the same folder
+// beside any series above: oot_warp.c takes them once the hero stands where a warp put him (REKARINA_WARP_SHOTS).
+static uint64_t win_lo, win_hi, win_step;
+void boot_shots_window(uint64_t first, uint64_t count, uint64_t step) {
+    if (!count) return;
+    __atomic_store_n(&win_step, step ? step : 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&win_lo, first, __ATOMIC_RELAXED);
+    __atomic_store_n(&win_hi, first + (count - 1) * (step ? step : 1), __ATOMIC_RELEASE);
+}
+
 static void series_shot(const tex_t *t, uint64_t n) {
-    static int parsed;
+    static int parsed, win_dir;
     static unsigned long long lo, hi, step, next;
     if (arm_hi && n >= arm_lo && n <= arm_hi) lo = arm_lo, hi = arm_hi, step = arm_step;
     static const char *dir;
     static int full, world;
+    uint64_t w_hi = __atomic_load_n(&win_hi, __ATOMIC_ACQUIRE), w_lo = __atomic_load_n(&win_lo, __ATOMIC_RELAXED),
+             w_step = __atomic_load_n(&win_step, __ATOMIC_RELAXED);
+    int in_window = w_hi && n >= w_lo && n <= w_hi && !((n - w_lo) % w_step);
     if (!parsed) {
         full = cfg_get("REKARINA_SHOTS_FULL") != NULL;
         const char *e = cfg_get("REKARINA_SHOTS");
@@ -309,7 +322,9 @@ static void series_shot(const tex_t *t, uint64_t n) {
         if (hi) plat_file_mkdir_p(dir);
         parsed = 1;
     }
-    if (world) {   // the first present at or after each step of the world clock
+    if (in_window) {
+        if (!win_dir) plat_file_mkdir_p(dir), win_dir = 1;
+    } else if (world) {   // the first present at or after each step of the world clock
         int64_t w = frame_step_world_us();
         if (w < 0 || (unsigned long long)w < next || next > hi) return;
         while (next <= (unsigned long long)w) next += step;
@@ -345,6 +360,8 @@ static void series_shot(const tex_t *t, uint64_t n) {
     rt_write_png(path, out, ow, oh);
     free(out);
     free(px);
+    rt_log("boot: shot f%05llu at frame %llu", (unsigned long long)n,
+           (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));   // a test's switches log frames
 }
 
 // A --seconds run ends at the first present after the world clock (game time since the save's first frame,
@@ -362,6 +379,7 @@ void rt_frame_presented(const tex_t *t, uint64_t n) {
     int64_t w = cfg->seconds ? frame_step_world_us() : -1;
 #endif
     if (w < 0 || (double)w < cfg->seconds * 1e6) return;
+    rt_exit_guard("the end of a --seconds run");
     if (cfg->shot) save_shot(t, cfg->shot);
     GfxStats g = gfx_stats();
     rt_logf("boot: frames %llu presented (nvn calls %llu, distinct %llu, unimplemented %llu, validation errors %llu, "
@@ -397,6 +415,9 @@ static void guest_main(Cpu *c) {
 static void prewarm_main(void *arg) {
     (void)arg;
     vk_pipeline_prewarm();
+    vk_pipeline_cache_drop();
+    gfx_shader_code_release();   // what this thread read for the entry step
+    gfx_shader_park_start();     // the entry step is done: shader code no build reads is parked from now on
     const char *prep = cfg_get("REKARINA_TEST_PREPARE_SHADERS");   // Task 2.3 test hook; Task 2.6 builds the preparation
     if (prep && !strcmp(prep, "1")) {
         int cpus = (int)plat_cpu_usable();
@@ -485,7 +506,7 @@ void rt_boot(void) {
     hostfn_seal();
     uint64_t held = plat_now_ms();
     if (warm) prep_wait(warm);
-    else vk_pipeline_prewarm();
+    else vk_pipeline_prewarm(), vk_pipeline_cache_drop(), gfx_shader_code_release(), gfx_shader_park_start();
     vk_dlaa_warm();   // after the prewarm, whose thread brings NGX up: the first DLSS feature's seconds leave the game
     if (boot_process_priority) plat_process_priority(boot_process_priority);
     held = plat_now_ms() - held;

@@ -19,7 +19,10 @@ except ImportError:   # the release's Python 3.14: its own compression.zstd behi
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools' / 'vendor' / 'nup'))   # the NUP reference reader (THIRD_PARTY_NOTICES.md)
-from nup.read import NupReader  # noqa: E402
+sys.path.insert(0, str(ROOT / 'tools'))
+# the reference reader, which maps the .nup; where the system refuses the mapping (Wine on some Linux filesystems) it
+# reads the file by range instead (tools/nup_ranges.py)
+from nup_ranges import NupFile as NupReader  # noqa: E402
 
 NUP = os.environ.get('REKARINA_NUP', '')   # the default of the tools' --nup: the player's dump, a .nup file
 

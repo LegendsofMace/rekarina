@@ -7,7 +7,9 @@
 
 // 4: frame generation that is off keeps its resources (nx2sl_frame), so the game turns it off in every frame without
 // a camera. A library of version 3 is still taken: the game then keeps generation on through such frames, as it did.
-#define NX2SL_VERSION 4
+// 5: the multiplier (nx2sl_multiplier, nx2sl_caps): more than one generated frame per drawn one where the card runs it
+// (RTX 50), and Streamline's dynamic mode. A library of version 3 or 4 generates one, as before.
+#define NX2SL_VERSION 5
 #define NX2SL_VERSION_OLDEST 3
 
 typedef struct {
@@ -63,6 +65,13 @@ typedef void (*PFN_nx2sl_submit_end)(uint32_t frame);
 typedef int (*PFN_nx2sl_frame)(VkCommandBuffer cb, const Nx2SlImage *depth, const Nx2SlImage *mv, const Nx2SlImage *hudless,
                                const Nx2SlCamera *cam, uint32_t out_w, uint32_t out_h, int enable, uint32_t frame);
 typedef void (*PFN_nx2sl_present_marker)(int after, uint32_t frame);
+// 5: the multiplier the next frames generate with: frames generated per drawn one (1 = 2x, at most the card's, see
+// nx2sl_caps), or with dynamic Streamline's dynamic mode, which picks that count itself, frame by frame, to meet
+// target_hz (0: the display's refresh rate). Taken at the next nx2sl_frame that generates.
+typedef void (*PFN_nx2sl_multiplier)(int frames, int dynamic, float target_hz);
+// 5: what this card runs (after nx2sl_available): the most frames it generates per drawn one (1 on RTX 40, 3 on RTX 50)
+// and whether the dynamic mode runs. 0 when Streamline did not answer.
+typedef int (*PFN_nx2sl_caps)(int *max_frames, int *dynamic);
 // The frames the display got, generated ones included, counted after each present (on the present thread)
 typedef uint64_t (*PFN_nx2sl_shown)(void);
 typedef void (*PFN_nx2sl_shutdown)(void);

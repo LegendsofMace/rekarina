@@ -1,10 +1,10 @@
 """Build renhdrum.dll, RenHDrum's controller haptics library, from its source with a pinned Rust.
 
-    python tools/build_renhdrum.py --src <RenHDrum 0.5.0 tree> [--opus <libopus 1.5.2 tree>] [--cache <folder>]
+    python tools/build_renhdrum.py --src <RenHDrum 0.6.1 tree> [--opus <libopus 1.5.2 tree>] [--cache <folder>]
                                    [--toolchain <llvm-mingw folder>] [--out <dll>]
     python tools/build_renhdrum.py --check <dll>
 
-RenHDrum (https://github.com/trzz1214/RenHDrum, tag v0.5.0, commit e778da6e169640e225a7f898b77cbb40af97c60f; Copyright
+RenHDrum (https://github.com/trzz1214/RenHDrum, tag v0.6.1, commit e14181082a656c6193f61244fed7ba8f3fe22e6b; Copyright
 (c) 2026 Three-Dola, MIT OR Apache-2.0) turns the game's vibration values into what a DualSense's voice coils, an Xbox
 pad's four motors or a Switch Pro Controller's HD rumble play. runtime/rumble_rh.c loads it from beside the game by its
 full path; without it every controller keeps today's rumble. Its source stays outside this repository: --src names a
@@ -50,11 +50,11 @@ RUST_PARTS = {   # name: SHA-256 (the .sha256 files beside them on static.rust-l
     f'cargo-{RUST}-{TRIPLE}': '44753601667a1b201c9e2e4233d8311e2e7d3321273d6041a07e3d4e7966025b',
     f'rust-std-{RUST}-{TRIPLE}': '8ddc26705e13c46530c898524b0d2657b7d416a25e8d9ffe369a97b23a619bf6',
 }
-RENHDRUM = '0.5.0'
+RENHDRUM = '0.6.1'
 # SHA-256 over "<path>\0<sha256 of the file with CRLF read as LF>\n" for Cargo.toml, Cargo.lock, build.rs,
 # include/renhdrum.h and every file under src/, sorted by path (source_tree)
-SOURCE_TREE = '0a2213ac11a69110f1a5d0e86e19d8aeea6fa3959db9e5f6629e38fcf98fcd3e'
-# The C ABI runtime/rumble_rh.c binds (RENHDRUM_VERSION 0x000500: every 0.5.x keeps it)
+SOURCE_TREE = '0e069bc5b5c6e843ebebfecf20140d2309265740eceee79a2715575851964391'
+# The C ABI runtime/rumble_rh.c binds (RENHDRUM_VERSION 0x000500; 0.6.1, 0x000601, keeps every one of these)
 EXPORTS = tuple('renhdrum_' + n for n in (
     'version', 'set_nx2_mode', 'dualsense_dsp_create', 'dualsense_dsp_destroy', 'dualsense_dsp_set_half_target',
     'dualsense_dsp_fill_f32', 'dualsense_dsp_build_bt_report', 'dualsense_dsp_set_speaker',

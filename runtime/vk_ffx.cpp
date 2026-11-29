@@ -35,6 +35,7 @@ extern "C" {
 #include "host.h"
 #include "vk.h"
 #include "vk_ffx.h"
+int vk_dlaa_up_sharpness(void);   // vk_dlaa.h
 }
 
 namespace {
@@ -65,6 +66,7 @@ struct Up {
     ffxContext ctx = nullptr;
     uint32_t w = 0, h = 0, ow = 0, oh = 0;
     uint64_t ver = 0;   // the version it was asked for (0: the library's choice)
+    int fsr4 = 0;       // its provider is an FSR 4 one
 } U[12];
 
 // The upscaler versions the library offers on this device, in the order it lists them (SDK 2 only).
@@ -116,20 +118,23 @@ uint64_t listed(const char *want) {
 // REKARINA_FSR_VERSION (applies to the next context; the menu changes it live): auto leaves the choice to the library,
 // which takes FSR 4 where the card runs it; a number takes the first listed version of that generation ("4", "3"), a
 // full name that one ("3.1.6"). 0: no override (auto, SDK 1, or a version the device does not list, said once).
-// FSR 4 needs two device extensions the library cannot enable itself (vk_device.c, fsr4_ready): where the library lists
-// FSR 4 but the device was made without them, FSR 3.1 runs in its place, for auto and for "4" alike.
+// FSR 4 needs device features the library cannot enable itself (vk_device.c, fsr4_ready): where the library lists
+// FSR 4 but the device was made without them, FSR 3.1 runs in its place, for auto and for "4" alike; the same once the
+// library refused FSR 4's context or its dispatch on this device (fsr4_refused).
+int fsr4_refused;
 uint64_t fsr_version() {
     const char *want = cfg_value("REKARINA_FSR_VERSION");
     if (!A.v2) return 0;
     int is_auto = !want || !*want || !strcmp(want, "auto");
-    if (!vk_ctx()->fsr4_ready && (is_auto || want[0] == '4')) {
+    if ((!vk_ctx()->fsr4_ready || fsr4_refused) && (is_auto || want[0] == '4')) {
         versions_query();
         uint64_t v3 = listed("3");
         if (listed("4") && v3) {
-            static int said;
-            if (!said++)
-                rt_log("ffx: the library offers FSR 4, which needs VK_KHR_cooperative_matrix and VK_EXT_shader_float8 on "
-                       "the device; it was made without them: FSR 3.1 runs");
+            static int said_missing, said_refused;
+            if (fsr4_refused ? !said_refused++ : !said_missing++)
+                rt_log("ffx: the library offers FSR 4, %s: FSR 3.1 runs", fsr4_refused ? "which it refused on this device"
+                       : "which needs 16-bit floats, 8-bit integers and cooperative matrices or integer dot products on the "
+                  "device; it was made without them");
             return v3;
         }
     }
@@ -189,7 +194,13 @@ Up *context_for(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
     ffxReturnCode_t r = A.create(&slot->ctx, &d.header, nullptr);
     if (r != FFX_API_RETURN_OK) {
         rt_log("ffx: FSR context creation at %ux%u -> %ux%u failed (%u)", w, h, ow, oh, (unsigned)r);
+        if (slot->ctx) A.destroy(&slot->ctx, nullptr);   // (a handle a failed creation left)
         slot->ctx = nullptr;
+        // the library's choice, or FSR 4 asked for, refused here: FSR 3.1 from now on (fsr_version), tried at once
+        if (A.v2 && !fsr4_refused && vk_ctx()->fsr4_ready && (!ver || ver == listed("4")) && listed("4") && listed("3")) {
+            fsr4_refused = 1;
+            return context_for(w, h, ow, oh);
+        }
         return nullptr;
     }
     slot->w = w, slot->h = h, slot->ow = ow, slot->oh = oh, slot->ver = ver;
@@ -197,6 +208,7 @@ Up *context_for(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
     v.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
     A.query(&slot->ctx, &v.header);
     snprintf(V.running, sizeof V.running, "%s", v.versionName ? v.versionName : "");
+    slot->fsr4 = v.versionName && v.versionName[0] == '4';
     rt_log("ffx: FSR upscaling at %ux%u -> %ux%u (%s%s)", w, h, ow, oh, v.versionName ? v.versionName : "provider unknown",
            ver ? ", the version asked for" : "");
     return slot;
@@ -240,13 +252,13 @@ extern "C" const char *vk_ffx_versions(void) {
 extern "C" const char *vk_ffx_running(void) { return V.running; }
 
 // The menu's FSR version row: 0 where FSR 4.1 cannot run here, FSR 3.1 running in its place for auto and 4 alike
-// (fsr_version), with *why: 1 the device was made without what FSR 4 needs (vk_device.c fsr4_ready: an AMD card and
-// driver with VK_KHR_cooperative_matrix and VK_EXT_shader_float8 and their features) or the library lists no FSR 4 for
-// this card; 2 the library beside the game is SDK 1's, which has FSR 3.1 alone. 1 where it can, or where the library has
-// not been loaded to say.
+// (fsr_version), with *why: 1 the device was made without what FSR 4 needs (vk_device.c fsr4_ready: an AMD card with
+// 16-bit floats, 8-bit integers and cooperative matrices or integer dot products), the library refused FSR 4 here, or
+// it lists no FSR 4 for this card; 2 the library beside the game is SDK 1's, which has FSR 3.1 alone. 1 where it can,
+// or where the library has not been loaded to say.
 extern "C" int vk_ffx_fsr4_offered(int *why) {
     const VkCtx *c = vk_ctx();
-    if (c && !c->fsr4_ready) return *why = 1, 0;
+    if ((c && !c->fsr4_ready) || fsr4_refused) return *why = 1, 0;
     if (A.ok && !A.v2) return *why = 2, 0;
     if (V.n && !listed("4")) return *why = 1, 0;
     return 1;
@@ -304,8 +316,10 @@ extern "C" int vk_ffx_upscale(VkCommandBuffer cb, const VkFfxImage *color, const
     d.motionVectorScale = {1.0f, 1.0f};
     d.renderSize = {color->width, color->height};
     d.upscaleSize = {out->width, out->height};
-    // The sharpness slider (0-100) drives FSR's own RCAS here, as it does for FSR 1
-    int sharp = cfg_int("REKARINA_SHARPNESS");
+    // The upscalers' own sharpness (0-100, vk_dlaa.c vk_dlaa_up_sharpness) drives FSR's own RCAS here, as it does for
+    // FSR 1; at auto, the Sharpness row's value
+    int sharp = vk_dlaa_up_sharpness();
+    if (sharp < 0) sharp = cfg_int("REKARINA_SHARPNESS");
     d.enableSharpening = sharp > 0;
     d.sharpness = sharp > 100 ? 1.0f : sharp / 100.0f;
     d.frameTimeDelta = dt_ms;
@@ -318,7 +332,8 @@ extern "C" int vk_ffx_upscale(VkCommandBuffer cb, const VkFfxImage *color, const
     ffxReturnCode_t r = A.dispatch(&u->ctx, &d.header);
     if (r != FFX_API_RETURN_OK) {
         static int told;
-        if (told++ < 8) rt_log("ffx: FSR dispatch failed (%u)", (unsigned)r);
+        if (told++ < 8) rt_log("ffx: FSR dispatch failed (%u)%s", (unsigned)r, u->fsr4 && !fsr4_refused ? ": FSR 3.1 from the next try on" : "");
+        if (u->fsr4) fsr4_refused = 1;   // an FSR 4 context the library will not run: FSR 3.1's next (fsr_version)
         return 0;
     }
     return 1;

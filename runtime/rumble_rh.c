@@ -1,6 +1,6 @@
-// RenHDrum glue (rumble_rh.h). RenHDrum 0.5.x (https://github.com/trzz1214/RenHDrum, MIT OR Apache-2.0) is loaded at
-// run time by its full path beside the game; the part of its C ABI used here (its include/renhdrum.h,
-// RENHDRUM_VERSION 0x000500, which every 0.5.x keeps) is declared below. What each backend does:
+// RenHDrum glue (rumble_rh.h). RenHDrum 0.5.x or 0.6.x (https://github.com/trzz1214/RenHDrum, MIT OR Apache-2.0) is
+// loaded at run time by its full path beside the game; the part of its C ABI used here (its include/renhdrum.h,
+// RENHDRUM_VERSION 0x000500; 0.6.1's 0x000601 keeps every declaration below) is declared below. What each backend does:
 //  - a DualSense on a cable: its USB sound card has four channels, the second its speaker and the third and fourth its
 //    voice coils. RenHDrum's DualSense DSP turns the game's bands into that audio (48 kHz float); an SDL audio stream on
 //    the pad's sound card pulls it (usb_pull). The DSP is made at full volume and the strength scales its samples.
@@ -42,6 +42,7 @@
 #define RH_FILE "renhdrum.so"
 #endif
 #define RH_ABI 0x000500u
+#define RH_ABI_06 0x000600u   // RenHDrum 0.6.x: the same declarations (load)
 #define RH_STALE_NS 250000000ull
 #define RH_FREQ_LOW 160.0f    // the game's own frequencies when it sends none
 #define RH_FREQ_HIGH 320.0f
@@ -122,9 +123,12 @@ static int load(void) {
         memcpy((char *)&fn + syms[i].at, &p, sizeof p);
     }
     uint32_t v = fn.version();
-    if ((v & 0xffff00u) != (RH_ABI & 0xffff00u)) {
-        rt_log("vibration: RenHDrum: %s is version %u.%u.%u, this build takes %u.%u.x: every controller keeps its own "
-               "rumble", RH_FILE, v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff, RH_ABI >> 16 & 0xff, RH_ABI >> 8 & 0xff);
+    // 0.6.x keeps every function and type this file declares (0.6 added the device table, the trigger presets and the
+    // test meter beside them; its header's RENHDRUM_ABI_COMPATIBLE asks for the same minor, which a 0.5 host fails)
+    if ((v & 0xffff00u) != (RH_ABI & 0xffff00u) && (v & 0xffff00u) != (RH_ABI_06 & 0xffff00u)) {
+        rt_log("vibration: RenHDrum: %s is version %u.%u.%u, this build takes %u.%u.x or %u.%u.x: every controller keeps "
+               "its own rumble", RH_FILE, v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff, RH_ABI >> 16 & 0xff, RH_ABI >> 8 & 0xff,
+               RH_ABI_06 >> 16 & 0xff, RH_ABI_06 >> 8 & 0xff);
         return 0;
     }
     fn.set_nx2_mode(2);   // a Switch 2 game: RenHDrum's Mode 2 curves for every pad it plays

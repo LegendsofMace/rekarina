@@ -2,7 +2,7 @@
 
 Copies tools/vendor/ryujinx to build/xlate/ryujinx, applies tools/xlate/patches/*.patch there (tools/vendor stays
 byte-identical; 0001-0004 are MNG's, 0005-0013, 0015 and 0016 are ours; 0017-0020, the Ampere / NVN2 frontend for
-Switch 2 games, are MNG's and seedds/nxnative's, 0021-0045 ours), then runs `dotnet publish`. Needs the .NET 10 SDK, the MSVC build
+Switch 2 games, are MNG's and seedds/nxnative's, 0021-0047 ours), then runs `dotnet publish`. Needs the .NET 10 SDK, the MSVC build
 tools and vswhere.exe (docs/building.md). Run with .venv. On Linux it builds build/xlate/totk_xlate for linux-x64, which
 NativeAOT links with the system's clang (no MSVC); NativeAOT builds for the OS it runs on only.
 
@@ -44,7 +44,7 @@ BUILD = ROOT / "build" / "xlate"
 WIN = os.name == "nt"
 EXE = "totk_xlate.exe" if WIN else "totk_xlate"
 VSWHERE_DIR = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer"
-PATCH_COUNT = 44   # tools/xlate/patches/*.patch: a missing or stray file stops the build
+PATCH_COUNT = 46   # tools/xlate/patches/*.patch: a missing or stray file stops the build
 
 
 def find_dotnet() -> str | None:
@@ -177,6 +177,9 @@ def prepare_sources() -> Path:
 # stage GFX_STAGE_MSC in the program hash); patch 0044 changes programs with REDUX, MATCH or a per-lane HMMA, LDSM or
 # MOVM only in compute shaders translated for subgroups wider than 32 lanes (AMD GCN); patch 0045 changes only the
 # mesh emulation kernels (the buffer's address from push constants), which runtime/gfx_shader.c MESHC_REVISION re-keys;
+# patch 0046 changes only mesh programs with per-primitive outputs and their emulation kernels (12 of OoT's 1,085 mesh
+# programs; a whole corpus translated with both builds came out the same elsewhere), and patch 0047 only the jobs that
+# ask for "coop_matrix": "khr" (REKARINA_COOP_MATRIX=khr, whose host option gives them cache keys of their own);
 # runtime/gfx_shader.c build_code_hash gives exactly those a program hash of their own, so every other cache
 # entry made under the earlier identity is what this build would write. A change to any source gives another left
 # side and the entry stops applying by itself; then it is removed, or made anew with the same care (translate a
@@ -184,15 +187,7 @@ def prepare_sources() -> Path:
 # them): comment lines only, checked by applying the patches and comparing the patched tree with the one the built
 # translator came from.
 SAME_AS = {
-    "d69568d7529e818425697e9eb3a769888f796dc8fb255090a92e70ee841a50cd":
-        "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
-    "509b66df57c65317b67426f91979f3c6aed7ed1fb375b5db785c523cf23067ff":
-        "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
-    "7db37617542e2afade37a4d45c19ba14f3b92fc24c89d22d403709289252c5d1":
-        "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
-    "b57096b248730a9d5a96a9cba4d295971b0717eb19a487b314ae561b5b799245":
-        "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
-    "1f8b90a5bca408e7c8cb248dd5eae90f87c36309150ace2aed9021196e83cff0":
+    "3338a01f78d8f4b74a9cc19fd6014d03433977113d647859d28034dda8573660":
         "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
 }   # same-as-end
 

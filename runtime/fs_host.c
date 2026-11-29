@@ -8,7 +8,7 @@
 //                                      does for titles that declare save data
 //   <profile>/save-tx/                 the save mount's working copy and Commit's staging (section "save
 //                                      transactions")
-//   <profile>/save-backup/<time>/      the three committed saves before the current one
+//   <profile>/save-backup/<time>/      the committed saves before the current one, save_backups of them (default 3)
 //   <profile>/temp/                    emptied at start
 //   <profile>/cache/<index>/           cache storage
 //
@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "fs.h"
 #include "host.h"
 #include "platform/platform.h"
@@ -192,19 +193,28 @@ static int remove_tree_retry(const char *path) {
 // Commit: (1) copy work to new and flush every file (FlushFileBuffers) and directory, a file equal to the newest
 // save's as a hard link to it; (2) rename new to ready-<n>, the commit point, and delete the ready-<n> it supersedes;
 // (3) rename save/<uid> to old; (4) rename ready-<n> to save/<uid>; (5) move old to save-backup/<UTC time> and keep
-// the newest three. Every rename is durable (plat_fs_rename). Windows refuses (3) while any file under save/<uid> is
-// open, in this or another process (a virus scanner, Explorer's preview, a sync tool), and a folder an elevated run
-// made can refuse it too. ready-<n> then stays the newest save: later working copies are made from it, and the next
-// Commit and the next start try (3) to (5) again. The game's Commit returns 0 once the steps are queued; a thread runs
-// them (95-135 ms on the game thread before, in the 1.4.3 fight save) while every change to the working copy waits in
-// save_touched, and Unmount and the next Commit wait too. A crash in that time loses this Commit only, and a failed
-// one is logged instead of returned. The recovery rule at start (save_recover):
+// the newest save_backups(). Every rename is durable (plat_fs_rename). Windows refuses (3) while any file under
+// save/<uid> is open, in this or another process (a virus scanner, Explorer's preview, a sync tool), and a folder an
+// elevated run made can refuse it too. ready-<n> then stays the newest save: later working copies are made from it,
+// and the next Commit and the next start try (3) to (5) again. The game's Commit returns 0 once the steps are queued;
+// a thread runs them (95-135 ms on the game thread before, in the 1.4.3 fight save) while every change to the working
+// copy waits in save_touched, and Unmount and the next Commit wait too. A crash in that time loses this Commit only,
+// and a failed one is logged instead of returned. The recovery rule at start (save_recover):
 //   new present          an unfinished copy: deleted (rollback). An older build renamed save/<uid> away before its
 //                        finished copy: with save/<uid> and ready-<n> absent, new is that copy and becomes save/<uid>;
 //   ready-<n> present    the highest n is the newest save and (3) to (5) run (roll forward); the others are deleted;
 //   save/<uid> absent    with no ready-<n> either, old goes back to save/<uid>.
 // Then old, if present, goes to save-backup, and work (changes no Commit took) is deleted.
-#define SAVE_BACKUPS 3
+//
+// How many committed saves save-backup keeps: rekarina.ini save_backups (cfg.c metas[], default 3), 1 to
+// SAVE_BACKUPS_MAX. Read at every rotation, so a change in the menu reaches the next Commit; a lower count deletes the
+// oldest backups then. The launcher's Saves page lists them and can bring one back (installer/saves.py).
+#define SAVE_BACKUPS_MAX 50
+#define BACKUP_NAMES 128   // the most backup folders backup_names lists: above SAVE_BACKUPS_MAX + 1
+static int save_backups(void) {
+    int n = cfg_int("REKARINA_SAVE_BACKUPS");
+    return n < 1 ? 1 : n > SAVE_BACKUPS_MAX ? SAVE_BACKUPS_MAX : n;
+}
 #define COPY_CHUNK (1u << 20)
 
 static char tx_root[1100], backup_root[1100], new_root[1100], old_root[1100];
@@ -360,19 +370,19 @@ static int backup_names(char (*names)[48]) {
     list_dir(backup_root, &l);
     for (int i = 0; i < l.n; i++)
         if (l.e[i].kind == PLAT_FS_DIR && l.e[i].name[0] >= '0' && l.e[i].name[0] <= '9' && strlen(l.e[i].name) < 48 &&
-            n < 64)
+            n < BACKUP_NAMES)
             strcpy(names[n++], l.e[i].name);
     listing_free(l.e, l.n);
     qsort(names, (size_t)n, sizeof *names, name_cmp);
     return n;
 }
 
-// Move old to save-backup/<UTC time> and delete all backups but the newest SAVE_BACKUPS. The name always sorts after
+// Move old to save-backup/<UTC time> and delete all backups but the newest save_backups(). The name always sorts after
 // every existing one: a commit in the same millisecond as the newest backup (or after the clock went back) takes its
 // time and the next -NNN suffix. A name that sorted lower would be the first one pruned, losing the backup just made.
 static void rotate_backup(void) {
     if (!exists(old_root)) return;
-    static char names[64][48];
+    static char names[BACKUP_NAMES][48];
     int n = backup_names(names);
     uint64_t ns = plat_unix_time_ns();
     struct tm t;
@@ -395,7 +405,7 @@ static void rotate_backup(void) {
     }
     free(dst);
     n = backup_names(names);
-    for (int i = 0; i + SAVE_BACKUPS < n; i++) {
+    for (int i = 0, keep = save_backups(); i + keep < n; i++) {
         char *p = join(backup_root, names[i]);
         remove_tree(p);
         free(p);
@@ -941,6 +951,7 @@ static uint32_t write_file(uint64_t h, int64_t offset, const void *buffer, uint6
     if (!plat_file_id(f, &id)) rt_fatal("fs: host save size");
     if ((uint64_t)offset + size > id.size && !(mode & FS_OPEN_APPEND)) return FS_R_APPEND_REQUIRED;
     if (file->save) save_touched();
+    mem_heap_need((uintptr_t)buffer, size);   // the kernel's read of a reserved heap page fails instead of faulting
     for (uint64_t done = 0; done < size;) {
         uint32_t chunk = size - done > 0x40000000 ? 0x40000000 : (uint32_t)(size - done);
         int64_t put = plat_file_pwrite(f, (const uint8_t *)buffer + done, chunk, (uint64_t)offset + done);
@@ -1570,7 +1581,7 @@ static void probe_save_tx(const uint64_t *uid) {
     CHECK(steps >= 4 && olds && news && !mixed, "crash points: %d (%d old, %d new, %d mixed)", steps, olds, news,
           mixed);
     int backups = count_dirs(backup_root);
-    CHECK(backups == SAVE_BACKUPS, "save-backup holds %d saves", backups);
+    CHECK(backups == save_backups(), "save-backup holds %d saves, not %d", backups, save_backups());
 
     // a Commit writes the changed file and links the unchanged one to the committed save it replaces
     int kept = committed;
@@ -1581,7 +1592,7 @@ static void probe_save_tx(const uint64_t *uid) {
     committed = gen;
 
     // a Commit that changed no byte (the game rewrites its files at start) makes no new save and no backup
-    static char backups_before[64][48], backups_after[64][48];
+    static char backups_before[BACKUP_NAMES][48], backups_after[BACKUP_NAMES][48];
     int nbefore = backup_names(backups_before);
     CHECK(tx_write(a, committed) && tx_commit() == 0 && tx_read_committed("tx_a.sav") == committed &&
           backup_names(backups_after) == nbefore && !memcmp(backups_before, backups_after, sizeof backups_before),

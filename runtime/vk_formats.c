@@ -127,9 +127,12 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
         o->astc_srgb = (uint8_t)srgb;
         o->note = "no native ASTC: decoded to RGBA8 (vk_astc.c compute decoder, or tex_astc.c with REKARINA_ASTC=cpu)";
         if (vk_astc_bc()) {
-            o->vk = srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+            int bc7 = vk_astc_bc7();
+            o->vk = bc7 ? (srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK)
+                        : srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
             o->astc_bc = 1;
-            o->note = "no native ASTC: decoded and encoded to BC3 on the GPU (vk_astc.c, REKARINA_ASTC_BC)";
+            o->note = bc7 ? "no native ASTC: decoded and encoded to BC7 on the GPU (vk_astc.c, REKARINA_ASTC_BC7)"
+                          : "no native ASTC: decoded and encoded to BC3 on the GPU (vk_astc.c, REKARINA_ASTC_BC)";
         }
         return 1;
     }

@@ -328,6 +328,68 @@ static void tex_release(tex_t *o) {
     gfx_backend()->texture_release(o);
 }
 
+#ifdef GAME_OOT
+// DEBUG-HEAPUSE: REKARINA_HEAP_USE_LOG=1: the game's texture heap (DynamicTextureAllocatorMem, the pool of the shipped
+// size plus widescreen.c's growth) and the sun's cascades (a depth array of three layers, 1600 texels and more), every
+// 600 frames: the textures made in the heap in that window (count, the lowest start and the highest end, the most
+// bytes made in one frame) and the sun arrays made (where, at which sizes, how many distinct places); and each sun
+// array made in a pool of another size, with that pool's size. For the room the heap needs at the larger Shadow
+// resolution sizes (oot_sunfit.c).
+static void heap_use_note(const tex_t *o) {
+    static int on = -1;
+    if (on < 0) on = cfg_env("REKARINA_HEAP_USE_LOG") != NULL;
+    if (!on || !o->pool) return;
+    uint64_t heap = (wide_heap_base_kib() + res_heap_extra_kib()) << 10;
+    const nvn_texdesc *d = &o->d;
+    int sun = d->target == NVN_TEXTURE_TARGET_2D_ARRAY && d->depth == 3 && d->width == d->height && d->width >= 1600 &&
+              d->format >= 0x32 && d->format <= 0x36;
+    if (o->pool->size != heap && !sun) return;
+    static PlatMutex hl = PLAT_MUTEX_INIT;
+    static uint64_t from, lo = ~0ull, hi, n, fr, fr_bytes, fr_max, sun_n, sun_off[8], sun_lo = ~0ull, sun_hi;
+    static uint32_t sun_w[4], nw, noff, other_logs;
+    uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), off = (uint64_t)o->off, end = off + o->L.size;
+    plat_mutex_lock(&hl);
+    if (frame >= from + 600) {
+        if (n) {
+            char ws[64] = "";
+            for (uint32_t i = 0, k = 0; i < nw; i++) k += (uint32_t)snprintf(ws + k, sizeof ws - k, "%s%u", i ? "/" : "", sun_w[i]);
+            rt_log("heapuse: frames %llu-%llu: %llu textures made in the texture heap (%.1f MiB; shipped part %.1f), from "
+                   "+%.1f to +%.1f MiB, at most %.1f MiB made in one frame; sun arrays made %llu (%s), at %u places from +%.1f "
+                   "to +%.1f MiB", (unsigned long long)from, (unsigned long long)frame, (unsigned long long)n, heap / 1048576.0,
+                   (wide_heap_base_kib() << 10) / 1048576.0, lo / 1048576.0, hi / 1048576.0, fr_max / 1048576.0,
+                   (unsigned long long)sun_n, nw ? ws : "none", noff, sun_n ? sun_lo / 1048576.0 : 0.0,
+                   sun_n ? sun_hi / 1048576.0 : 0.0);
+        }
+        from = frame, lo = ~0ull, hi = n = fr_max = sun_n = sun_hi = 0, sun_lo = ~0ull, nw = noff = 0;
+    }
+    if (o->pool->size != heap) {   // a sun array outside the texture heap
+        if (other_logs++ < 20)
+            rt_log("heapuse: frame %llu: the sun's cascades %ux%ux%u (%.1f MiB) in a pool of %.1f MiB at +%.1f MiB",
+                   (unsigned long long)frame, d->width, d->height, d->depth, o->L.size / 1048576.0, o->pool->size / 1048576.0,
+                   off / 1048576.0);
+        plat_mutex_unlock(&hl);
+        return;
+    }
+    if (frame != fr) fr = frame, fr_bytes = 0;
+    fr_bytes += o->L.size;
+    if (fr_bytes > fr_max) fr_max = fr_bytes;
+    n++;
+    if (off < lo) lo = off;
+    if (end > hi) hi = end;
+    if (sun) {
+        sun_n++;
+        if (off < sun_lo) sun_lo = off;
+        if (end > sun_hi) sun_hi = end;
+        uint32_t i = 0;
+        while (i < nw && sun_w[i] != d->width) i++;
+        if (i == nw && nw < 4) sun_w[nw++] = d->width;
+        for (i = 0; i < noff && i < 8 && sun_off[i] != off; i++) {}
+        if (i == noff && noff < 8) sun_off[noff++] = off;
+    }
+    plat_mutex_unlock(&hl);
+}
+#endif
+
 // NVNboolean nvnTextureInitialize(NVNtexture *t, const NVNtextureBuilder *b)
 NVN_API(nvnTextureInitialize) {
     tex_t *o = arg_p(c, 0);
@@ -355,6 +417,9 @@ NVN_API(nvnTextureInitialize) {
     }
     o->serial = nvn_new_serial();
     live_put(o);
+#ifdef GAME_OOT
+    heap_use_note(o);   // DEBUG-HEAPUSE
+#endif
     if (gfx_backend()->texture_new) gfx_backend()->texture_new(o);
     NVN_LOG("Texture %p %ux%ux%u lv%u fmt=%#x tgt=%d flags=%#x size=%#llx", (void *)o, o->d.width, o->d.height,
             o->d.depth, o->d.levels, o->d.format, o->d.target, o->d.flags, (unsigned long long)o->L.size);
@@ -796,6 +861,110 @@ NVN_API(nvnWindowSetCrop) {
 // ready, at most at the frame limit (REKARINA_FPS_LIMIT: 30 to 240 per second or the monitor's rate): holding it to the
 // 2nd or 3rd tick would only add latency and 50 ms frames.
 #define VSYNC_HZ 60ull
+static int u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+
+// ---- The present held to a steady offset after the game's handover (on by default; REKARINA_PRESENT_HOLD=0 turns it
+// off, ab for an in-run A/B)
+// OoT's frame passes through two of its threads: its main thread runs the game's cycle with the module workers and
+// sends a message to the presenting thread (the handover); the presenting thread then makes a few small submissions,
+// the big one (our replay, 6-10 ms) and the present, and sleeps until the next message. Where the CPU side is the limit
+// (the Market square, 2026-11-18, agent T's trace) the cycle is steady (handover to handover p50 11.2 ms, |change| p90
+// 2.4 ms) while the replay's length varies (5.9 / 7.0 / 9.5 ms p10/50/90, the texture pool updates of the game's
+// texture compaction are its largest variable part), and the presenting thread idles 1.7-5.7 ms before each handover.
+// The present lands at handover + replay, so the shown intervals carry both: |change| p90 5.6 ms, the jerk the player
+// sees. The first form held the flip to handover + the 90th percentile of the replay lengths and changed nothing (the
+// square, 2026-11-18, hh_1: held in 93 % of the frames by 1.7 ms, shown |change| p90 4.8 ms as without): the blit goes to
+// the queue behind the frame's GPU work, so a frame reaches the display when its GPU work is done, 2-4 ms after the
+// present call, and that tail varies too. So the anchor is the moment the frame is READY for the display (the GPU end
+// of its blit, vk_backend.c frame_blit_done -> nvn_frame_ready) measured from its handover: the display time is
+// handover + O, O the 90th percentile of the last 48 handover-to-ready times plus 0.3 ms; a frame ready later than that
+// is shown when ready. The hold (the display time minus the present call) is at most the 10th percentile of the last 48
+// handover-to-handover cycles, so it never reaches into the frame after, and there is none where the game's threads wait
+// for the GPU (the GPU sets the cadence there). Only the display (the back end's flip) waits;
+// the presenting thread does not, so the game's cycle and the frame rate are untouched. The real-time step follows the
+// held display times. Off with frame generation and while an arrival holds frames.
+// On by default since 2.0: at the Market fountain (1440p base, RTX 5070, two ABBA pairs of the same exe, 2026-11-25) the
+// shown intervals' jumps over 4 ms went from 9.2-13.5 to 4.2-4.6 a second and their |change| p90 from 4.2-5.3 to
+// 2.9-3.3 ms, the motion error (the step simulated minus the interval shown) from 1.51-1.93 to 1.16-1.31 ms mean, for
+// about 2.6 ms of latency (the hold itself); the frame rate the same (neighbouring runs 84.2 held, 83.7 not; 79.9
+// against 77.9 over the eight).
+int vk_fg_generating(void);   // vk_fg.cpp
+int vk_dlssg_active(void);    // vk_dlssg.c
+static int ho_on = -1, ho_meas;   // ho_meas: the hold or the pacing log (which records the handover without holding)
+static uint32_t ho_tid;          // the thread that presents
+static uint64_t ho_h, ho_hprev;  // its first submission after its last present (the handover), the one before
+static struct { volatile uint64_t frame, h; } ho_hf[64];   // the handover of each recent frame (by frame number)
+static volatile uint32_t ho_d[48], ho_c[48];               // handover to ready (completion thread), handover to handover
+static volatile uint64_t ho_dn;
+static uint32_t ho_g[48];        // per frame: how long the acquire and the present waited for the GPU
+static uint64_t ho_gn, ho_acqw;
+static uint64_t ho_cn;
+void nvn_present_handover(void) {   // nvn_api_core.c nvnQueueSubmitCommands, at its start
+    if (!ho_meas || ho_h || !ho_tid || plat_thread_id() != ho_tid) return;
+    ho_h = kern_now_ns();
+}
+// vk_backend.c frame_blit_done (the completion thread): frame's blit ended on the GPU at ns, so it could be shown.
+void nvn_frame_ready(uint64_t frame, uint64_t ns) {
+    if (!ho_meas) return;
+    uint64_t h = ho_hf[frame % 64].h;
+    if (ho_hf[frame % 64].frame != frame || !h || ns <= h || ns - h > 100000000ull) return;
+    uint64_t k = __atomic_fetch_add(&ho_dn, 1, __ATOMIC_RELAXED);
+    ho_d[k % 48] = (uint32_t)(ns - h);
+}
+static uint32_t pct48(const volatile uint32_t *src, unsigned n, unsigned p) {
+    uint32_t v[48];
+    for (unsigned i = 0; i < n; i++) v[i] = src[i];
+    qsort(v, n, sizeof v[0], u32cmp);
+    return v[n * p / 100];
+}
+// The display time a present is held to (0: none). At the present call, before the pacer. Every 1,200 presents a log
+// line counts how the frames went: held, ready later than the slot, GPU-bound, not measured (loads, frame generation).
+static uint64_t ho_cnt[4];
+static int ho_why;   // why hold_until_ gave no hold: 1 ready later than the slot, 2 GPU-bound, 3 not measured
+static uint64_t hold_until_(uint64_t now, int held);
+static uint64_t hold_until(uint64_t now, int held) {
+    uint64_t r = hold_until_(now, held);
+    if (ho_on > 0) {
+        static uint64_t n;
+        ho_cnt[r ? 0 : ho_why]++;
+        if (++n % 1200 == 0) {
+            rt_log("nvn: held present, last 1200 frames: held %llu, ready later than the slot %llu, GPU-bound %llu, not measured %llu",
+                   (unsigned long long)ho_cnt[0], (unsigned long long)ho_cnt[1], (unsigned long long)ho_cnt[2], (unsigned long long)ho_cnt[3]);
+            memset(ho_cnt, 0, sizeof ho_cnt);
+        }
+    }
+    return r;
+}
+static uint64_t hold_until_(uint64_t now, int held) {
+    if (ho_on < 0) {
+        ho_on = rt_knob("PRESENT_HOLD", "1");
+        if (ho_on) rt_log("nvn: present held to a steady offset after the game's handover (REKARINA_PRESENT_HOLD%s)", ho_on == 2 ? "=ab" : "");
+        ho_meas = ho_on || pacelog_on();
+    }
+    if (!ho_meas) return 0;
+    uint32_t me = plat_thread_id();
+    uint64_t h = ho_h, frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
+    if (me != ho_tid) ho_tid = me, ho_cn = 0, ho_hprev = 0, h = 0;   // another presenting thread: start over
+    if (__builtin_expect(pacelog_on(), 0) && h) pacelog_mark(PL_HAND, frame, h);
+    ho_hf[frame % 64].h = 0, ho_hf[frame % 64].frame = frame, ho_hf[frame % 64].h = held ? 0 : h;
+    uint64_t c = h && ho_hprev && h > ho_hprev ? h - ho_hprev : 0;
+    ho_hprev = h;
+    ho_why = 3;
+    if (!h || held || !c || c > 100000000ull || now - h > 100000000ull) { ho_cn = 0; return 0; }   // a load, a pause, a held frame
+    ho_c[ho_cn % 48] = (uint32_t)c, ho_cn++;
+    uint64_t dn = __atomic_load_n(&ho_dn, __ATOMIC_RELAXED);
+    if (ho_cn < 16 || dn < 16 || !RT_KNOB_ON(ho_on) || vk_fg_generating() || vk_dlssg_active()) return 0;
+    // Where the game's threads wait for the GPU (the median frame waited over 0.3 ms in the acquire or the present), the
+    // GPU sets the cadence and there is no idle to use: no hold.
+    ho_why = 2;
+    if (ho_gn >= 16 && pct48(ho_g, ho_gn < 48 ? (unsigned)ho_gn : 48, 50) > 300000u) return 0;
+    ho_why = 1;
+    uint64_t at = h + (uint64_t)pct48(ho_d, dn < 48 ? (unsigned)dn : 48, 90) + 300000ull;
+    if (at <= now) return 0;
+    uint64_t cap = pct48(ho_c, ho_cn < 48 ? (unsigned)ho_cn : 48, 10), hold = at - now < cap ? at - now : cap;
+    return hold > 100000ull ? now + hold : 0;
+}
+
 static uint64_t present_period(const win_t *o) {
     if (frame_step_realtime()) return frame_step_cap_ns();
     return (o->interval > 0 ? (uint64_t)o->interval : 1ull) * 1000000000ull / VSYNC_HZ;
@@ -869,7 +1038,11 @@ NVN_API(nvnWindowAcquireTexture) {
                 ft_waited = 1;
                 uint64_t w0 = kern_now_ns();
                 gb->fence_wait(s->fence, UINT64_MAX);
-                fs_w += kern_now_ns() - w0;
+                {
+                    uint64_t wd = kern_now_ns() - w0;
+                    fs_w += wd;
+                    ho_acqw += wd;   // the held present's GPU-bound test (hold_until)
+                }
                 perf_end(PERF_PACE, p0);
             }
         } else {
@@ -896,7 +1069,9 @@ NVN_API(nvnQueuePresentTexture) {
     res_fixed_present();   // frame_rate.c: the fixed scene scale
     {
         int romfs_prompts_live(void);   // romfs.c: a changed prompts setting, without a restart
+        void romfs_pads_live(void);     // romfs.c: and the System page's controller picture
         romfs_prompts_live();
+        romfs_pads_live();
     }
     NVN_BLOCKING();
     frame_start_present();   // frame_start.c: the presenting thread
@@ -928,6 +1103,11 @@ NVN_API(nvnQueuePresentTexture) {
     int held = gfx_arrive_hold_next();
     uint64_t period = held ? 0 : present_period(o), now = kern_now_ns();
     uint64_t slot = now + pace(&o->pace, now, period);
+    {   // the steady offset after the handover (hold_until): a later display time, and the pacer's phase follows it
+        uint64_t hu = hold_until(now, held);
+        if (hu > slot) slot = o->pace = hu;
+    }
+    if (__builtin_expect(pacelog_on(), 0)) pacelog_mark(PL_SLOT, __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, slot);   // DEBUG-PACELOG
     int crop[4] = {o->crop[0], o->crop[1], o->crop[2], o->crop[3]};
 #ifdef GAME_NS2
     {   // the compositor's enlargement of a game that draws at 3/4 or 1/2 of its window (ns2_host.c host_graphics_tier)
@@ -993,7 +1173,7 @@ NVN_API(nvnQueuePresentTexture) {
             if (us < 0) { const char *e = cfg_get("REKARINA_PRESENT_SLEEP_US"); us = e ? atoll(e) : 0; }
             if (us > 0) plat_sleep_ms((uint32_t)((us + 999) / 1000));
         }
-        uint64_t waited = 0;
+        uint64_t waited = 0, gw0 = kern_now_ns();
         if (pf) {
             b->finish();
             b->cpu_synced(b->fence_done());
@@ -1019,10 +1199,16 @@ NVN_API(nvnQueuePresentTexture) {
             }
         }
         back[o->presents % 8] = last;
+        if (ho_meas) {   // this frame's waits for the GPU (the acquire's and this present's): the held present's GPU-bound test
+            uint64_t g = ho_acqw + (kern_now_ns() - gw0);
+            ho_g[ho_gn++ % 48] = (uint32_t)(g < 100000000ull ? g : 100000000ull);
+            ho_acqw = 0;
+        }
         if (b->present_end) b->present_end(waited);
     }
     o->ticket[idx] = o->presents;
     o->avail[idx] = slot + period;
+    if (ho_meas && plat_thread_id() == ho_tid) ho_h = 0;   // the next submission is the next handover
     if (__builtin_expect(pacelog_on(), 0)) pacelog_mark(PL_RET, __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), kern_now_ns());   // DEBUG-PACELOG
     frame_step_present(slot, o->interval);   // frame_rate.c: the real-time step follows the display times
     if (__builtin_expect(pacelog_on(), 0)) pacelog_step(__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), frame_step_now());   // DEBUG-PACELOG

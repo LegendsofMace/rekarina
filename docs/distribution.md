@@ -32,7 +32,8 @@ Its files stop at 25 MiB each, and a release's two programs are about 150 MB eac
     https://rekarina.dev/releases/latest.json                         the newest release's record
     https://rekarina.dev/download                                     a redirect to the newest Rekarina.exe
     https://rekarina.dev/releases/                                    every version: date, notes, files, SHA-256
-    https://rekarina.dev/releases/releases.json                       the history that page is made from
+    https://rekarina.dev/releases/releases.json                       the history that page is made from; the launcher's
+                                                                      Versions page lists it (docs/installer.md)
     https://dl.rekarina.dev/releases/<version>/Rekarina.exe
     https://dl.rekarina.dev/releases/<version>/Rekarina-Setup-<version>-windows.zip
     https://dl.rekarina.dev/releases/<version>/SHA256SUMS
@@ -139,6 +140,29 @@ of `Rekarina.exe` and say what the SmartScreen page is.
    `User-Agent: Rekarina-Publish`; the site's protection answers urllib's own with 403.
 6. Optionally publish the same files as the GitHub release `v<version>` with the notes as its text.
 7. From an installed older version: open the launcher, take the update, start the game.
+
+## Test builds
+
+Before a release, test builds go to the players who turn **Test builds** on in the launcher's Versions page (the
+test channel, `installer/update.py` `channel()`). A test build is
+numbered after the release it leads to with a suffix, `2.0.0-rc.1`, `2.0.0-rc.2`: the launcher and the game order
+it before that release (`update.version_key`, `runtime/update_note.c` `update_version_newer`), so a tester is
+offered the release when it comes out. It is made and signed as a release, with `VERSION` set to its number and
+`--site-url https://dl.rekarina.dev/test`, then published with
+`python website/publish_release.py <dist> --channel test --deploy`:
+
+    https://rekarina.dev/releases/test.json                    the test builds, the newest first, in the history's
+                                                               record shape (update.ask_test_releases)
+    https://dl.rekarina.dev/test/<version>/<the four files>    the files, never replaced, as a release's
+
+Nothing else is written: `latest.json`, `releases.json`, the releases page, the front page and `/download` stay
+the release's, so the stable channel never sees a test build, and neither does a launcher made before the channel
+existed (the first test build of a series is therefore handed out by its `Rekarina.exe` link; from then on testers get
+the next one as an update). A launcher on the test channel offers the newest of the newest release and the newest
+test build, and lists the test builds with the releases on the Versions page. A bad test build is taken off the list
+with `--pull <version> --channel test --deploy`: launchers stop offering it at once, and a tester goes back by
+installing a release from the Versions page. The release itself is the last test build's commit, numbered as the
+release and published as above.
 
 Wrangler needs a login that may deploy the site and write to R2 (`npx wrangler login`; a login narrowed with
 `--scopes` to the site's own needs cannot be assumed to reach the bucket), and the bucket and its domain exist once:

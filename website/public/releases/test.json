@@ -1,0 +1,717 @@
+{
+ "releases": [
+  {
+   "version": "2.0.0-rc.31",
+   "date": "2026-11-29",
+   "notes": "## Rekarina 2.0.0-rc.31: the title screen's movie, the Linux launcher\n\nThe thirty-first test build: rc.30 with fixes. Below is what changed since 2.0.0-rc.30. 2.0 is made from this build tonight.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.31\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. Nothing is translated again: the update only builds the game again.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nFixes\n- The title screen after a few trips back to it (load a save, back to the title, load, back again) shows its movie again instead of the last frame of play under dark blue blocks. The pass that scales the movie up was handed a view of its picture that only allowed reading, so the graphics driver dropped everything it wrote (thanks auditionsanz and Thecool12).\n- Linux launcher: switching its language no longer closes it, the folder picker is readable, and the language list, the \"more\" list, the top bar and every page fit your system's fonts in all 13 languages. The window's class is Rekarina, for a tiling window manager's float rule (thanks oké).\n- Launcher: the status line says \"Mods: none\" instead of a bare \"none\", a build step's count stays when the time left gets longer, Close after an update or a rebuild goes back to the home screen, and the Versions page shows no Windows download sizes on Linux (thanks oké).\n- When video memory runs short, the notice in the game now points to Texture quality instead of telling you to close other programs.\n- A problem report that can't be made says why in logs/rekarina.log (thanks oké), and the log line for every map you arrive in says how much video memory is in use (thanks huchi001).\n\nWhat to test\n- Go back to the title a few times (load, back to the title, load, back again): the movie should play every time.\n- Linux: the launcher in your language, switching languages, picking a folder; Esc, Advanced, Make a problem report.\n- The launcher's pages in your language, on Windows too.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder (on Linux, logs/rekarina.log). Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.31.\n\nNot fixed yet: foliage popping in and out at a field of view under 85 % or over 115 % (thanks oké), grass without textures on Intel Arc (thanks DFTrucker), sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick), slow frames in busy places on 6-core processors (thanks Jin, Max Ningen, BigRob and huchi001 for the tests), and the frame rate falling over many save loads on a 6 GB card, which I'm still looking into (thanks huchi001).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158010087,
+     "sha256": "fd598ab5c723a60fe38d9d99b894a265fe200637b994b06b8f4b9534598f93ed"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.31-windows.zip",
+     "size": 157561127,
+     "sha256": "82dd2ebb51ce78d9cc697dea27ad7d69adc9580fa672dd07f49d98e5a42cc3f0"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "ac72182e83295e68264a5de5cffe93c0825565a5b3056be312b0c14a54004c04"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.30",
+   "date": "2026-11-29",
+   "notes": "## Rekarina 2.0.0-rc.30: the 2.0 look\n\nThe thirtieth test build: rc.29 with the new look of the launcher, the in-game menu and the overlay, the one 2.0 will have. Below is what changed since 2.0.0-rc.29. Play itself is as in rc.29.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.30\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. Nothing is translated again: the update only builds the game again.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nLauncher\n- A new look: a night forest clearing behind dark glass and amber, in Alegreya fonts. The pages, the language list and a \"more\" list sit in the top bar, and on Windows the window draws its own minimise and close. The window can be resized and maximised.\n- The setup's run screen shows its steps with marks and one panel with the step, the times and the whole run's bar.\n- Buttons light up under the pointer instead of getting darker, and the white frame around the chosen button is gone: the plate the keys or the pad are on is lit instead.\n\nIn-game menu and overlay\n- The menu takes the same look: rounded strips, pill tabs, switches with a knob, thin amber sliders, and an amber dot before a setting you changed.\n- One tab order, and the Screen, Game and Controls tabs group their rows under headings. The description names the setting's default.\n- Twenty rows that had no translation now have one in all thirteen languages.\n- The performance overlay is dark glass with a bold frame rate; the lone counter is larger. The overlay hides while the menu is open.\n- The fonts' figures are all one height now, in the menu and the launcher.\n\nWhat to test\n- The launcher: every page, resizing the window, keys and a pad.\n- The menu (Esc): every tab, in your language. Anything cut off, overlapping or off-centre.\n- The overlay (F10), full and the lone counter.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder (on Linux, logs/rekarina.log). A screenshot helps for anything in the look. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.30.\n\nNot fixed yet: the title screen's sky breaking into blocks after two trips back to the title (thanks auditionsanz and Thecool12), grass without textures on Intel Arc (thanks DFTrucker), sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick), and slow frames in busy places on 6-core processors (thanks Jin, Max Ningen, BigRob and huchi001 for the tests).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158007214,
+     "sha256": "d5d1cb01cb70c69e2496eba8e329974a926aef17503f6754a0252f6557937dc4"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.30-windows.zip",
+     "size": 157558254,
+     "sha256": "d23356db7abc8f0149fca01f09972eeebcbc9889ab1b85c8a0cf0252eff391e4"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "0f5e8c53a46b11974c16324572bd6e4e6347b93e94651293ece6971ecdcddeb0"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.29",
+   "date": "2026-11-29",
+   "notes": "## Rekarina 2.0.0-rc.29: Linux stops and freezes in the castle town\n\nThe twenty-ninth test build: rc.28 with fixes for Linux. Below is what changed since 2.0.0-rc.28. Windows plays exactly as rc.28.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.29\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. Nothing is translated again: the update only builds the game again.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nFixes\n- Linux with driver memory (NVIDIA cards since rc.24, the Steam Deck and Linux handhelds since rc.28): the game could stop leaving the castle town (\"memory: thawing ... failed\"), and an earlier build froze entering it. To save work, the game made stretches of memory nothing had written for a while read-only and opened them again on the next write; opening one failed there. With driver memory that trick saves nothing, so it is off now. The deeper cause, which also froze the game going further into the castle: to see which pages the game writes, each one is opened and closed on its own, and the driver's memory never joins those pieces up again, so a long session can reach the system's limit of memory mappings (vm.max_map_count, about a million on Fedora). Your log numbers confirmed it: 1,036,365 mappings against a limit of 1,048,576. The game now watches writes in blocks of 64 KiB instead of single pages, which keeps the count far lower, and if a system still reaches its limit it opens larger stretches at once instead of freezing; the log says when that happens (thanks DarthNosam).\n\nWhat to test\n- Linux, above all with an NVIDIA card or on a Steam Deck: into the castle town and out again, a few times.\n- Steam Deck: the forest and the field, frame rate, and whether the forest still ends in a graphics fault.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder (on Linux, logs/rekarina.log). Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.29.\n\nNot fixed yet: the title screen's sky breaking into blocks after two trips back to the title (thanks auditionsanz and Thecool12), grass without textures on Intel Arc (thanks DFTrucker), sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick), and slow frames in busy places on 6-core processors (thanks Jin, Max Ningen, BigRob and huchi001 for the tests).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157431502,
+     "sha256": "198b9eddd8ad4d71db1fe731cdca5cc7ccb5aeb9ea5c27260d89deebc562b9a2"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.29-windows.zip",
+     "size": 156981198,
+     "sha256": "14cb75ef817648e29303be71c761327ba258565cbfd314f119425b0abc09cbc0"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "ba7a57f9abd84ba4ea3e86b9ddb3966737409dc8f3ab6dddd3e1f14765590c7b"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.28",
+   "date": "2026-11-29",
+   "notes": "## Rekarina 2.0.0-rc.28: faster Steam Deck and Linux handhelds\n\nThe twenty-eighth test build: rc.27 with one change for the Steam Deck and other handheld PCs on Linux. Below is what changed since 2.0.0-rc.27. Windows plays exactly as rc.27.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.28\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. Nothing is translated again: the update only builds the game again.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nSteam Deck and Linux handhelds\n- The game's memory now lives in the GPU driver's own memory on a Steam Deck and on handheld PCs under Linux (ROG Ally, Legion Go and others), instead of a copy we keep in sync with it. On a Deck in the forest that copying and the write checks behind it cost about 14 ms of processor time in every 40 ms frame, and the forest is bound by the processor there. On a ROG Ally X the field went from 18-20 to 24-28 fps at the same settings, with 3.3 GB of memory in use instead of 8 (thanks Sean, and GavlanWantSoul for the Deck logs).\n- The log line `mem: guest memory: driver memory placed over the guest pages` says it is on. `linux_guest_memory = shadow` in rekarina.ini (or REKARINA_LINUX_GUEST_MEMORY=shadow) goes back to the copy.\n\nWhat to test\n- Steam Deck: the forest and the field, frame rate and whether the forest still ends in a graphics fault.\n- Going into the castle town on a Deck or handheld: with this kind of memory the game froze there once on Linux with an NVIDIA card (thanks DarthNosam), so please say if it does on yours.\n- ROG Ally, Legion Go or another handheld on Linux: the field and the forest.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder (on Linux, logs/rekarina.log). Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.28.\n\nNot fixed yet: the game can freeze while the castle town loads on Linux with an NVIDIA card (thanks DarthNosam), the title screen's sky breaking into blocks after two trips back to the title (thanks auditionsanz and Thecool12), grass without textures on Intel Arc (thanks DFTrucker), sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick), and slow frames in busy places on 6-core processors (thanks Jin, Max Ningen, BigRob and huchi001 for the tests).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157428957,
+     "sha256": "edda6f4470553ce23bb4fd6e9c6e955e1305009c0dcd21e189676884627d6a56"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.28-windows.zip",
+     "size": 156978653,
+     "sha256": "bb28d7cbf1b425af6e0507d89b33d2dc7e24c6096b002876c8bb74ce6cee1646"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "a1d86b2f840234df387cf270fe363670af906f5b1f07b2f1728e164dfd82b167"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.27",
+   "date": "2026-11-29",
+   "notes": "## Rekarina 2.0.0-rc.27: field of view and frame counter fixes\n\nThe twenty-seventh test build: rc.26 with a few fixes from your reports overnight. 2.0 is meant to be made from it this evening. Below is what changed since 2.0.0-rc.26.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.27\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. This update translates the game's code again (a field of view fix lives there), about two to four minutes, then builds one part of it and the rest of the game again; the shaders are not translated again.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nFixes\n- Field of view: the game reads the camera's angle a second time, for a copy of the camera it keeps from frame to frame, and that copy now gets the angle you chose too. That mismatch is our best lead for foliage popping in and out at a wide or narrow field of view (beyond about 85 % and 115 %), so please check it (thanks oké).\n- The frame counter with the RTX 20/30 frame generation mod shows the frames on the screen again instead of the drawn ones, and its FG mark no longer comes and goes: the mod reports the frames shown unevenly, so the counter now goes by your multiplier while generation is on (thanks huchi001).\n- ROG Ally, Legion Go and other handhelds under Linux take the same compute path for mesh work as the Steam Deck: on a ROG Ally X the graphics device was lost at one mesh draw in the field (thanks Sean).\n- The log says which presentation modes your driver offers, so a \"VSync\" in place of Mailbox is easy to explain (thanks Jin).\n\nWhat to test\n- Field of view at 70 % and 140 %: foliage near and far, standing and turning.\n- RTX 20 and 30 with the frame generation mod: the overlay's counter (F10).\n- A handheld PC on Linux: the field.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.27.\n\nNot fixed yet: the game can freeze while the castle town loads on Linux with an NVIDIA card (thanks DarthNosam), the forest can end in a graphics fault on a Steam Deck (thanks GavlanWantSoul), the title screen's sky breaking into blocks after two trips back to the title (thanks auditionsanz and Thecool12), grass without textures on Intel Arc (thanks DFTrucker), sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick), and slow frames in busy places on 6-core processors, where the work of handing each frame to the GPU is the limit (thanks Jin, Max Ningen, BigRob and huchi001 for the tests).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157428042,
+     "sha256": "7171ccd2fa79412b09ecf5524e93634c75be95c74b9a86ac5d2150f8619a8688"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.27-windows.zip",
+     "size": 156977738,
+     "sha256": "d45b388ee3f2776190aaf1c98a3570cf11006ab7a593a750855e51c217c4f37c"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "350b05845c2704ab5d7121948d8c64536744cdb7fd3f04b5ec52fa6530defafd"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.26",
+   "date": "2026-11-29",
+   "notes": "## Rekarina 2.0.0-rc.26: the 2.0 candidate\n\nThis is the twenty-sixth test build, and the one 2.0 is meant to be made from this evening if nothing new breaks. It brings the one-click frame generation mod for RTX 20 and 30 cards back, now in a build that works with the game, and a sharper 3D scene on the Steam Deck. Below is what changed since 2.0.0-rc.25. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.26\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nFrame generation on RTX 20 and 30\n- The launcher's home screen offers the community mod for NVIDIA frame generation on RTX 20 and 30 cards again: one button downloads it from its own page, checks every file and puts it beside the game; another removes it. It is now the mod's Vulkan build (the MFG version of dlssg_for_sm86), since the game draws through Vulkan and the mod's main release is for D3D12 games only. It is a third-party mod, not part of Rekarina, and the button says so (thanks huchi001 and NDimez).\n\nSteam Deck\n- The Deck's 3D scene is 640x360 again instead of 480x270: the Deck profile asked for half of the game's handheld scene, which is already three quarters of the picture. The frame rate stays the same, since the Deck is held back by its CPU there (thanks GavlanWantSoul).\n\nMenu\n- The Amiibo and Cheats pages are in the menu again. They were left out for this game: the Mods page counted a mod's cheats and sent you to a Cheats tab that wasn't there, and the amiibo key from rc.25 had no page to pick a dump on (thanks G3RA). Put a cheat file for the game in a mod's cheats folder and switch its cheats on there; pick an amiibo dump on the Amiibo page once, and F4 taps it again later.\n\nFixes\n- The launcher's Enter key no longer shows an error when it reaches a window the launcher did not draw itself (thanks GavlanWantSoul).\n- The upscaling settings no longer show their extra status line: the Screen tab's description already draws the picture's way from the 3D scene to the window.\n\nWhat to test\n- RTX 20 and 30: the mod button on the launcher's home screen, then DLSS frame generation in the menu. Tell us whether it runs, with the log either way.\n- Steam Deck: the forest with the Deck's own settings.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.26.\n\nNot fixed yet: the game can freeze while the castle town loads on Linux with an NVIDIA card (thanks DarthNosam), the forest can end in a graphics fault on a Steam Deck (thanks GavlanWantSoul), the title screen's sky breaking into blocks after two trips back to the title (thanks auditionsanz and Thecool12), the crash a minute into the field on a ROG Ally X under Linux (thanks Sean), grass without textures on Intel Arc (thanks DFTrucker), and sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157427278,
+     "sha256": "695fdf35f581a0dbf83b999984691d6aaf30e04115ecde317cb038d096b2b124"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.26-windows.zip",
+     "size": 156976974,
+     "sha256": "af435a04ada7083b7dffe23406a12eb5322991bd6041ba4d9d9c0cd968e18403"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "3f2d10cf8e5b9b9cb27be5ec2887dd7865e15ac23b989cc29515d948dd2678f2"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.25",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.25: the twenty-fifth test build of 2.0\n\nThis is the twenty-fifth test build for the players who test 2.0 before it comes out, and the last one before 2.0 if nothing new breaks. It brings the microphone for songs, a pause for cutscenes, an amiibo key, and NVIDIA frame generation offered on RTX 20 and 30 cards. Below is what changed since 2.0.0-rc.24. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.25\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nNew\n- Microphone: with the game's own option to play the instrument by voice turned on, humming a song now plays it, as on the console. Before, the game heard silence. A Microphone row on the Sound tab picks the device: the system's default, another microphone, or off. The microphone is only used while the game listens (thanks jedinegan).\n- Pause: the Pause key stops the whole game, cutscenes too, and the same key lets it go on. The window's title says Paused meanwhile. Keyboards without a Pause key can take F5, F6 or F7 on the Game tab. Pause in the background (Sound tab, off by default) stops the game while another window is in front, which also saves power (thanks ml.ysf and noctisvxiii).\n- Amiibo key: F4 puts the last amiibo you tapped on the Amiibo page on the reader again, without opening the menu. Handy on a Steam Deck or another handheld PC, which has no NFC reader.\n\nFrame generation on RTX 20 and 30\n- DLSS Frame Generation is now offered from the RTX 20 series on. NVIDIA's runtime runs it on these cards only with a community mod in place, and it has to be a Vulkan build of the mod: the game draws through Vulkan, and the mod's main release is for D3D12 games only (thanks huchi001 and NDimez for finding that out). A one-click install from the launcher comes once we have a Vulkan build to offer.\n\nFixes\n- Radeon RX 6600 to RX 6950 XT: the grass that flashed white in patches should be gone. Our compute path for the grass now waits for the game's own work just before it, as the card's own path does (thanks the_artspear, who found that turning the mesh emulation off made it go away). RX 5000 cards take the same path; please tell us if it helps there too.\n- Fewer hitches in the Market when many textures come in at once: a texture that is still on screen no longer waits there for its replacement.\n\nWhat to test\n- Radeon RX 5000 and 6000: the grass in the village at night and in the forest.\n- The microphone: turn on the game's option to play by voice and hum a song.\n- The Pause key in a cutscene, and Pause in the background with Alt+Tab.\n- RTX 20 and 30 with a Vulkan build of the frame generation mod: frame generation in the menu, and the log either way.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.25.\n\nNot fixed yet: the title screen's sky breaking into blocks after loading a save, going back to the title, loading again and going back again (thanks auditionsanz and Thecool12; we found where it comes from, the fix comes after 2.0), the crash a minute into the field on a ROG Ally X under Linux (thanks Sean), grass without textures on Intel Arc (thanks DFTrucker), the flicker near the guard's rail in the desert fortress (thanks OmniiOMEGA), and sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick).\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157427682,
+     "sha256": "388e86d41c63e72ba9be4531a6b97f2e907ba6fc1eac91fd5e4641b360f8d015"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.25-windows.zip",
+     "size": 156977378,
+     "sha256": "c08c300e88fdacce1f12018a12fe0fa61808fb187527420693034e67faaad613"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "f99c7857c69895f5b4d635931320dbd5e3194cdde463b6726776b3ad9503ba23"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.24",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.24: the twenty-fourth test build of 2.0\n\nThis is the twenty-fourth test build for the players who test 2.0 before it comes out. On Linux with an NVIDIA card it is much faster and no longer flickers, and DLSS Frame Generation can run on RTX 30 cards. Below is what changed since 2.0.0-rc.23. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.24\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nLinux with an NVIDIA card\n- The game and the graphics card now share the game's memory through NVIDIA's driver instead of the copies Linux needed before. On a tester's RTX 4060 laptop: 78 fps instead of 55 in the forest, 47 frames over 25 ms instead of 931, and the frames that alternated brighter and darker (most visible in the fog on distant trees) are gone. Thanks oké for the clips and logs.\n- AMD and Intel on Linux keep the old way until it is tested there. If you have a Steam Deck or another AMD/Intel Linux PC and want to help: start the game with REKARINA_LINUX_GUEST_MEMORY=driver and tell us how it runs.\n\nDLSS Frame Generation on RTX 30\n- NVIDIA's frame generation officially needs an RTX 40 or 50 card. With a plugin that lets it run on RTX 30 (the sm86 plugin players use in other games) it can now run here too: the setup downloads its libraries for RTX 30 cards, the menu offers it, and the game asks NVIDIA's runtime at start. Without such a plugin the menu says the card does not run it. Thanks huchi001.\n\nWhat to test\n- Linux with NVIDIA: the frame rate and the picture in the forest and the field.\n- RTX 30 with the sm86 plugin: frame generation on, the log either way.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.24.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), the crash a minute into the field on a ROG Ally X under Linux (thanks Sean), the flicker near the guard's rail in the desert fortress (thanks OmniiOMEGA), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157402835,
+     "sha256": "6b94a221b70a6e5629999df0bdde292b55f50fadab835d8f016ee370fd0c9cec"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.24-windows.zip",
+     "size": 156952483,
+     "sha256": "26ee753b65efb6919ee06c27f4b869a0c7b217f3e1e68805ff8ffa235c0ec1ca"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "85a281005062525a7edcc57cf84a7e8f27903fcb1ded1027c871c93b5e08826e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.23",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.23: the twenty-third test build of 2.0\n\nThis is the twenty-third test build for the players who test 2.0 before it comes out. It fixes the stutter when the pause screen closes, finds the graphics of a Steam Deck or a ROG Ally on Linux, and makes the launcher's Mods page fast with many mods. Below is what changed since 2.0.0-rc.22. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.23\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nStutter when the pause screen closes\n- On cards that run short of video memory, the world's textures were let go while the pause screen was open and loaded again when it closed: one frame of 85 ms and more right after closing it. The pause screen no longer counts as time the world's textures go unused. In our test (a 33-second pause with little video memory) 126 textures went instead of 860, and closing the screen had no frame over 25 ms.\n\nLinux handhelds\n- The launcher did not recognise AMD or Intel graphics on Linux, so a Steam Deck or a ROG Ally got the desktop settings: the full-size 3D scene instead of the handheld one. It now reads the graphics from the system and picks the handheld settings there. Thanks Sean for the report.\n- If you set up on a Linux handheld before this build, your rekarina.ini keeps the desktop lines: remove the lines dlaa, taa and framegen from it, and the game takes the handheld values again.\n\nStutters in the first dungeon\n- On AMD's own driver, pipelines the game had not prepared before play were built while the frame waited, up to a second each, in the first dungeon. The 200 pipelines from a tester's report of that dungeon are now prepared before play like the 14,000 others. Thanks Jin.\n\nMods page\n- With many mods, Move up, Move down and switching a mod on or off made the launcher hang for seconds: each click read every file of every mod, twice. Now a click takes a few milliseconds. Thanks Knightmarish.\n\nWhat to test\n- Open and close the pause screen a few times, especially on cards with 8 GB of video memory or less: no stutter at the close.\n- Linux handhelds: a fresh setup should show your graphics on the launcher's home screen.\n- The Mods page with many mods.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.23.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), the frames that alternate brighter and darker on Linux with NVIDIA (thanks oké), the crash a minute into the field on a ROG Ally X under Linux (thanks Sean), the flicker near the guard's rail in the desert fortress (thanks OmniiOMEGA), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157402210,
+     "sha256": "e3406762da5fe682ccaf136ae58b003840cf1b1d8fc3b1b0b42b5841a57bcb55"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.23-windows.zip",
+     "size": 156951858,
+     "sha256": "b27ce3f2c32a9f98b12b8ab32d061357b6b5f87373c720e52b1af72a1e85fadb"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "8175f2d855cfa7c54cd3c75b1f9a672e8a12beb28a10a1d3ba3d82cf1bd5e650"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.22",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.22: the twenty-second test build of 2.0\n\nThis is the twenty-second test build for the players who test 2.0 before it comes out. It brings save playthroughs, a setting for how many save backups are kept, new controller pictures and button prompts, and DLSS on Linux. Below is what changed since 2.0.0-rc.21. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.22\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher builds the last part of the game again and redraws the button prompts and controller pictures, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nSaves\n- Playthroughs: the launcher's Saves page now lists your playthroughs. \"New playthrough\" puts the current one aside and the game starts from the title screen with no save; \"Switch\" brings another one back. You can rename and delete them; a deleted one goes to profile\\playthroughs-deleted, so nothing is lost by mistake. Each playthrough keeps its own backups. Thanks INUYAAL08 and Sable for asking.\n- Save backups: a new row on the menu's Game tab sets how many of your last saves the game keeps as backups (1 to 50, 3 as before). The Saves page's \"Game backups\" brings one back.\n\nController pictures and button prompts\n- The controller on the pause screen's System page is lighter, with the button letters in the menu's own text colour, so they are easy to read. The Xbox, DualSense and DualShock 4 carry their makers' marks on the middle button.\n- The Xbox Elite controller gets its own picture. Thanks OmniiOMEGA for asking.\n- The trigger prompts (LT RT, L2 R2) have the shape of a trigger, and PlayStation's Create button has its own sign. The shapes come from Kenney's Input Prompts (CC0).\n- The button at the top right of the screen came out squeezed with Xbox and PlayStation prompts: our bumper and Menu/View pictures were wider than the game's own, and the game narrowed them to fit. Every button picture now has the game's own width.\n\nLinux\n- DLSS on Linux: on an RTX card the setup now downloads NVIDIA's DLSS library for Linux (about 57 MB), so DLSS and DLAA can be offered. Frame generation stays Windows-only. Thanks oké for the report.\n\nWhat to test\n- The Saves page: a new playthrough, a switch back, a rename. Your save should be exactly where you left it.\n- The Save backups row, then a few saves: the save-backup folder keeps that many.\n- The System page with your controller, and the prompts with an Xbox or PlayStation pad.\n- Linux on an RTX card: does the DLSS choice show up, and does it work?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.22.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), the flicker near the guard's rail in the desert fortress (thanks OmniiOMEGA), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, the black rings around leaves with HDR on, and short stutters when the pause screen closes on cards with little free video memory.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157389009,
+     "sha256": "c0c1cd0597d519a352741c7b9b8b5ea6db2849d94301e5b94786508b8231145c"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.22-windows.zip",
+     "size": 156938657,
+     "sha256": "9a4c2afe387247a5696d7e95f5006ef4db5c8133ec7763d22896e3729131d13f"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "24e6adfee97d4436b46b130cbc23ef814c5d1e0bc5a4c6c814384d45e555a72e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.21",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.21: the twenty-first test build of 2.0\n\nThis is the twenty-first test build for the players who test 2.0 before it comes out. It brings a newer DLSS and fixes the button pictures on the pause screen's tabs. Below is what changed since 2.0.0-rc.20. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.21\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nDLSS\n- NVIDIA DLSS is now version 310.9.16 (it was 310.9.1), NVIDIA's own file from their DLSS repository. On an RTX card the update downloads it once (about 56 MB). A DLSS file you put in the game folder yourself stays as it is; only the copy an earlier Rekarina downloaded is replaced.\n\nButton pictures on the pause screen\n- When you switch between the keyboard and a controller, the pause screen's tabs kept the old keys (Q and R) while the rest of the screen showed the controller's buttons. The tabs now change too, the next time the pause screen opens.\n- Still open: if you switch devices while the pause screen is open, its pictures change only when you open it again.\n\nWhat to test\n- DLSS and DLAA on RTX cards: the picture and the frame rate as before or better.\n- The pause screen after switching between keyboard and controller.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.21.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, the black rings around leaves with HDR on, and short stutters when the pause screen closes on cards with little free video memory.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157160042,
+     "sha256": "bd1aeb255c3f42779490b9c94eb709e4f3ed216718aa7917d9d427816ca28205"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.21-windows.zip",
+     "size": 156709642,
+     "sha256": "d551ef65c229abe125fcb80ab498ac9ebeeca8354ef2f4d83142efa1eef83707"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "5b6fed7b8ff490d802d02607a92b7e738b491b0cc918d39283916efacc17b9f9"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.20",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.20: the twentieth test build of 2.0\n\nThis is the twentieth test build for the players who test 2.0 before it comes out. It needs about 3 GB less memory on the Steam Deck and on Linux, and it brings the newest version of the controller haptics. Below is what changed since 2.0.0-rc.19. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.20\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nSteam Deck and Linux: less memory\n- On Linux (and under Proton) the game keeps a copy of each part of its memory that the graphics card may read. It made those copies for every part as soon as the game asked for it, though most of them are never read by the card or hold only textures, which are copied separately. A Steam Deck log counted 4.6 GB of these copies while the Deck's 16 GB were full and 12.7 GB had gone to swap. The copies are now made when the card first needs them. In our test in the same mode the copies took 1.8 GB instead of 5.1 GB, with the same frame rate or better and no graphics errors. Thanks GavlanWantSoul for the logs that showed it.\n- If something looks wrong on Linux or the Deck, the line REKARINA_SHADOW_ON_DEMAND=0 brings back the old way (for a launch option: REKARINA_SHADOW_ON_DEMAND=0 %command%); please tell us.\n\nController haptics\n- The haptics library is now RenHDrum 0.6.1 (it was 0.5.0). A rumble now stops when the game goes quiet instead of holding its last note, the Switch 2 Pro Controller is supported (experimental), and it has safety fixes. Thanks Three-Dola for the library.\n\nWhat to test\n- Steam Deck and Linux: memory and swap in the forest and the field, and whether the graphics errors or crashes still come.\n- DualSense, Switch Pro Controller, Joy-Con and Xbox pads: vibration as before or better.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.20.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157158189,
+     "sha256": "7c42021fe4fc1851bd498b853fceea47c88df97b988932363b943ea12de582fd"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.20-windows.zip",
+     "size": 156707789,
+     "sha256": "292d87bd7027d27f1e7a2f5f80d5a00b72b67a4d935edc1ba5fcc4109d0000f1"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "387d90cee0c37f4b61a65d48f37a0199958df0c95cbbc1853603a5ed6ec3bd4d"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.19",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.19: the nineteenth test build of 2.0\n\nThis is the nineteenth test build for the players who test 2.0 before it comes out. On PCs with up to eight processor threads, the Steam Deck among them, the game's worker threads now hand the processor over while they wait for work instead of keeping it busy. Below is what changed since 2.0.0-rc.18. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.19\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.18 or 1.2.10, then \"Update or rebuild\".\n\nProcessors with up to eight threads\n- The game's worker threads look for new work every 20 microseconds, and between looks they kept their processor thread busy. Where the game's threads and ours outnumber the processor's threads, that took time from the threads with work. They now hand the thread over while they wait. In our test with eight threads (as many as the Steam Deck has) the market town ran 2 to 3 % faster with a steadier 1 % low, the field the same; with four threads it is the same as rc.18. On processors with more threads nothing changes: there the handover cost a little.\n- If it is worse for you, the line set \"REKARINA_SLEEP_SPIN=pause\" in a test.bat in your game folder (with the line Rekarina.exe under it) brings back the old way; please tell us.\n\nWhat to test\n- Steam Deck, handhelds and four-core PCs: the frame rate and the slowest frames in the market town and the field against rc.18.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.19.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157144744,
+     "sha256": "5ab5611d1c872f6702b93589690ca2f40dc70ad4fa327d0c605d5cf72494167a"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.19-windows.zip",
+     "size": 156694344,
+     "sha256": "19426fb1be339d10b85a39236acd3c7c9c6b826547a10196f076d204b348c551"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "b4e20c4b5463b563a27c4ebb96aada30414e08aa7f366b84b3a62a14a9231d80"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.18",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.18: the eighteenth test build of 2.0\n\nThis is the eighteenth test build for the players who test 2.0 before it comes out. It reads the keyboard and the mouse buttons in a cheaper way, which matters with a mouse that reports thousands of times a second. Below is what changed since 2.0.0-rc.17. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.18\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.17 or 1.2.10, then \"Update or rebuild\".\n\nKeyboard and mouse\n- The game reads the controller about twice a frame, and each read asked Windows about every one of the 108 keys it knows. With a mouse that reports thousands of times a second those questions got four to seven times slower. The game window now keeps track of the keys and mouse buttons as they are pressed and released, and a read costs nothing. Thanks Laxander for the report of the frame rate falling while moving a high-DPI mouse: we could not make that drop happen here, so please tell us whether it is better for you.\n- If a key or a mouse button stops working for you in this build, please tell us; set \"REKARINA_KEY_STATE=async\" in a test.bat in your game folder (with the line Rekarina.exe under it) brings back the old way meanwhile.\n\nWhat to test\n- Keyboard and mouse: every key you have bound, both Shift and Ctrl keys, the number pad, Alt+Tab out and back while holding a key.\n- A fast mouse: the frame rate while you turn the camera with it.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.18.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157143777,
+     "sha256": "5886cce1b3bca1c3440808076104766578a819d9c858a8427ad3949db7ed1062"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.18-windows.zip",
+     "size": 156693377,
+     "sha256": "3359aadf0a0715d711a32f62debb667060925f1b566f7712bb8233bf6b4873b2"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "0fe146437f63547fd415cfb24f644efc092970e37108ad897e7bea9266fc2633"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.17",
+   "date": "2026-11-28",
+   "notes": "## Rekarina 2.0.0-rc.17: the seventeenth test build of 2.0\n\nThis is the seventeenth test build for the players who test 2.0 before it comes out. It fixes two timing faults in the mode the Steam Deck profile runs in, makes PCs with four processor threads faster in busy places, and writes into the log whether Windows schedules the graphics card itself. Below is what changed since 2.0.0-rc.16. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.17\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.16 or 1.2.10, then \"Update or rebuild\".\n\nSteam Deck and the asynchronous replay\n- The Steam Deck profile runs the game's graphics on a thread of their own, a frame behind the game. In that mode two timing faults could let the game free a frame's drawing commands before we had read them: the result was a crash or a graphics fault within seconds when the game ran far enough ahead. We found them while trying a faster form of that mode; both are fixed. If your Deck crashed now and then on earlier test builds, please tell us whether it still does.\n\nFour processor threads\n- On a processor with fewer than six threads, the game's worker threads no longer hand their core to each other at every turn while they look for work. In our test on four threads: the market town 6 % faster, the field 3 %, the slowest frames the same or better.\n\nIn the log\n- The log and the problem report now say whether Windows' \"Hardware-accelerated GPU scheduling\" is on. Thanks auditionsanz: his stutter and high GPU use went away when he turned it on.\n\nWhat to test\n- Steam Deck and Linux: crashes or graphics faults after a while in play.\n- Four-thread processors: the frame rate in the market town and the field against rc.16.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.17.\n\nNot fixed yet: the picture that comes out in large blocks after loading a save, going back to the title and loading again (thanks auditionsanz and Thecool12: we can make it happen here now, on large cards too), sounds missing above 60 fps without the test switch from rc.16, grass that flashes white on Radeon RX 6000 and RX 5000, the crash in the enemy hall on an RTX 5070 Ti, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157141774,
+     "sha256": "d76b04985903713d52d4baaa090f1ae1a9c8188af732827bd724040bead440e4"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.17-windows.zip",
+     "size": 156691374,
+     "sha256": "25e2d1381966cef11af3c928ab4e00407e3f58917cc5646351222f16c4bfb499"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "cf76d61a3f55f265e94f5caeb32587391df34eb9235bfaa4208767c310fa8dc1"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.16",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.16: the sixteenth test build of 2.0\n\nThis is the sixteenth test build for the players who test 2.0 before it comes out. It gives back up to about a gigabyte of memory on the starts that prepare the game's graphics programs inside the game, as the Linux and Steam Deck AppImage does, and it prepares more of the places several of you played before the title. Below is what changed since 2.0.0-rc.15. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.16\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.15 or 1.2.10, then \"Update or rebuild\".\n\nMemory after the preparation inside the game (Linux, Steam Deck, and Windows when the launcher had not prepared yet)\n- The game keeps the code of its graphics programs packed while nothing reads it, and that gives back some 600 MB on Windows. But when the preparation before the title ran inside the game, as with the Linux AppImage, that code stayed unpacked for the whole run: 1.1 GB on a Linux PC (thanks DarthNosam for the log). On a Steam Deck, whose memory is shared with the graphics, that is a lot. Now it is packed there too: in our test, 600 MB came back after such a start where only 110 MB did before.\n\nMore places ready before the title\n- The list of graphics programs the game builds before the title now holds the ones that at least two of eleven testers met in their reports (graphics 10,180 to 14,066, compute 1,294 to 1,986). The places several of you played build at the start instead of the first time you walk in. The first start after the update prepares a little longer for it.\n\nStill to try\n- Above 60 fps, sounds that go missing (the hum of the item that shows hidden things, the scrape of a pushed block): set \"REKARINA_SOUND_JOB=3\" first, then set \"REKARINA_SOUND_JOB=2\", each in a test.bat in your game folder with the line Rekarina.exe. Tell us which one brings them back.\n\nWhat to test\n- Steam Deck and Linux: does the game still run out of memory? A log after a few minutes in the forest helps.\n- Everyone: is the frame rate the same as rc.15, and do new places stutter less the first time?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.16.\n\nNot fixed yet: sounds missing above 60 fps without a switch above, grass that flashes white on Radeon RX 6000 (thanks the_artspear), the crash in the enemy hall on an RTX 5070 Ti (thanks Shwick, we are on it with his save), the market town on 4 GB cards, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 157136505,
+     "sha256": "2e09b269b7424d161387e2520240aacfb3da90998e3d1a00cdd01d0ad9b20e16"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.16-windows.zip",
+     "size": 156686105,
+     "sha256": "0684791b9967f8fb423ec403f0afca3ae958fc794db3995762b5f3538aac9d1f"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "a4591c76128ef04b0887aa0cccc73e56240de8ec9e257784c64c675a915fa71d"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.15",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.15: the fifteenth test build of 2.0\n\nThis is the fifteenth test build for the players who test 2.0 before it comes out. It is for Radeon RX 5000 and 6000 and the Steam Deck above all: grass and plants that went missing for a while after a start, while their programs were built in play, are now ready before the title. Below is what changed since 2.0.0-rc.14. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.15\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.14 or 1.2.10, then \"Update or rebuild\".\n\nGrass and plants ready before the title (Radeon RX 5000 and 6000, Steam Deck)\n- On these cards the game draws grass, bushes and other plants through a way around the cards' own mesh shaders, and the programs for that were built only when a plant first showed up: until then the plant was not drawn, and the building took the processor. On an RX 6600 the first minute in the village built 42 of them in 80 seconds, with the grass missing and the frame rate in single digits at times (thanks the_artspear). They were also built again in play at the next start. Now the preparation before the title builds the ones your PC has met, so from the second start on they are ready when you arrive. The first start after the update prepares a little longer for it (on our PC about 13 seconds more, once).\n\nStill to try from rc.13\n- Above 60 fps, sounds that go missing (the hum of the item that shows hidden things, the scrape of a pushed block): set \"REKARINA_SOUND_JOB=3\" first, then set \"REKARINA_SOUND_JOB=2\", each in a test.bat in your game folder with the line Rekarina.exe. Tell us which one brings them back.\n\nWhat to test\n- Radeon RX 5000 and 6000, Steam Deck: two starts, then the village or the forest. Is the grass there from the first moment on the second start? The log line that starts with \"prep: in play\" says what was still built in play.\n- Everyone: is the frame rate the same as rc.14?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.15.\n\nNot fixed yet: sounds missing above 60 fps without a switch above, grass that flashes white on Radeon RX 6000 (thanks the_artspear), the crash in the enemy hall on an RTX 5070 Ti (thanks Shwick, we are on it with his save), the market town on 4 GB cards, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156868323,
+     "sha256": "c91e23570e0b6e0ea8e4860cc54d59284a4706448fdafbb1fb6a1b435566744d"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.15-windows.zip",
+     "size": 156417923,
+     "sha256": "254544ba57e88408e2cc72f9a3a7f06cde376562bcbd81218438a32f4ef8cdff"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "7a694f69fd5e2093e82ef00a44601247f3170a1c402daac0b3dc05f3249bdb09"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.14",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.14: the fourteenth test build of 2.0\n\nThis is the fourteenth test build for the players who test 2.0 before it comes out. It is for laptops above all: less lost time on a PC whose memory is nearly full, a pause screen that no longer drops to 20 fps in the handheld console mode with DLSS, and problem reports small enough for Discord. Below is what changed since 2.0.0-rc.13. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.14\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.13 or 1.2.10, then \"Update or rebuild\".\n\nLaptops with 16 GB whose memory is nearly full\n- The game rebuilds a table of its memory pools many times a minute while you play (about 700 in one minute of the market town). On a laptop with its memory nearly full each rebuild took 6 ms, and most of that was not the work itself but the fresh memory it asked Windows for every time (thanks Laxander for the logs). The rebuild now reuses its memory: on our PC it takes half the time it did, and on a PC whose memory is full the gain should be larger. The frame rate on our PC is the same.\n\nThe pause screen in the handheld console mode with DLSS\n- With Console mode set to Handheld and DLSS on, the game's pause screen ran at about 20 fps on an RTX 3050 laptop (thanks Thecool12): in that mode the game draws its picture into three quarters of the window, and DLSS made the whole window, nearly twice the pixels, for a part nobody sees. DLSS now makes only the part that is shown.\n\nProblem reports fit on Discord\n- The report the game makes (Esc, Advanced, Make a problem report) is now compressed: a 25 MB report came to 7 MB. The lists of what your PC prepared go in only while the report stays under 9.5 MB, so it fits Discord's 10 MB without Nitro.\n\nStill to try from rc.13\n- Above 60 fps, sounds that go missing (the hum of the item that shows hidden things, the scrape of a pushed block): set \"REKARINA_SOUND_JOB=3\" first, then set \"REKARINA_SOUND_JOB=2\", each in a test.bat in your game folder with the line Rekarina.exe. Tell us which one brings them back.\n\nWhat to test\n- Laptops with 16 GB: is the frame rate in the field and the market town better than rc.13? Send the log: the lines that start with \"GMEMTIME\" say how long the rebuilds take on your PC.\n- Handheld console mode with DLSS: the pause screen.\n- Everyone: is the frame rate the same as rc.13?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.14.\n\nNot fixed yet: sounds missing above 60 fps without a switch above, grass that flashes white on Radeon RX 6000 (thanks the_artspear), white shapes on the ground in the village on a GTX 1650 (thanks Tak), the market town on 4 GB cards, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156867460,
+     "sha256": "7f22a98d6841533701dce5913fe39fa699191ef5d4b259e0f3ff61a15c1a8587"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.14-windows.zip",
+     "size": 156417060,
+     "sha256": "6034e18dc8dd304d4a4b7f9ef29927de923611729da4ef0e06585ab0f4d840c7"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "326379743733492d5484f8bab1803a80e583eed3f89dd199e72a187691494b5d"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.13",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.13: the thirteenth test build of 2.0\n\nThis is the thirteenth test build for the players who test 2.0 before it comes out. On Radeon RX 5000 and 6000 the minutes of preparation at every start are gone, and it brings two switches to try for sounds that go missing above 60 fps. Below is what changed since 2.0.0-rc.12. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.13\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.12 or 1.2.10, then \"Update or rebuild\".\n\nRadeon RX 5000 and 6000: preparation at every start\n- rc.12's switch is now on by default on these cards (thanks the_artspear for trying it: on an RX 6600 the second start made 10,283 of the game's graphics programs from the file and built 7, and the preparation took about a second where it took five minutes). The first start after the update is as slow as before and writes the file pipeline-binaries.bin beside the game (about 330 MB on that card); the starts after it prepare in seconds. A test.bat with set \"REKARINA_PIPE_BINARY=0\" turns it off, if you need to.\n\nSounds missing above 60 fps\n- Above 60 fps the hum of the item that shows hidden things and the scrape of a pushed block played only now and then (thanks Shwick: only above 60 Hz). Above 60 fps the game's sound work runs at most 60 times a second, and a sound the game keeps asking for on every frame can be missed when its asks fall between. Two ways around it to try, each a test.bat in your game folder with the switch line and the line Rekarina.exe:\n- set \"REKARINA_SOUND_JOB=3\": only the part of the sound work that takes the game's asks runs on every frame. It costs no frame rate in our runs. Try this one first.\n- set \"REKARINA_SOUND_JOB=2\": all of the sound work runs on every frame. It costs about 4 % of the frame rate in the field.\n- Please tell us which one brings the sounds back. The one that does becomes the default.\n\nWhat to test\n- Above 60 fps: the two switches above, with the item that shows hidden things or a block you push.\n- Radeon RX 5000 and 6000: two starts after the update; the second should prepare in seconds. Send the log of the second start if it does not.\n- Everyone: is the frame rate the same as rc.12?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.13.\n\nNot fixed yet: sounds missing above 60 fps without a switch above, grass that flashes white on Radeon RX 6000 (thanks the_artspear), white shapes on the ground in the village on a GTX 1650 (thanks Tak), the market town on 4 GB cards, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156865651,
+     "sha256": "279a24d1addb768420babf7bff0042d153e6da242fdf5afa59a5c0a7148bebdb"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.13-windows.zip",
+     "size": 156415251,
+     "sha256": "7963ad2da9299c1058853c23f923ae40df07917f9dcd96f41b1caa78715a4f74"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "0dc2ec5aea72fae4f4cc324af013682569a24f56e276a7b61200afe2e40fe969"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.12",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.12: the twelfth test build of 2.0\n\nThis is the twelfth test build for the players who test 2.0 before it comes out. It is for Radeon RX 5000 and 6000 above all: it brings a way around the minutes of preparation at every start, as a switch to try. Below is what changed since 2.0.0-rc.11. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.12\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again, and neither is the game's code: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.11 or 1.2.10, then \"Update or rebuild\".\n\nRadeon RX 5000 and 6000: preparation at every start\n- On these cards the preparation before the title takes four to seven minutes at every start, not just the first: AMD's driver builds the game's graphics programs again each time and keeps few of them (on an RX 6600 it found 1,443 of 10,207 in its cache, thanks the_artspear for the log). This build can keep the compiled programs itself, in a file beside the game. It is off by default for now. To try it: make a text file named test.bat in your game folder with the line set \"REKARINA_PIPE_BINARY=1\" and the line Rekarina.exe, and start the game with it twice. The first start is as slow as before and writes the file; the second should prepare in seconds. The file can be large (on our NVIDIA card 6 GB; it stops at 8 GB). Please send the log of the second start: the lines that start with \"vk: pipeline binaries\" say how it went.\n\nWhat to test\n- Radeon RX 5000 and 6000: the switch above, two starts, the log of the second.\n- Everyone: is the frame rate the same as rc.11?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.12.\n\nNot fixed yet: the preparation that takes minutes at every start on Radeon RX 5000 and 6000 without the switch above, white shapes on the ground in the village on a GTX 1650 (thanks Tak), sounds that sometimes do not play above 60 fps (thanks Shwick, we are looking at it), the market town on 4 GB cards, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156864914,
+     "sha256": "31d6f41aba025500b56f05c363a5c4935ad8fc7d239b7e0f3c44824e704b572f"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.12-windows.zip",
+     "size": 156414514,
+     "sha256": "8bc540873874284973bcd3e65db8400df5ce0d385da4086b52392b504dace379"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "02264f485c06807bc6c48bea94069d8002e7db540e472e3baa25a39eeef0f82e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.11",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.11: the eleventh test build of 2.0\n\nThis is the eleventh test build for the players who test 2.0 before it comes out. It mostly fixes the Linux setup, which did not start at all in rc.9 and rc.10. Below is what changed since 2.0.0-rc.10. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.11\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again. The game's code is not translated again either: the launcher only builds the last part of the game again, from half a minute to a few minutes.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.10 or 1.2.10, then \"Update or rebuild\".\n\nThe Linux setup stopped in its first second\n- The AppImage of rc.9 and rc.10 stopped at once with \"Read-only file system\". The setup wrote its working files inside the AppImage, which Linux opens read-only. They now go into a .setup-work folder inside your game folder, as they did when the setup was unpacked by hand. We ran the whole setup from a read-only copy of the AppImage to check it (thanks DarthNosam for the report).\n\nA slow disk takes a little less video memory\n- When the disk is too slow, the graphics card decodes the textures the disk has not delivered yet. It used to make opaque ones twice their usual size in video memory, because only a cached file could fill the smaller format. The card now fills that format itself.\n\nBroken pots near the fairy\n- The broken pots that flickered near the fairy with HDR on seem fixed since rc.10, by the same change as the water above 60 fps (thanks Arrant for checking). Tell us if you still see it.\n\nFor Radeon RX 5000 and 6000\n- If the preparation before the title takes minutes at every start, please still send the log after the second start. This build also writes down whether the driver can hand us its compiled programs to keep, which may be the way around it.\n\nWhat to test\n- Linux and Steam Deck: does the setup run to the end and the game start?\n- Radeon RX 5000 and 6000: the log after the second start.\n- Everyone: is the frame rate the same as rc.10?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.11.\n\nNot fixed yet: the preparation that takes minutes at every start on Radeon RX 5000 and 6000, white shapes on the ground in the village on a GTX 1650 (thanks Tak, we are on it), the market town on 4 GB cards, the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156857960,
+     "sha256": "c9f98df5db1b6657e686c80b8b90f920ad6bba41eb8fd406d307480788d8469c"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.11-windows.zip",
+     "size": 156407548,
+     "sha256": "ddc27780ec8cf1d35b8d9ba1cd8ec8391244cad897c6bf245ef0a833b0acfb4b"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "e8935a4c71a14aa08f0c4e1ab7fb0f7e8ecce9b556afa94f762eeb424edf3b0e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.10",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.10: the tenth test build of 2.0\n\nThis is the tenth test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.9. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.10\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again. The launcher rebuilds the game's code from your copy again, because the fix below changes it: a few minutes on our PC, longer on a laptop.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.9 or 1.2.10, then \"Update or rebuild\".\n\nWater that went darker for a moment\n- Above 60 fps the water in the pond by the temple went a little darker for a few frames, many times a minute, while the camera turned. The game draws a few extra passes only while a certain kind of object is in view, and above 60 fps those objects leave and come back into view far more often; every time the passes stopped, the water read what they leave behind. The passes now run every frame. In our runs at the pond the darkening went from 15 to 20 times a thousand frames to none, and the frame rate stayed the same. This may also be what made broken pot shards flash bright: please tell us if you still see that.\n\nA fast drive taken for a slow one on 4 GB cards\n- rc.9 decodes textures on the graphics card when the disk is too slow to read them in time. On a card with 4 GB, the game timed each read together with the memory it reads into, and that memory took long to get when the card was full, so a fast NVMe drive looked slow too. The slow-disk way keeps some textures twice as large, and in our 4 GB runs the game held up to 600 MB more of the card. A read now counts only the disk's own time, over the last several reads, so a few late ones no longer switch it. A real slow disk still switches it (thanks Thecool12).\n\nWhite spots in the field on Radeon RX 6000\n- On an RX 6800 the field showed white spots with dark edges since rc.7. A rounding change in how these cards draw some of the game's objects caused them: with it off the spots were gone. It is off now (thanks Jin for the runs with and without it). The first start after the update builds a few graphics programs again on these cards.\n\nWhat to test\n- The pond by the temple and anywhere else with water: turn the camera fast. Does the water still flicker darker?\n- Radeon RX 6000: are the white spots in the field gone?\n- Radeon RX 5000 and 6000: if the preparation before the title takes minutes at every start, not just the first, please send the log after the second start. On these cards the driver seems to build every graphics program again each time; this build writes down what the driver says about it.\n- Break pots: do the shards still flash bright?\n- Everyone: is the frame rate the same as rc.9?\n- If you lost the graphics device on an earlier build with video memory to spare, does it still happen?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.10.\n\nNot fixed yet: a lost device on an RTX 5070 Ti with memory to spare on rc.6 (thanks Shwick, please try this build), the market town on 4 GB cards, broken pots flickering near the fairy with HDR (thanks Arrant), the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156852236,
+     "sha256": "beb4d0e0ca2821254818f627302cc7424ce341eb6c096ebd0f69b0df212bdb5d"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.10-windows.zip",
+     "size": 156401812,
+     "sha256": "c1267d13ddedf331924f1f2587620bf89c4efa3a6467a1947a0a65be9d5b92d3"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "4f01cc0e8b2a984daa79c8123127d751e3dc06093b1ea087a9e4b0212449e177"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.9",
+   "date": "2026-11-27",
+   "notes": "## Rekarina 2.0.0-rc.9: the ninth test build of 2.0\n\nThis is the ninth test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.8. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.9\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's shaders are not translated again. The launcher rebuilds the game's code from your copy, because two fixes below change it: a few minutes on our PC, longer on a laptop.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.8 or 1.2.10, then \"Update or rebuild\".\n\nSlow hard disks\n- On a hard disk every new texture made the game wait inside the frame while its file was read: Thecool12's laptop ran the title screen at about 5 frames a second. The game now times its reads, and when the disk is slow it draws a texture it has not read yet from the game's own data on the graphics card instead of waiting. On a hard disk we made up for the test, the town went from 12 to 100 frames a second. On a fast disk nothing changes. Thanks Thecool12.\n\nAbove 60 fps\n- Pulling yourself up a ledge fell short above 60 fps: the hero slid back off the edge. A backflip rose less than at 60 and could take off twice on a slope. Both now move as they do at 60.\n\nAlt+Tab on NVIDIA laptops\n- Five logs from RTX 4050 laptops lost the graphics device a moment after the window lost the focus. The game now waits for the next picture on the processor instead of making the graphics card wait for it, the way that fixed the same thing on a Radeon after Alt+Tab. On our card it costs nothing. Thanks Laxander and yolouolo for the logs.\n\nFewer hitches the first time you see something\n- The list of shaders the game prepares at the start now has the ones at least two of your reports from rc.6 and rc.7 met. Thanks huchi001, Laxander, Jin, Tak and Romeo.\n\nMods\n- The Mods page takes .7z and .rar archives as well as .zip.\n\nLinux and Steam Deck\n- This test build comes for Linux too: an AppImage and a tar.gz, linked on the front page under the download button. Like the Windows launcher, it builds the game on your PC or Deck from your own copy; on a Deck that takes about half an hour. GavlanWantSoul ran the Linux build of 1.2.10 on his Steam Deck: the whole setup, then the forest five times without a crash. This one is new, so tell us how it goes, with the log. Linux 6.7 or newer runs it at full speed.\n- GavlanWantSoul's Deck settings: a 720p picture with the 3D scene scaled up by FSR 1, the frame recorded on its own thread and the compute path for mesh draws. On his Deck the forest went from about 10 to about 30 frames a second. The fog and the light shafts in the forest come out a little darker this way; set mesh_emulate = 0 in rekarina.ini for the old picture at the old speed. Thanks GavlanWantSoul.\n\nWhat to test\n- A hard disk or a slow laptop: how does the start and the first minute play now?\n- Above 60 fps: pull yourself up ledges, do backflips on slopes.\n- NVIDIA laptops: Alt+Tab out and back in. Does the game keep running?\n- Everyone: is the frame rate the same as rc.8?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.9.\n\nNot fixed yet: water in a pond in the town turning a little darker for a few frames while the camera turns fast above 60 fps, and pot shards flashing bright (both being traced), a lost device on an RTX 5070 Ti with memory to spare (thanks Shwick), the market town on 4 GB cards, broken pots flickering near the fairy with HDR (thanks Arrant), the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156847648,
+     "sha256": "b69ad5ee41b3cc68f12444a86928d86c3a698d00018b5924c8fb226875cbbe76"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.9-windows.zip",
+     "size": 156397224,
+     "sha256": "3b41890dcce9335e523fedba261d54edd4a0d162609c4017c3cfd37a37c935e0"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "8b29bdcc71fee537633059f826e9b89a95ab0a7ee6484f22fd29e68734491de1"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.8",
+   "date": "2026-11-26",
+   "notes": "## Rekarina 2.0.0-rc.8: the eighth test build of 2.0\n\nThis is the eighth test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.7. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.8\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's code is not translated again. From rc.7 only a small part of it is compiled again: a minute or two on our PC. From an older test build the launcher compiles all of it again, about 7 minutes on our PC, longer on a laptop.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.7 or 1.2.10, then \"Update or rebuild\".\n\nRadeon RX 6600 to RX 6950 XT\n- On rc.7 Jin's RX 6800 still lost the graphics device twice in the forest. Both times the card stopped at an ordinary mesh draw, one without a task shader, and rc.7 had only moved the draws with one. On RX 6600 to RX 6950 XT every mesh draw that makes triangles now goes through our compute path, the one RX 5000 cards use. The picture is the same. It costs these cards some frame rate. We cannot run them here, so please tell us how it plays. Thanks Jin for the logs.\n\nWhite specks for one frame\n- Each frame the game points texture slots at new textures, and we rewrote those slots while the frame before was still being drawn. That frame could then read, for one frame, a texture that was not filled yet. In a two-minute run on our card it happened to more than a hundred thousand slots. Now each frame gets its own copy of the slot table. This is our best lead for the white and cyan specks that flash for a frame (thanks Tak and Jin for the clip and the pictures). If you still see them, tell us. The frame rate is the same within what we can measure.\n\nStarting in full screen\n- Three starts of DaddyMackB's RTX 3080 with Fullscreen on and a Picture height other than Window stopped inside NVIDIA's driver. Each time the window was being made while shaders were built on other threads. The window and its swap chain are now made while no shader is being built. We could not make it fail on our PC, so please tell us if it starts now (thanks DaddyMackB).\n\nWhat to test\n- RX 6600 to RX 6950 XT: the forest, the field and the village with the camera on the mountain. Do you still lose the graphics device there, and what is your frame rate?\n- Anyone who saw the white specks: do they still flash?\n- Full screen with a Picture height other than Window: does the game start?\n- Everyone: is the frame rate the same as rc.7?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.8.\n\nNot fixed yet: water in a pond in the town turning a little darker for a few frames while the camera turns fast above 60 fps, and small things like pot shards flashing bright (both being traced), a lost device on an RTX 5070 Ti with memory to spare (thanks Shwick), a lost device on a 6 GB laptop card in the field with memory to spare (thanks Laxander), the market town on 4 GB cards, broken pots flickering near the fairy with HDR (thanks Arrant), the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156721307,
+     "sha256": "2c531197fff24aa936a7dd73d49a5e56120ae8acd29fbae4678b88508c4273bd"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.8-windows.zip",
+     "size": 156270883,
+     "sha256": "096a7c09875fb2dad414584674e1d2f015eff2c4f37c0aee65bd225965be45bf"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "8031b1d554d02c14d402d682281affa6dd0defeea7e2cd22167b1a787b7c91cc"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.7",
+   "date": "2026-11-26",
+   "notes": "## Rekarina 2.0.0-rc.7: the seventh test build of 2.0\n\nThis is the seventh test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.6. It is mostly about crashes. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.7\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's code is not translated again. From rc.6 only a small part of it is compiled again: a minute or two on our PC. From an older test build the launcher compiles all of it again, about 7 minutes on our PC, longer on a laptop, and on cards with 7 GB or more the first start remakes the texture cache once, as rc.6 did.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.6 or 1.2.10, then \"Update or rebuild\".\n\nRadeon RX 6600 to RX 6950 XT\n- Jin's RX 6800 lost the graphics device four times in the forest and the field, and every time the card had stopped right where the foliage's draws through task shaders begin. Razz's RX 6600 loses it in the village with the camera on the mountain. Another port of the same game found the same thing: AMD's driver for these cards stops on such draws. On RX 6600 to RX 6950 XT these draws now go through our compute path, the one RX 5000 cards use for all of them. The picture is the same. It costs some frame rate on these cards (about 8 % when we forced it on our card); a lost device costs more. We cannot run these cards here: please tell us. Thanks Jin and Razz for the logs.\n- That compute path now writes its multiplies so that AMD's older compiler cannot fold them differently in two passes of the same grass. In the other port that showed as white specks at the tips of grass blades on RX 5000 and RX 6000.\n- In the village with the camera on the mountain the sun's shadow maps piled up: Razz's card went from 228 MB to over 1 GB of them in seconds. An old map now goes a few frames after its last use.\n\nCards with 4 to 8 GB\n- Freed texture memory stayed inside half-empty blocks, and Windows still counted it as in use. huchi001's 6 GB card was over its budget for minutes before each lost device, with 0.4 to 1.5 GB of such holes (thanks huchi001). On cards with 8 GB or less the game now moves the remaining textures out of half-empty blocks so the blocks go back. In our runs on a 6 GB budget the game went over it about half as often (2 and 3 of 35 checks against 4 and 8), at the same frame rate.\n- On 4 GB cards the market town still needs more than the card has. That is the next thing we work on.\n\nCrashes and reports\n- After a lost graphics device the next three starts mark what the card was drawing, not only the next one, so the report names it even when a start in between went fine (thanks Jin).\n- After a lost graphics device the game no longer asks the driver for memory. On Jin's RX 6800 it went on asking until AMD's driver crashed, with 8,000 lines in the log.\n\nWhat to test\n- RX 6600 to RX 6950 XT: the places where you lost the graphics device before (the forest, the field, the village looking at the mountain). Does it still happen? Does the grass look right, and what is your frame rate there?\n- 4 to 8 GB cards: a long session over many maps. Fewer stutters and no lost device?\n- Everyone: is the frame rate the same as rc.6?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.7.\n\nNot fixed yet: a lost device on an RTX 5070 Ti with memory to spare (thanks Shwick: if it happens again, the report of the start after it names what the card was drawing), the game not starting in full screen with Picture height other than Window (thanks DaddyMackB), broken pots flickering near the fairy with HDR (thanks Arrant), the frame rate with HDR and Psycho tone mapping, Intel Arc drawing grass in one flat colour, items that take seconds to collect, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156706211,
+     "sha256": "e92dcaed63392298ddabb607cbd074fa03cd0816e5c45e95c164269e49b0239a"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.7-windows.zip",
+     "size": 156255787,
+     "sha256": "ae70545888bd9e1e68c8d64ca7879abb6ebcc1e93be290fd0c5860b1ac585181"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "2999e46a018a14f505af721329de9d48a27bd973fbe77eaaa12fc20d8e4691f0"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.6",
+   "date": "2026-11-26",
+   "notes": "## Rekarina 2.0.0-rc.6: the sixth test build of 2.0\n\nThis is the sixth test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.5. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.6\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The game's code is not translated again this time; the launcher compiles it again. That takes about 7 minutes on our PC, longer on a laptop (the compile takes about half as long as it did in rc.5).\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.5 or 1.2.10, then \"Update or rebuild\".\n\nRadeon RX 5000 and 6000 and older cards\n- rc.5 stopped building the release's graphics pipelines at the start on cards under 7 GB and PCs under 20 GB of memory, to save memory. On these Radeon drivers the game has nothing to draw with while a pipeline builds, so it waited for every new one in the middle of play: Romeo's RX 5600 XT waited 67 seconds in four minutes, single frames of 4, 6 and 23 seconds (thanks Romeo, your clips and logs showed it; Nunesk's freezes on an RX 580 look like the same thing). On these cards they are built at the start again. The first start after this update takes several minutes once; the starts after it come from the cache.\n- A wait the game asked of the card that could never end is gone on every driver now, not only on NVIDIA. We think this is the lost graphics device on the way from the village to the mountain on RX 6600 and RX 6700 (thanks zakku and dodge charger). We cannot run these cards here: please tell us.\n- On a full card the game asked the driver for the same memory eight times a frame and was refused each time. It asks once now.\n- The sun's shadow maps were made anew at another size almost every frame, each with its own memory. They share a pool now.\n\nMemory, for cards with 4 to 6 GB\n- When the game holds more video memory than the card has, Windows moves part of it to the PC's memory and picks what by itself. notnaki's two pictures of one spot showed what that costs: 20 fps before a restart, 41 after, the same memory in use (thanks notnaki). The game now tells Windows what a frame draws into, so that part stays on the card. In our run with the card filled on purpose the market town went from 14-19 fps to 70-78.\n- A map's textures are let go behind the loading screen when the next map would not fit beside them, not only when the card is already nearly full. huchi001's 6 GB card went 9 % over its budget one map after it was at 80 % (thanks huchi001).\n\nPCs with 16 GB of memory\n- The game told the graphics driver about every block of its memory when the block was made, and Windows keeps such memory locked. Now it does that only for a block the card really reads: about 3.4 GB less locked memory, and the refused requests RentaRou's log was full of should be gone (thanks RentaRou).\n- While Windows is nearly out of memory the game gives back what it holds but does not use: texture data that is already on the card, and at a loading screen the rest of what the last map left. In our run as a 16 GB PC the game's memory in use went from 9.8 GB to 4.5 GB. notnaki's clips are why: the title music running ahead of a picture at 2 fps was a PC out of memory. We could not test this on a PC that is really full, so we need your word here. If it makes things worse: put REKARINA_COLD_TRIM=0 in the game's start line and tell us.\n\nSmoother frames\n- The game hands frames to the screen at a steady moment after it finishes them, so frames of uneven length are shown evenly. This is what auditionsanz reported as stutter when turning the camera (thanks auditionsanz). It stays off with DLSS frame generation and when the card is the limit.\n\nGraphics\n- Cards with 7 GB or more: textures are stored in a better format of the same size (BC7 in place of BC3), with colours closer to the original. The texture cache is made again once for it at the first start after the update: about 4 minutes on our PC, with the progress on screen.\n- A dark wall in the Key Items screen is fixed.\n\nCrashes and reports\n- A lost graphics device on a Radeon now names the draw the card could not finish, in the run after it happened.\n- A game that closes without a word in its log: the next start reads what Windows recorded about it and writes that into the log.\n- A crash with an address now names what lies next to that address, and a refused memory request says what the PC was short of.\n- The log says when the PC's memory is nearly full.\n\nWhat to test\n- Radeon RX 5000 and 6000, RX 580 and the like: is the stutter at new places gone after the first start? How long did that first start take?\n- RX 6600, RX 6700 and RX 9070 XT players who lost the graphics device: the same places again.\n- 4 to 6 GB cards: a long session over many maps. Does the frame rate still fall until a restart?\n- PCs with 16 GB of memory: a long session, and the title screen right after starting. Smoother or not?\n- Everyone: camera turns and walking. Is it steadier than rc.5?\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.6.\n\nNot fixed yet: Intel Arc draws grass and leaves in one flat colour and can crash in its driver (thanks DFTrucker), items that take seconds to collect (NDimez, err0rdev: we need a log from a run where it happens), menus slower than the game on 4 GB cards, what closed Romeo's game at the end of his session, device losses whose cause we have not proven, the picture going dark for a moment when the item bar opens outdoors, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156700496,
+     "sha256": "457e939b0eaa7318d317fe3e994cf6b9ed286ff912de67ac7e9d1fe9284188fd"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.6-windows.zip",
+     "size": 156250072,
+     "sha256": "acb856a770438d5a68d4a760002a32bbd83ea6bb2f5c1cb1c099e7bb87133c60"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "2c671bd4387eccbb4dccde2a5692e9ce4c689335a36b77ee02a0ec6fd0f11136"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.5",
+   "date": "2026-11-25",
+   "notes": "## Rekarina 2.0.0-rc.5: the fifth test build of 2.0\n\nThis is the fifth test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.4. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.5\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. This update changes the game's own code, so the launcher translates and compiles it again (the shaders are not prepared again). That takes about 12 minutes on our PC, longer on a laptop.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.4 or 1.2.10, then \"Update or rebuild\".\n\nMemory, for cards with 4 to 6 GB and PCs with 16 GB\n- At its start the game used to build every picture pipeline the release knows, about 9,300 of them, and NVIDIA's driver keeps video memory and PC memory for each one for the whole session: about 1 GB of video memory before the first frame. On a card with under 7 GB of video memory or a PC with under 20 GB of memory the game now builds only the ones your PC has drawn before; a tour of two maps draws about a seventh of them. The price: in your FIRST session after this update the game builds what it meets while you play, so in each new place some things appear a moment late, once. From the next start they are built ahead again. PCs with more memory build everything as before.\n- In the towns the game keeps a far shadow map of 288 MB; that single request is where three rc.3 runs and one rc.4 run ended on 4 GB cards. On a card with under 7 GB it is now a quarter of that (72 MB): the same shadows, a little softer at their edges.\n- In our runs of the market town and the field by turns on a 4 GB budget, with the testers' own settings (Half textures, DLAA, 1080p), the game's video memory went from 4.0-4.5 GB to 3.4-3.9 GB; with Texture quality on Automatic (Quarter on such a card) it stays at the budget, 3.1-3.5 GB. We have no 4 GB card: these numbers are from a big card held to a small budget, so the frame rate on yours is for you to tell us (thanks Camper871 and Laxander, whose rc.4 logs this came from).\n- PCs with 16 GB of memory: three more parts of the game give memory back when Windows is nearly out of it (thanks Laxander, whose game ended with 6 MB left).\n\nDLSS\n- On a card with under 7 GB of video memory the DLSS model setting's Automatic now takes model E, the lightest one. huchi001 found his RTX 3060 Laptop stable with E where K crashed and slowed down. We measured both: they take nearly the same video memory, so what E saves such a card is time in every frame. You can still pick K, J, M or L in the menu (thanks huchi001).\n\nCrashes\n- NVIDIA cards that lose the graphics device with video memory to spare: one cause we suspect is a wait the game asked of the card that could never end. On NVIDIA's driver the game no longer asks for that wait; here the frame rate and the picture are the same without it. We cannot make this crash happen here, so whether it helps is for you to tell us.\n- After a lost graphics device the game could crash inside the driver instead of showing its message. Two faults on that path are fixed.\n- Laptops with two graphics cards and a card number in the settings: the game could start on the other card when frame generation was on. It now takes the card you chose.\n\nGraphics\n- Radeon RX 7000 and 9000: no change from rc.4. BatzZie's run of nine places confirmed the far shadows no longer flicker there (thanks BatzZie). One thing to know: on these cards the shadow of something very tall right above you can be missing (the gate at the field's drawbridge in the morning is sunlit where it should be in shadow). That is the price of the fix for now.\n\nLauncher\n- A first install into Program Files or the Windows folder is refused with a message that says why: Windows lets programs write there only as administrator, and the game writes its log, caches, settings and saves into its own folder. A game already installed there keeps working (thanks abdelhadi).\n\nWhat to test\n- 4 to 6 GB cards: the market town and the field, in and out several times, then a few other maps, with Texture quality on Automatic. Does the frame rate still fall with every trip? Does the game still lose the graphics card? Please also tell us how the first session felt, while things were still being built.\n- PCs with 16 GB of memory, any card: a long session over many maps.\n- NVIDIA cards that lost the graphics device on earlier builds: your usual play.\n- Intel Arc, Radeon RX 6000 and RX 9000: your usual play. These are the cards we cannot run here, so every log helps.\n- The update itself: how long it took on your PC.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.5.\n\nNot fixed yet: Intel Arc draws grass and leaves in one flat colour (thanks DFTrucker, we are looking at your report), a 4 GB card with Half textures is still a little over its budget in our runs, device losses whose cause we have not proven, the RX 6000 crash in the village, the picture going dark for a moment when the item bar opens outdoors, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156644817,
+     "sha256": "1aa5bdda38863cf38256a5cc252b4e83834ab289a123da8e5a03a3d6dacacb42"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.5-windows.zip",
+     "size": 156194333,
+     "sha256": "632457223c64af23d6bc8e9ef94d8bdadb98f04f1243ed5f94f672ff9b69c484"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "dfbd4e532e2e8196265321ea1ce5a8c6cbfc30a64905146e8c7d02e6709a3bec"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.4",
+   "date": "2026-11-25",
+   "notes": "## Rekarina 2.0.0-rc.4: the fourth test build of 2.0\n\nThis is the fourth test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.3. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.4\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The update compiles the game's own code again and nothing else long (the shaders are not prepared again). From rc.3 that should take a few minutes; we could not time it this round, so please tell us how long it took.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.3 or 1.2.10, then \"Update or rebuild\".\n\nMemory\n- 4 to 6 GB cards, the frame rate that fell with every trip between two maps: behind a loading screen the game used to let go of only part of the map you left, so two maps lay in video memory together and the memory stayed half used for the rest of your stay. Now the map you left goes whole behind the loading screen whenever video memory is tight. In our runs of the market town and the field by turns on a 4 GB budget the game's video memory went from 4.2-4.4 GB to 3.3-3.8 GB, at the same frame rate and loading time. We have no 4 GB card: these numbers are from a big card held to a small budget, so the frame rate on yours is for you to tell us (thanks auditionsanz, whose report and logs this came from, and Laxander, ByFrik, chintu and huchi001 for theirs).\n- 4 GB cards on rc.3: when the card had no memory left for a piece of the game's data, the game asked again at every use, some fifty failed requests a frame. It now waits half a second before it asks again (thanks auditionsanz: your rc.3 log showed 66,691 of them).\n- PCs with 16 GB of memory: while the card had room, the game never gave back what the maps you left held in video memory, and every megabyte of video memory is a megabyte of the PC's memory budget too, so the game grew with every new map until Windows ran out. Now it gives the left maps back when the PC is within 4 GB of that limit. Here that is 1.0 to 1.5 GB less over a tour of seven maps, at the same frame rate (thanks BatzZie, whose log showed the growth, and Laxander, whose game ended at the limit).\n\nGraphics\n- Radeon RX 7000 and 9000, the far shadows: rc.3's way (the shaders hold the depth) gave BatzZie's card the same broken shadows as before, so it is off again there. These cards now draw the sun's shadow maps with no depth clamp at all, the picture he called right at all nine places. If you used  set \"REKARINA_SHADOW_CLAMP=0\"  on rc.3, you no longer need it (thanks BatzZie).\n- The picture that was brighter for a moment after the item bar closed outdoors is fixed (thanks antonio).\n\nMenu\n- The Frame rate limit row said DLSS frame generation adds its frames on top of the limit. Since rc.2 the limit counts the frames you see: with frame generation at 2x, 3x or 4x the game itself draws a half, a third or a quarter as many. The text says so now (thanks BigRob).\n\nWhat to test\n- 4 to 6 GB cards: the market town and the field, in and out several times, then a few other maps. Does the frame rate still fall with every trip? The log's lines \"a tight scene's map behind its loading screen\" show the new rule at work.\n- PCs with 16 GB of memory, any card: a long session over many maps. The log says \"the system's memory commit is short\" when the new rule starts.\n- Radeon RX 7000 and 9000: the far shadows with no switch at all.\n- Radeon RX 6000, RX 9000 and Intel Arc: your usual play. These are the cards we cannot run here, so every log helps.\n- The update itself: how long it took on your PC.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.4.\n\nNot fixed yet: the market town on a 4 GB card is still some 0.4 GB over its budget in our runs, device losses on 12 GB cards with memory to spare, the RX 6000 crash in the village, Intel Arc, the picture going dark for a moment when the item bar opens outdoors, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156630318,
+     "sha256": "ed667cc8748bf7746b54475a29a9a586b89da19e5b51f5c5b5437c5ba771967c"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.4-windows.zip",
+     "size": 156179822,
+     "sha256": "6a8095e1a9d792dffdb41a098aaeaed6a2e9c4b516f1be2b6da2573299994ab8"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "bac961667e534c117fb57316ba8a69f563ed74f7cece0684026c709271c645eb"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.3",
+   "date": "2026-11-25",
+   "notes": "## Rekarina 2.0.0-rc.3: the third test build of 2.0\n\nThis is the third test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.2. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On 2.0.0-rc.1 or rc.2 with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.3\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. The update builds the game again and nothing else long: about 11 minutes on our PC, longer on a laptop (the shaders are not prepared again).\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.2 or 1.2.10, then \"Update or rebuild\".\n\nGraphics\n- Radeon RX 7000 and 9000, the far shadows that blink in the forest and the opening: the game no longer uses the card's depth clamp for the sun's shadow maps there, the shaders hold the depth themselves. BatzZie's two runs of rc.2 showed that the clamp is what those cards get wrong, and that last build's test switch (the depth conversion) was not the fix. On our NVIDIA card the shadow maps come out the same either way. We have no such Radeon, so whether it ends the flicker is for you to tell us (thanks BatzZie).\n\nMemory\n- NVIDIA cards: the game keeps video memory only under the parts of its data the GPU really uses, instead of whole copies: about 350 MB less video memory in the market town in our tour, at the same frame rate. This is the first build with it and it has only run on our PC, so please watch for anything odd (see \"What to test\").\n- Every PC: prepared shader code is kept packed while nothing needs it: about 280 MB less memory in use here, more on a PC that has met more shaders (thanks ByFrik, whose log showed over 1 GB of it).\n\nCrashes\n- Radeon RX 7000 and 9000: two rules that another port of the game (Longshot) found the hard way. The foliage's task and mesh programs are built without the driver's optimizer, and memory the game gave back is handed to the driver 30 seconds later instead of at once (this second one on Intel Arc as well). Both are aimed at the crashes in a scene's first seconds. Not confirmed on a card: please tell us if the crashes change (thanks to the Longshot project, and Parrons, JadsterNZ1, k4k4shi and tbncreep for the logs).\n\nFrame generation\n- DLSS Frame Generation has a Multiplier row under Frame generation: 2x, 3x or 4x, as far as your card goes. The frame limit now counts the frames you see, with DLSS as with FSR (thanks Sjaak).\n\nLauncher\n- The downloads of DLSS, FSR and the other optional parts no longer fail with a certificate error on PCs where Python's own check fails: the launcher then asks Windows to check the certificate (thanks Atlas).\n\nWhat to test\n- Radeon RX 7000 and 9000: the forest at noon, with no switch at all. logs\\rekarina.log should have the line \"go without the device's depth clamp\". Do the far shadows still blink? To compare, a test.bat in your game folder with these two lines gives the old way:\n  set \"REKARINA_SHADOW_CLAMP=1\"\n  Rekarina.exe\n- NVIDIA, above all 4 to 6 GB cards: the market town and the field, in and out a few times. The log has the line \"partial mirrors on\". If something is missing from the picture, flickers or crashes that did not before, try a test.bat with  set \"REKARINA_MIRROR_SPARSE=0\"  and tell us whether that changes it.\n- Radeon RX 6000, RX 9000 and Intel Arc: your usual play. These are the cards we cannot run here, so every log helps.\n- The Multiplier row with DLSS Frame Generation on.\n- The update itself: how long it took on your PC.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.3.\n\nNot fixed yet: video memory over the budget on 4 to 6 GB cards over a long session, the RX 6000 crash in the village, Intel Arc, the picture going dark for a moment when the item bar opens outdoors, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156620194,
+     "sha256": "f97fe444aae39d6f873abffbca190f014cbae4e69ccc11ebbfdedc305b6fc750"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.3-windows.zip",
+     "size": 156169698,
+     "sha256": "d194434ebe199c21ca1b9db3afe89c6fc423e2c10fa2abdd23fb38fc93269ec8"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "66140c4ec1249dcf06777d65b2f13970f9db8de81a843122811c63db1e543f13"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.2",
+   "date": "2026-11-24",
+   "notes": "## Rekarina 2.0.0-rc.2: the second test build of 2.0\n\nThis is the second test build for the players who test 2.0 before it comes out. Below is what changed since 2.0.0-rc.1, the first test build. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to get it\n- On 2.0.0-rc.1 with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.2\". Press \"Update now\", then \"Restart\": the launcher puts the new version in and rebuilds what changed by itself. Your saves, settings and shader cache stay. The update builds the game again and nothing else long: about 13 minutes on our PC in our test (the shaders are not prepared again).\n- On 2.0.0-rc.1 with Test builds never turned on: that launcher only looks at releases. Open \"Versions and test builds...\", turn Test builds on, and the update shows up. From this build on, a test build's launcher offers the next test build by itself until you turn Test builds off.\n- New to testing: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n\nGoing back\n- \"Versions and test builds...\", install 2.0.0-rc.1 or 1.2.10, then \"Update or rebuild\".\n\nMemory and crashes\n- 4 to 6 GB cards: the game made a very large depth target (288 MB) at every map change and kept it, though in our tour only the Market used it. Now it gets its memory when something first draws into it: in our test with a 4 GB card's budget, about 230 MB less video memory is held in the field. The losses at the Market entry are not proven fixed: please tell us (thanks ByFrik, Laxander, Camper871, notnaki and huchi001).\n- DLSS and DLAA on a card short of memory: when NVIDIA's library runs out of memory while it starts, the game tries again only after a pause, and never uses a start made while the driver refused it memory. Camper871's crash came twice in about 17 of our runs before this and in none of the runs after, which is not enough to call it fixed (thanks Camper871, and the Longshot project for the retry rule).\n\nGraphics\n- The shadows on far ground shimmer less in motion: a filter evens them out from frame to frame, now on by default, at no frame rate cost in our tests (thanks Kris, nightshade51s and Avenge).\n- The log names the AMD FSR version that really runs: it said FSR 3.1 when FSR 4.1.2 ran (thanks BatzZie).\n\nControls\n- A gamepad trigger counts only once it has rested for a second. A wireless receiver whose triggers rest half pressed held ZL and ZR from the start and took over from the pad in your hands (thanks to the Longshot project for finding it).\n- The log names your mouse's report rate when it is above 1,000 a second, so we can look into the frame rate drop with a fast mouse (thanks Laxander).\n\nDiscord\n- In play, the Discord status shows where the hero is, his age (child or adult) and his hearts, with the place named in your own game's words. The Discord Rich Presence row on the Menu tab of the settings menu turns the status off.\n\nStarts, setup and launcher\n- A start no longer reads all texture archives again (8.9 GB) when the texture cache is ready. Every start since 1.2.8 did, so starts are quicker.\n- Prepared shaders go into one file the game adds to, instead of thousands of small files. Under Proton the shader step took 7.2 hours, because Wine looks every new file up by reading the whole folder. Your shader cache stays valid. Not tried under Proton yet: please tell us how long the shader step takes now (thanks DarthNosam).\n- Under Proton a wrong reading of free disk space no longer stops the setup, it only warns (thanks DarthNosam).\n- A download cut short goes on from where it stopped instead of starting again, so DLSS and FSR come through on a line that cuts big files (thanks DanTango).\n- A problem report also carries the list of pipelines and shader variants your PC met (no game data), so 2.0 can prepare them for everyone.\n- When the launcher updated itself but the game in the folder was not rebuilt, it said \"Up to date\" and Play started the old game. Now it says so, Play asks to finish the update, and the Versions page has a Finish button (thanks OmniiOMEGA).\n- The Install button of the version you already run says it is installed instead of going grey (thanks OmniiOMEGA).\n- Closing the launcher while it prepares in the background closes it at once instead of hanging as not responding (thanks OmniiOMEGA).\n\nWhat to test\n- Radeon RX 7000 and 9000, the far shadow flicker in the forest: make a file test.bat in your game folder with these two lines and start the game with it:\n  set \"REKARINA_DEPTH_NDC=shader\"\n  Rekarina.exe\n  It works when logs\\rekarina.log has the line \"the last stage before the rasterizer converts the depth itself\" and lines that count the shaders it converted. Then go to the forest at noon and tell us if the far shadows still flicker, with a short clip if you can (thanks BatzZie for the flicker and for finding the depth clamp behind it).\n- 4 to 6 GB cards: the Market entry, from the field and back, a few times.\n- The Discord status in play, and the Discord Rich Presence row.\n- Your usual play, and the update itself: how long it took on your PC.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.2.\n\nNot fixed yet: the far shadow flicker and the crashes on Radeon RX 7000/9000 (the test above is for that), the RX 6000 crash in the village, video memory over the budget on 4 to 6 GB cards over a long session, Intel Arc, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156584700,
+     "sha256": "360833353b49d3a6d9bbfb5d7fda3da9b5d7c8f0a6bc836d0e59f7be2fb2936e"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.2-windows.zip",
+     "size": 156134204,
+     "sha256": "005e16e734b6b66efee7d10d1b57d0019423bb761b74e4a907266825cb102a62"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "80c2d57fec713a72b10166f55d2b7bab93c08344428b6c4a53642acb420d330a"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.0-rc.1",
+   "date": "2026-11-24",
+   "notes": "## Rekarina 2.0.0-rc.1: the first test build of 2.0\n\nThis is a test build for the players who test 2.0 before it comes out. It has the 2.0 work that is done and checked on our PCs so far. Something that works in 1.2.10 may still be broken here: please play as you normally do and tell us what you see.\n\nHow to install\n- Start the Rekarina.exe from the test link. It unpacks next to your current version (about a minute) and opens the launcher on your game folder. Press \"Update or rebuild\": it builds 2.0.0-rc.1 over your game, and your saves and settings stay. The update builds the game's code again, draws the controller pictures and checks your prepared shaders, which keeps your shader cache: 11 minutes in all on our 16-thread PC, up to an hour on a laptop with 16 GB, as 1.2.10's update did.\n- Then open \"Versions and test builds...\" in the launcher and turn Test builds on: the next test builds come to you as normal updates. With it off you stay on this build until 2.0 is out.\n\nGoing back\n- \"Versions and test builds...\", install 1.2.10, then \"Update or rebuild\".\n\nCrashes and memory\n- Radeon RX 5000 and 6000 (AMD's older driver with its own shader compiler): the game builds its graphics whole instead of joining prepared pieces, which crashed the driver as new effects and enemies came up, for example the first dungeon's larvae (thanks emilly and the_artspear).\n- A graphics or compute pipeline the driver refuses is built again without the driver's optimizer instead of being left out (thanks to the ReLink and Longshot projects).\n- 4 GB cards and 16 GB PCs: a refused memory request no longer ends the game. It frees what it can and tries again, or waits, or takes another way (thanks ByFrik, Camper871, Иoʞi? and emilly).\n- The game takes its memory as it uses it instead of all at the start, and on NVIDIA the driver's copy of the pipeline cache is let go after the start: about 3 GB less in use in our tour, and a save loads a few seconds sooner (thanks Laxander and everyone on 16 GB).\n- Windows no longer pushes the game out of memory first when memory gets tight, which stalled frames for 35 to 150 ms (thanks to the Longshot project, and Trustyjusty and Meow! for the reports).\n- Texture quality Half and Quarter now also shrink the ground's two large texture arrays: 370 to 570 MB less video memory in the field within a 4 GB card's budget, and textures that come back soon after being dropped stay (thanks Tac).\n- Quit and closing the window always end the game, even when something hangs (thanks Mist and Cruzius).\n- Long sessions: textures no longer start missing updates after many hours of play (thanks to the NX2navi project for finding it).\n- DLSS that fails to start is tried again instead of staying off until a restart (thanks Иoʞi?). Where NVIDIA's DLSS library failed to load (error 126), it is now loaded with its own folder searched for what it needs: please tell us if DLSS runs for you now (thanks o8.iso).\n\nSmoothness\n- The long frames of 25 to 35 ms at a steady frame rate are gone: on 4 cores the Market's 1 % low went from 41 to 56 fps here (thanks RaeCom).\n- Idle helper threads sleep instead of spinning, which leaves more of a 4 to 6 core CPU to the game (thanks zekrah).\n- On our RTX 5070 at 1440p the field and the Market run as fast as in 1.2.10, the field with fewer long frames, and the game uses about 3 GB less memory.\n\nGraphics\n- The painted tops of the movable blocks in a dungeon room are drawn again instead of flat green (thanks DALiPOR, Sable, thebigevan and Doktor Nubel). The green ghost portraits use the same painted picture: please check them.\n- NVIDIA: the shadows of trees and bushes reach as far as the game draws them again (they stopped at 10 and 33 m) and boil less in motion (thanks Kris, nightshade51s and Avenge).\n- A Shadow resolution row on the Screen tab: Automatic, Game (1600), 2200 or 3072. At 3072 the nearest shadows stand still in the world, with less shimmer while walking (thanks to the Longshot project for the idea).\n- DLSS, DLAA and FSR can sharpen their 3D picture before the HUD is drawn: upscaler_sharpness = 0 to 100 in rekarina.ini. The Sharpness row only reached DLSS's picture with FSR as the window's scaling, and on the finished picture with its HUD. Left unset, the picture stays as it was (thanks spooky and kaiiboraka).\n- AMD frame generation keeps the HUD on its generated frames in HDR10, so the HUD no longer flickers (thanks miwoj).\n- FSR 4 may run on every Radeon AMD's library offers it to, RX 6000 and the Radeon 8060S included (thanks Enfluence and Jyuze). Not checked on those cards yet.\n- The picture shape holds in fullscreen, and pictures narrower than 16:9 fill a 16:10 screen (thanks Kirbone and Laxander).\n\nControls and menus\n- Movies play at 60 fps whatever the frame limit: with a 30 fps limit the opening movie stalled against its sound (thanks Kugelblitz).\n- The dash on the left stick's press is a toggle, and its row is called Dash (sprint) (thanks Avenge).\n- Text speed (up to Instant) and Stick camera speed are rows in the settings menu (thanks Zen).\n- The game's own voice language option holds after a restart, and Voice language is a row in the settings menu (thanks Hwahui).\n- A click that brings the window back no longer changes a setting in an open menu, and settings that need a restart open a list instead of switching at once (thanks Иoʞi? and Laxander).\n- The pause screen's System page shows the controller in your hands: Xbox, DualSense, DualShock 4, Steam Deck or a Steam Controller.\n- A Calibrate gyro row on the Controls tab takes a resting controller's drift off its gyro (thanks DQ; adapted from a pull request to the recompiler Rekarina is built on).\n- Esc, Advanced, \"Log where I am\" writes your place into the log, and problem reports carry it.\n\nLauncher and setup\n- The Versions page installs an earlier release and keeps it (thanks zekrah), and its Test builds switch brings the test builds.\n- Under Proton the setup reads the game dump in parts where the system refuses to map it whole; not tried under Proton yet (thanks bridge).\n\nWhat to test\n- Your usual play, and above all: Radeon RX 5000/6000 crashes, 4 GB cards and 16 GB PCs, the block tops and ghost portraits, FSR 4 on RX 6000 and the 8060S, the opening movie at a 30 fps limit, the System page picture with your controller, Calibrate gyro, Dash (sprint), Text speed, Voice language and upscaler_sharpness.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder. Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.1.\n\nNot fixed yet: the far shadow flicker and the crashes on Radeon RX 7000/9000, the RX 6000 crash in the village, Intel Arc, and the black rings around leaves with HDR on.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 156534805,
+     "sha256": "8b9b91d70419a680fba87b5e2912b9e053e21449c7020dd9ea5bc4d3a2aea152"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.0-rc.1-windows.zip",
+     "size": 156084273,
+     "sha256": "a34021ff0838a43459ac0bbb87c4a1f1a75224a9072e816c2e1e2e7e743372ad"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "b83ca90181d16486902b3c96011401ebb9f0a7fd0d2147cdb791b0e96ce50628"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  }
+ ]
+}

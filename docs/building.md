@@ -301,8 +301,8 @@ shaders, package; Fedora packages in the script's header; `libstdc++-static` for
 - Not measured: a save, a map change, the Market, a long session, any frame-rate figure beside the title scene. The
   benchmark of `docs/performance.md` needs a save and an input script.
 
-CI (`.github/workflows/linux.yml`) runs the content guard, the platform audit, `tests/mem_backed_check.c` and the
-installer's unit tests in a Fedora container. `.github/workflows/release-linux.yml` (manual) builds the setup folder, the
+CI (`.github/workflows/linux.yml`) runs the content guard, the platform audit, `tests/mem_backed_check.c`,
+`tests/hw_policy_check.c` and the installer's unit tests in a Fedora container. `.github/workflows/release-linux.yml` (manual) builds the setup folder, the
 AppImage and, with `tools/pack_linux_release.sh`, `Rekarina-Setup-<version>-linux-x86_64.tar.gz` and `SHA256SUMS`.
 
 ## Checks
@@ -315,7 +315,9 @@ Before a commit:
 
 A change to the button prompts (`tools/make_romfs_patches.py --prompts`, `tools/button_icons.py`) passes
 `.venv-py314\Scripts\python tests\romfs_prompts_test.py`, which runs the tool on a RomFS it makes itself (no game
-files); a change to the settings passes `rekarina.exe --probe-cfg`.
+files); a change to the settings passes `rekarina.exe --probe-cfg`. A change to what a kind of PC gets by default
+(`runtime/hw_policy.c`: the GPU's vendor and driver) passes `tests/hw_policy_check.c` (the build line is in its header),
+which pins every field on made-up PCs; each start logs the fields this PC got ("hw: policy").
 
 The lifter (`recomp/`) and the CPU headers (`runtime/cpu.h`, `runtime/simd.h`) are checked against Unicorn. Every lifter
 change passes these, all run with `.venv`:

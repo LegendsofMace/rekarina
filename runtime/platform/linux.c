@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -123,7 +124,7 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
     pthread_attr_setstacksize(&a, stack ? stack : PLAT_STACK_DEFAULT);
     int e = pthread_create(&t->t, &a, thread_main, t);
     pthread_attr_destroy(&a);
-    if (e) { free(t); return NULL; }
+    if (e) { free(t); errno = e; return NULL; }   // the reason, for the caller's log
     return t;
 }
 
@@ -513,6 +514,9 @@ uint64_t plat_counter_hz(void) { return 1000000000u; }
 // inherit it from the thread that creates them.
 void plat_timer_1ms(void) { prctl(PR_SET_TIMERSLACK, 1000ul, 0, 0, 0); }
 int plat_power_full(void) { return 0; }
+int plat_ws_floor(uint64_t mb, unsigned long *err) { (void)mb, *err = 0; return 0; }   // Linux has no such control
+int plat_mem_resident(const uint64_t *pages, uint32_t n, uint8_t *out) { (void)pages, (void)n, (void)out; return 0; }
+int plat_mem_trim(uint64_t addr, uint64_t n) { (void)addr, (void)n; return 0; }
 
 // clock_nanosleep wakes within the timer slack (50 us by default) of its deadline; the last PLAT_SPIN_NS are spent
 // yielding so the deadline is met closely, as on Windows.
@@ -831,6 +835,20 @@ int64_t plat_file_size(const char *path) {
     return stat(path, &st) ? -1 : (int64_t)st.st_size;
 }
 
+int plat_file_times(const char *path, int64_t *created, int64_t *written) {
+    struct stat st;
+    *created = *written = 0;
+    if (stat(path, &st)) return 0;
+    *created = (int64_t)st.st_ctime, *written = (int64_t)st.st_mtime;   // no birth time in stat: the change time
+    return 1;
+}
+
+int plat_os_events(int64_t since, const char *exe, char *out, size_t size, int max) {
+    (void)since, (void)exe, (void)max;
+    if (size) out[0] = 0;
+    return 0;
+}
+
 // The owner's write permission stands for Windows' read-only attribute.
 int plat_file_set_readonly(const char *path, int on) {
     struct stat st;
@@ -873,8 +891,8 @@ static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
 }
 
 // Driver-backed pages (plat_mem_back): the kernel's write protection cannot watch a driver's mapping, so a page of one is
-// kept read-only while clean; its first write faults, marks the page dirty (PB_DIRTY) and opens it, and plat_mem_written
-// reports the dirty pages and, on reset, closes them again. A protection asked for with plat_mem_protect stays in
+// kept read-only while clean; its first write faults, marks its block of pages dirty (PB_DIRTY; bk_block below) and opens
+// it, and plat_mem_written reports the dirty pages and, on reset, closes them again. A protection asked for with plat_mem_protect stays in
 // pstate ("wanted"); the one the page really has is eff_prot's composition of it with the dirty bit. bk_lock orders
 // the fault handler, plat_mem_protect, the written scan and (back/unback) the swap; nothing under it touches guest memory.
 enum { PB_BACKED = 1, PB_DIRTY = 2 };
@@ -916,6 +934,52 @@ static int bk_apply(uint64_t addr, uint64_t n) {
     return ok;
 }
 
+// The process's limit of memory mappings (vm.max_map_count). A driver's mapping is a special one the kernel never merges
+// again, so every page this code opens or closes alone stays a mapping of its own: the count grows with the pages ever
+// written, and at the limit a protection that splits a mapping fails (ENOMEM). A tester's NVIDIA PC (Fedora, a limit of
+// about a million) then ended in a failed thaw, and with freezes off froze: a page marked dirty whose opening had failed
+// was taken for open, so its write faulted forever. Now an opening that fails opens the whole run of closed pages around
+// the page, whose ends are mapping boundaries already (the protection changes there), so nothing is split; a closing
+// that fails leaves the page open and dirty. Both are counted (plat_mem_map_limit_events) and said once on stderr.
+static volatile int64_t bk_wide_opens, bk_close_fails;
+
+// Dirty blocks: a write into a clean driver-backed page opens and marks its whole aligned block of bk_block pages, and a
+// reset closes the reported pages in runs, so the mappings split at block boundaries, not at every page. Per page a
+// tester's NVIDIA PC reached 1,036,365 mappings against its limit of 1,048,576 (Fedora) going into the castle, about one
+// per backed page; with blocks of 16 pages (64 KiB) the count stays near the backed memory over 64 KiB, under the 65,530
+// that older systems allow. The cost: a write reports its block's pages as written (a mirror copies 64 KiB, not 4).
+// REKARINA_DIRTY_BLOCK_KB (environment; a power of two from 4, per page as before, to 2048) sets the size.
+static uint64_t bk_block = 16;
+
+static void bk_block_init(void) {   // not in the fault handler: getenv
+    static int done;
+    if (done) return;
+    done = 1;
+    const char *e = getenv("REKARINA_DIRTY_BLOCK_KB");
+    long kb = e && *e ? strtol(e, NULL, 0) : 64;
+    if (kb < 4) kb = 4;
+    if (kb > 2048) kb = 2048;
+    uint64_t pages = (uint64_t)kb / 4, p2 = 1;
+    while (p2 * 2 <= pages) p2 *= 2;
+    bk_block = p2;
+}
+
+// bk_lock held, [lo, hi) backed pages wanted read-write whose opening failed (at the mapping limit): opens them with the
+// run of clean backed pages around them in one mprotect and marks them all dirty. 1 when they are open.
+static int bk_open_wide(uint64_t lo, uint64_t hi) {
+    while (lo > 0 && pstate[lo - 1] == PS_RW && (pback[lo - 1] & (PB_BACKED | PB_DIRTY)) == PB_BACKED) lo--;
+    while (hi < PS_LIMIT / PG && pstate[hi] == PS_RW && (pback[hi] & (PB_BACKED | PB_DIRTY)) == PB_BACKED) hi++;
+    if (mprotect((void *)(uintptr_t)(lo * PG), (hi - lo) * PG, PROT_READ | PROT_WRITE)) return 0;
+    for (uint64_t p = lo; p < hi; p++) pback[p] |= PB_DIRTY;
+    if (__atomic_fetch_add(&bk_wide_opens, 1, __ATOMIC_RELAXED) == 0) {
+        static const char m[] = "platform: the process is at its limit of memory mappings (vm.max_map_count): driver-backed "
+                                "pages are opened by whole runs from now on\n";
+        ssize_t w = write(2, m, sizeof m - 1);
+        (void)w;
+    }
+    return 1;
+}
+
 // The fault handler's part: 1 when the write should run again.
 static int bk_write_fault(uint64_t addr) {
     if (!pback || addr >= PS_LIMIT) return 0;
@@ -928,15 +992,23 @@ static int bk_write_fault(uint64_t addr) {
     int r = 0;
     bk_spin();
     if (pstate[pg] == PS_RW && (pback[pg] & PB_BACKED)) {
-        if (!(pback[pg] & PB_DIRTY)) {
-            pback[pg] |= PB_DIRTY;
-            r = !mprotect((void *)(uintptr_t)(pg * PG), PG, PROT_READ | PROT_WRITE);
-        } else {
-            r = 1;   // another thread opened it first
-        }
+        // The page's block: its backed pages wanted read-write are marked and opened together (bk_apply: one mprotect
+        // per run of equal protection). Opened whether or not another thread marked them first: a mark whose opening
+        // failed left them closed, and pages already open cost a call that changes nothing (and splits nothing).
+        uint64_t b0 = pg & ~(bk_block - 1), b1 = b0 + bk_block, lo = pg, hi = pg + 1;
+        for (uint64_t p = b0; p < b1; p++)
+            if (pstate[p] == PS_RW && (pback[p] & PB_BACKED)) pback[p] |= PB_DIRTY;
+        while (lo > b0 && pstate[lo - 1] == PS_RW && (pback[lo - 1] & PB_BACKED)) lo--;   // the fault's run in the block
+        while (hi < b1 && pstate[hi] == PS_RW && (pback[hi] & PB_BACKED)) hi++;
+        r = bk_apply(b0 * PG, (b1 - b0) * PG) || bk_open_wide(lo, hi);
     }
     bk_unspin();
     return r;
+}
+
+void plat_mem_map_limit_events(uint64_t *wide_opens, uint64_t *close_fails) {
+    *wide_opens = (uint64_t)__atomic_load_n(&bk_wide_opens, __ATOMIC_RELAXED);
+    *close_fails = (uint64_t)__atomic_load_n(&bk_close_fails, __ATOMIC_RELAXED);
 }
 
 static void ww_open(void) {
@@ -1077,17 +1149,39 @@ static int scan_written(uint64_t at, uint64_t end, uint64_t *pages, uint64_t *go
 // The dirty pages of driver-backed [at, end), appended likewise; reset closes them again (bk_apply's composition).
 // Closing comes first for a run, then the bit clears: a writer that opened the page before the close wrote before the
 // caller reads the bytes, one after it faults and marks the page again.
+// bk_lock held: closes the run of pages [p0, p0 + n), all reported and wanted read-write, in one mprotect (a run of
+// whole dirty blocks splits nothing inside it). A closing that fails (at the mapping limit, bk_open_wide) leaves the
+// pages open: they stay dirty, so their writes are reported again rather than lost.
+static void bk_close_run(uint64_t p0, uint64_t n) {
+    if (!n || !mprotect((void *)(uintptr_t)(p0 * PG), n * PG, PROT_READ)) return;
+    for (uint64_t p = p0; p < p0 + n; p++) pback[p] |= PB_DIRTY;
+    if (__atomic_fetch_add(&bk_close_fails, 1, __ATOMIC_RELAXED) == 0)
+        fprintf(stderr, "platform: driver-backed pages could not be closed again (%s): they stay open and count as "
+                        "written\n", strerror(errno));
+}
+
 static void scan_dirty(uint64_t at, uint64_t end, uint64_t *pages, uint64_t *got, uint64_t max, int reset) {
     bk_spin();
+    uint64_t r0 = 0, rn = 0;   // the run of reported read-write pages closed together
     for (uint64_t a = at; a < end && *got < max; a += PG) {
         uint64_t pg = a / PG;
-        if (!(pback[pg] & PB_DIRTY)) continue;
+        if (!(pback[pg] & PB_DIRTY)) {
+            bk_close_run(r0, rn), rn = 0;
+            continue;
+        }
         pages[(*got)++] = a;
-        if (reset) {
-            pback[pg] &= (uint8_t)~PB_DIRTY;
-            if (pstate[pg] == PS_RW) mprotect((void *)(uintptr_t)a, PG, PROT_READ);
+        if (!reset) continue;
+        pback[pg] &= (uint8_t)~PB_DIRTY;
+        if (pstate[pg] != PS_RW) {
+            bk_close_run(r0, rn), rn = 0;
+        } else if (rn && r0 + rn == pg) {
+            rn++;
+        } else {
+            bk_close_run(r0, rn);
+            r0 = pg, rn = 1;
         }
     }
+    bk_close_run(r0, rn);
     bk_unspin();
 }
 
@@ -1151,6 +1245,7 @@ static void bk_end(uint64_t addr, uint64_t n) {
 
 int plat_mem_back(uint64_t addr, uint64_t n, int (*place)(void *ctx), void *ctx) {
     fault_install();   // the dirty bits are set by the write fault
+    bk_block_init();
     plat_mutex_lock(&vm_lock);
     int ok = bk_begin(addr, n, 0);
     if (!ok) {
@@ -1165,6 +1260,15 @@ int plat_mem_back(uint64_t addr, uint64_t n, int (*place)(void *ctx), void *ctx)
             at = got ? pages[got - 1] + PG : addr + n;
             if (!got) break;
             got = 0;
+        }
+        // whole dirty blocks (bk_block), so the first protections split the new mapping at block boundaries only; 2
+        // marks a page taken in with its block's written page
+        uint64_t first = addr / PG;
+        for (uint64_t i = 0; bk_block > 1 && i < npg; i++) {
+            if (seed[i] != 1) continue;
+            uint64_t b0 = (first + i) & ~(bk_block - 1), b1 = b0 + bk_block;
+            for (uint64_t p = b0 > first ? b0 : first; p < b1 && p < first + npg; p++)
+                if (!seed[p - first]) seed[p - first] = 2;
         }
     }
     ok = seed && place(ctx);
@@ -1306,6 +1410,9 @@ void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_hook = fn;
     fault_install();
 }
+
+// Linux charges no commit for a read-write mapping until its pages are touched: the guest heap is committed up front.
+int plat_mem_commit_hook(int (*fn)(uint64_t addr)) { (void)fn; return 0; }
 
 void plat_crash_hook(void (*fn)(const PlatCrash *c)) {
     crash_fn = fn;
@@ -1533,6 +1640,18 @@ PlatFile *plat_fs_create(const char *path, int *err) {
     return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
 }
 
+// An advisory lock (flock) stands for Windows' share mode: every writer of these files takes it, readers do not.
+PlatFile *plat_fs_open_sole(const char *path, int *err) {
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB)) {
+        int e = errno;
+        close(fd);
+        fd = -1, errno = e == EWOULDBLOCK ? EBUSY : e;
+    }
+    if (fd < 0 && err) *err = fs_err(errno);
+    return fd < 0 ? NULL : (PlatFile *)(intptr_t)(fd + 1);
+}
+
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off) {
     ssize_t k;
     do k = pwrite(fd_of(f), buf, n, (off_t)off);
@@ -1653,6 +1772,8 @@ int plat_os_version(char *out, size_t cap) {
 
 int plat_is_wine(void) { return 0; }
 
+int plat_gpu_scheduling(void) { return -1; }   // a Windows setting
+
 int plat_machine_name(char *out, size_t cap) {
     FILE *f = fopen("/sys/class/dmi/id/product_name", "r");
     if (!f || !cap) return f ? fclose(f), 0 : 0;
@@ -1685,6 +1806,12 @@ void plat_exit(int code) {
 #ifdef REKARINA_PGO_GEN
     __llvm_profile_dump();
 #endif
+    fflush(stdout);
+    fflush(stderr);
+    _exit(code);
+}
+
+void plat_terminate(int code) {
     fflush(stdout);
     fflush(stderr);
     _exit(code);

@@ -58,6 +58,7 @@ AmiiboDeviceState amiibo_get_reader_state(void);
 // File loading & triggering actions
 bool amiibo_load_file(const char *path);
 bool amiibo_scan_and_tap(const char *path);
+bool amiibo_tap_last(void);   // the amiibo key: the dump on the reader again, else the one tapped last (REKARINA_AMIIBO_LAST)
 void amiibo_tap_tag(void);
 void amiibo_remove_tag(void);
 

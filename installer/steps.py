@@ -164,6 +164,28 @@ def run_tool(ctx, step, script, args, parse=None, cwd=None):
     return code, log
 
 
+def under_wine():
+    """True when this Windows Python runs under Wine or Proton (ntdll exports wine_get_version there)."""
+    if os.name != 'nt':
+        return False
+    try:
+        import ctypes
+        return hasattr(ctypes.WinDLL('ntdll'), 'wine_get_version')
+    except (OSError, AttributeError):
+        return False
+
+
+def short_of_space(rep, path, need, free):
+    """Stop the setup for want of room, except under Wine: there the free space a folder reports is its drive's, and the
+    Z: drive is the root of the Linux file system, so every folder under it reported the root partition's 15 GB on a
+    player's PC whose home was on a 1.5 TB disk. The setup then goes on with a warning; a disk that really fills fails
+    the write that does not fit."""
+    if under_wine():
+        rep.warning('warn.disk_space_wine', path=str(path), need_gb=round(need / 1e9, 1), free_gb=round(free / 1e9, 1))
+        return
+    raise InstallError('check.disk_space', path=str(path), need_gb=round(need / 1e9, 1), free_gb=round(free / 1e9, 1))
+
+
 def free_bytes(path):
     """Free bytes on the disk of path (its nearest existing parent) and that parent's device."""
     p = Path(path)
@@ -509,8 +531,7 @@ class Check(Step):
         rep.log(f'unpack: {", ".join(name for name, *_ in jobs)}: {need / GiB:.1f} GiB to write, '
                 f'{free / GiB:.1f} free')
         if need > free:
-            raise InstallError('check.disk_space', path=str(folder), need_gb=round(need / 1e9, 1),
-                               free_gb=round(free / 1e9, 1))
+            short_of_space(rep, folder, need, free)
         for name, path, size, tag in jobs:
             if name in done:
                 continue
@@ -596,8 +617,7 @@ class Check(Step):
                           temp_need=temp_need, temp_free=temp_free, same_disk=dest_dev == temp_dev)
         for path, need, free in ((ctx.dest, dest_need, dest_free), (ctx.temp, temp_need, temp_free)):
             if need > free:
-                raise InstallError('check.disk_space', path=str(path), need_gb=round(need / 1e9, 1),
-                                   free_gb=round(free / 1e9, 1))
+                short_of_space(ctx.reporter, path, need, free)
 
     def versions(self, ctx):
         """Extract both ExeFS into the temp folder (verifying every block) and identify the versions by hash."""
@@ -1128,10 +1148,12 @@ class Prepare(Step):
 # with --dlss it downloads NVIDIA's own copy from the DLSS SDK repository (NVIDIA RTX SDK license) at a pinned tag and
 # checks its hash. The game runs without it; dlaa and the DLSS modes then do nothing.
 DLSS_DLL = 'nvngx_dlss.dll'
-DLSS_VERSION = '310.9.1'
+DLSS_VERSION = '310.9.16'
 DLSS_URL = f'https://raw.githubusercontent.com/NVIDIA/DLSS/v{DLSS_VERSION}/lib/Windows_x86_64/rel/{DLSS_DLL}'
 DLSS_SIZE = 58956912
-DLSS_SHA256 = '3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983'
+DLSS_SHA256 = 'd00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e'
+# The copies earlier releases downloaded (310.9.1, 1.0.0 to 2.0.0-rc.20): replaced, not kept as the player's own
+DLSS_OURS = ('3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983',)
 DLSS_LICENSE = 'https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt'
 
 
@@ -1142,8 +1164,8 @@ def nvidia_rtx(host):
 
 class Dlss(Step):
     """With --dlss on Windows and an NVIDIA RTX GPU: nvngx_dlss.dll next to totk.exe. A DLSS library the player put
-    there (another version) is kept. A failed download warns and is tried again on the next run; the game runs
-    without it."""
+    there (another version) is kept; the one an earlier release downloaded (DLSS_OURS) is replaced. A failed
+    download warns and is tried again on the next run; the game runs without it."""
 
     id = 'dlss'
 
@@ -1168,10 +1190,12 @@ class Dlss(Step):
             return {'skipped': 'no_rtx'}
         rep, target = ctx.reporter, ctx.dest / DLSS_DLL
         if target.is_file():
-            if file_sha256(target) == DLSS_SHA256:
+            digest = file_sha256(target)
+            if digest == DLSS_SHA256:
                 return {'installed': DLSS_VERSION}
-            rep.warning('warn.dlss_kept', path=str(target))
-            return {'kept': True}
+            if digest not in DLSS_OURS:   # the player's own library; an earlier release's is replaced below
+                rep.warning('warn.dlss_kept', path=str(target))
+                return {'kept': True}
         part = ctx.temp / (DLSS_DLL + '.part')
         rep.progress('dlss', 'download', 0, DLSS_SIZE, 'bytes', force=True)
         rep.log(f'dlss: {DLSS_URL} (license {DLSS_LICENSE})')

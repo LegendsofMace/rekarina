@@ -12,6 +12,9 @@ PFN_vkVoidFunction vk_dlssg_instance_proc(VkInstance inst, const char *name);   
 VkResult vk_dlssg_create_device(VkInstance inst, VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, VkDevice *out);
 void vk_dlssg_device_ready(VkDevice dev);   // after the device: checks DLSS-G and takes the swapchain hooks
 int vk_dlssg_active(void);
+int vk_dlssg_generating(void);   // the last frame went out with DLSS generating (not paused: menu, pause screens)
+int vk_dlssg_divisor(void);      // game frames per screen frame while it generates: the multiplier (2 for auto)
+int vk_dlssg_mult_caps(void);   // the menu's multiplier row: the most the card shows per drawn frame (0: off)
 // Why DLSS Frame Generation is not running although REKARINA_FRAMEGEN was dlss at start (for the menu's row), else NULL
 const char *vk_dlssg_off_why(void);
 // 1 when DLSS Frame Generation can run here (an RTX 40 or 50 card, its libraries beside the game), else 0 with *why

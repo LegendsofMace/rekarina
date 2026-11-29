@@ -17,6 +17,9 @@
 #include <string.h>
 #include <wchar.h>
 #include <wctype.h>
+#include <errno.h>
+#include <time.h>
+#include <winevt.h>
 
 #include "../ftrace.h"   // DEBUG-FAULTTRACE
 #include "cfg.h"
@@ -50,7 +53,7 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
     t->arg = arg;
     t->h = CreateThread(NULL, stack ? stack : PLAT_STACK_DEFAULT, thread_main, t,
                         CREATE_SUSPENDED | STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-    if (!t->h) { free(t); return NULL; }
+    if (!t->h) { free(t); errno = EAGAIN; return NULL; }   // as pthread_create says it on Linux, for the caller's log
     if (name) {
         wchar_t w[64];
         if (MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64)) SetThreadDescription(t->h, w);
@@ -458,6 +461,53 @@ int plat_power_full(void) {
     return SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof st) ? 1 : 0;
 }
 
+// The working set's minimum is Windows' default, a few hundred KiB, so when the PC runs short of memory the largest
+// process, the game, is trimmed first and furthest: every touch of a trimmed page then faults it back in from the
+// page file, and the threads the game's frame waits on stall (Longshot, 2026-11-21: 35-150 ms frames with the renderer
+// idle, the working set at 1.1 GB of 20 GB private). A soft minimum (QUOTA_LIMITS_HARDWS_MIN_DISABLE) makes Windows
+// trim other processes and the game's pages above it first, and still lets it go below when memory is critically
+// short. Raising it needs SeIncreaseWorkingSetPrivilege, which every account holds disabled: it is enabled for the call.
+int plat_mem_resident(const uint64_t *pages, uint32_t n, uint8_t *out) {
+    static _Thread_local PSAPI_WORKING_SET_EX_INFORMATION ws[1024];
+    for (uint32_t at = 0; at < n; at += 1024) {
+        uint32_t k = n - at < 1024 ? n - at : 1024;
+        for (uint32_t i = 0; i < k; i++) ws[i].VirtualAddress = (PVOID)(uintptr_t)pages[at + i];
+        if (!QueryWorkingSetEx(GetCurrentProcess(), ws, (DWORD)(k * sizeof *ws))) return 0;
+        for (uint32_t i = 0; i < k; i++) out[at + i] = (uint8_t)ws[i].VirtualAttributes.Valid;
+    }
+    return 1;
+}
+
+// VirtualUnlock of pages that were never locked fails with ERROR_NOT_LOCKED and takes them out of the working set
+// (the documented way to do that for a range; the other calls empty the whole process).
+int plat_mem_trim(uint64_t addr, uint64_t n) {
+    return VirtualUnlock((void *)(uintptr_t)addr, (SIZE_T)n) || GetLastError() == ERROR_NOT_LOCKED;
+}
+
+int plat_ws_floor(uint64_t mb, unsigned long *err) {
+    *err = 0;
+    if (!mb) return 0;
+    HANDLE tok;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+        TOKEN_PRIVILEGES tp = {.PrivilegeCount = 1};
+        if (LookupPrivilegeValueW(NULL, L"SeIncreaseWorkingSetPrivilege", &tp.Privileges[0].Luid)) {
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+        }
+        CloseHandle(tok);
+    }
+    SIZE_T lo = 0, hi = 0;
+    DWORD flags = 0;
+    if (!GetProcessWorkingSetSizeEx(GetCurrentProcess(), &lo, &hi, &flags)) hi = 0;
+    SIZE_T want = (SIZE_T)mb << 20;
+    if (hi < want + ((SIZE_T)64 << 20)) hi = want + ((SIZE_T)64 << 20);   // the maximum stays soft, above the minimum
+    if (SetProcessWorkingSetSizeEx(GetCurrentProcess(), want, hi,
+                                   QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
+        return 1;
+    *err = GetLastError();
+    return 0;
+}
+
 static PlatScale qpc_ns;   // set before main, so no thread reads it half written
 
 __attribute__((constructor)) static void qpc_ns_init(void) { qpc_ns = plat_scale(1000000000u, qpc_freq()); }
@@ -703,6 +753,193 @@ int64_t plat_file_size(const char *path) {
     return (int64_t)(((uint64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow);
 }
 
+static int64_t filetime_unix(FILETIME t) {
+    uint64_t v = ((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime;   // 100 ns since 1601
+    return v ? (int64_t)(v / 10000000ull) - 11644473600ll : 0;
+}
+
+int plat_file_times(const char *path, int64_t *created, int64_t *written) {
+    wchar_t w[WPATH];
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    *created = *written = 0;
+    if (!widen(path, w, WPATH) || !GetFileAttributesExW(w, GetFileExInfoStandard, &d)) return 0;
+    *created = filetime_unix(d.ftCreationTime), *written = filetime_unix(d.ftLastWriteTime);
+    return 1;
+}
+
+// ---- the system's event logs (plat_os_events), through wevtapi.dll loaded when first asked
+typedef EVT_HANDLE(WINAPI *PFN_EvtQuery)(EVT_HANDLE, LPCWSTR, LPCWSTR, DWORD);
+typedef BOOL(WINAPI *PFN_EvtNext)(EVT_HANDLE, DWORD, EVT_HANDLE *, DWORD, DWORD, PDWORD);
+typedef BOOL(WINAPI *PFN_EvtRender)(EVT_HANDLE, EVT_HANDLE, DWORD, DWORD, PVOID, PDWORD, PDWORD);
+typedef BOOL(WINAPI *PFN_EvtClose)(EVT_HANDLE);
+
+// The text between "<tag" ... ">" and "</tag>" (from), or an attribute's value; "" when absent.
+static void ev_attr(const char *x, const char *tag, const char *attr, char *o, size_t n) {
+    o[0] = 0;
+    const char *t = strstr(x, tag);
+    if (!t) return;
+    const char *end = strchr(t, '>'), *a = strstr(t, attr);
+    if (!a || (end && a > end)) return;
+    a += strlen(attr);
+    if (*a != '=' || (a[1] != '\'' && a[1] != '"')) return;
+    char q = a[1];
+    a += 2;
+    size_t k = 0;
+    while (*a && *a != q && k + 1 < n) o[k++] = *a++;
+    o[k] = 0;
+}
+
+static size_t ev_unescape(const char *s, const char *e, char *o, size_t n) {
+    static const struct { const char *ent; char c; } ents[] = {{"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'},
+                                                               {"&apos;", '\''}, {"&quot;", '"'}};
+    size_t k = 0;
+    while (s < e && k + 1 < n) {
+        int hit = 0;
+        for (size_t i = 0; i < sizeof ents / sizeof *ents && !hit; i++) {
+            size_t l = strlen(ents[i].ent);
+            if ((size_t)(e - s) >= l && !strncmp(s, ents[i].ent, l)) o[k++] = ents[i].c, s += l, hit = 1;
+        }
+        if (!hit) {
+            char c = *s++;
+            o[k++] = c == '\r' || c == '\n' || c == '\t' ? ' ' : c;
+        }
+    }
+    o[k] = 0;
+    return k;
+}
+
+// One event, rendered as XML, into a line: channel, id, provider, time and its data values (named ones as name=value).
+static int ev_line(const char *channel, const char *x, char *o, size_t n) {
+    char prov[96], tm[40], id[16] = "";
+    ev_attr(x, "<Provider", "Name", prov, sizeof prov);
+    ev_attr(x, "<TimeCreated", "SystemTime", tm, sizeof tm);
+    const char *e = strstr(x, "<EventID");
+    if (e && (e = strchr(e, '>'))) {
+        size_t k = 0;
+        for (e++; *e >= '0' && *e <= '9' && k + 1 < sizeof id; e++) id[k++] = *e;
+        id[k] = 0;
+    }
+    if (strlen(tm) > 19) tm[19] = 0;   // to the second
+    int k = snprintf(o, n, "%s %s %s %s UTC:", channel, id, prov, tm);
+    if (k < 0 || (size_t)k >= n) return 0;
+    size_t at = (size_t)k;
+    for (const char *d = strstr(x, "<Data"); d && at + 8 < n; d = strstr(d + 5, "<Data")) {
+        const char *gt = strchr(d, '>');
+        if (!gt) break;
+        if (gt[-1] == '/') continue;   // <Data Name='x'/>: empty
+        const char *close = strstr(gt, "</Data>");
+        if (!close) break;
+        char name[64], val[400];
+        ev_attr(d, "<Data", "Name", name, sizeof name);
+        // Windows Error Reporting's bookkeeping says nothing about the fault: left out
+        static const char *const skip[] = {"StorePath", "ReportId", "ReportStatus", "CabGuid", "CabId", "Rechecking",
+                                           "Response", "BucketType", "HashedBucket", "AppSessionGuid", "TargetAppId",
+                                           "TargetAppVer", "PackageFullName", "PackageRelativeAppId", "IntegratorReportId"};
+        int skipped = 0;
+        for (size_t i = 0; i < sizeof skip / sizeof *skip && !skipped; i++) skipped = !strcmp(name, skip[i]);
+        if (skipped || !ev_unescape(gt + 1, close, val, sizeof val) || !strcmp(val, "aaaaaaaaaaaaaaaa")) continue;
+        if (!strcmp(name, "AttachedFiles")) {   // the dump files only, by name (the kernel event's dump names its time)
+            char dumps[300] = "";
+            size_t dk = 0;
+            for (char *s = strstr(val, ".dmp"); s && dk + 40 < sizeof dumps; s = strstr(s + 4, ".dmp")) {
+                char *b = s;
+                while (b > val && b[-1] != '\\' && b[-1] != ' ') b--;
+                int w = snprintf(dumps + dk, sizeof dumps - dk, "%s%.*s", dk ? " " : "", (int)(s + 4 - b), b);
+                if (w > 0) dk += (size_t)w;
+            }
+            if (!dk) continue;
+            snprintf(val, sizeof val, "%s", dumps);
+        }
+        int w = name[0] ? snprintf(o + at, n - at, " %s=%s;", name, val) : snprintf(o + at, n - at, " %s;", val);
+        if (w > 0) at += (size_t)w < n - at ? (size_t)w : n - at - 1;
+    }
+    return 1;
+}
+
+static int ev_has(const char *x, const char *s) {   // case-insensitive
+    size_t l = strlen(s);
+    for (; *x; x++)
+        if (!_strnicmp(x, s, l)) return 1;
+    return 0;
+}
+
+int plat_os_events(int64_t since, const char *exe, char *out, size_t size, int max) {
+    if (size) out[0] = 0;
+    static HMODULE wev;
+    static PFN_EvtQuery q;
+    static PFN_EvtNext next;
+    static PFN_EvtRender render;
+    static PFN_EvtClose close_;
+    if (!wev) {
+        wev = LoadLibraryExW(L"wevtapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!wev) return 0;
+        q = (PFN_EvtQuery)(void *)GetProcAddress(wev, "EvtQuery");
+        next = (PFN_EvtNext)(void *)GetProcAddress(wev, "EvtNext");
+        render = (PFN_EvtRender)(void *)GetProcAddress(wev, "EvtRender");
+        close_ = (PFN_EvtClose)(void *)GetProcAddress(wev, "EvtClose");
+    }
+    if (!q || !next || !render || !close_) return 0;
+    time_t t = (time_t)since;
+    struct tm g;
+    if (gmtime_s(&g, &t)) return 0;
+    struct tm lt;
+    char since_local[20] = "";
+    if (!localtime_s(&lt, &t))
+        snprintf(since_local, sizeof since_local, "%04d%02d%02d-%02d%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                 lt.tm_hour, lt.tm_min);
+    wchar_t from[40];
+    swprintf(from, 40, L"%04d-%02d-%02dT%02d:%02d:%02d.000Z", g.tm_year + 1900, g.tm_mon + 1, g.tm_mday, g.tm_hour, g.tm_min,
+             g.tm_sec);
+    static const struct { const wchar_t *path; const char *name; const wchar_t *ids; } chans[] = {
+        {L"System", "System", L"EventID=41 or EventID=6008 or EventID=1001 or EventID=4101 or EventID=13 or EventID=14 or EventID=153"},
+        {L"Application", "Application", L"EventID=1000 or EventID=1001 or EventID=1002"}};
+    int count = 0, ndumps = 0;
+    size_t at = 0;
+    char *x = malloc(1 << 16), line[1200], dumps_seen[16][14];
+    wchar_t *xw = malloc(sizeof(wchar_t) << 16), query[400];
+    if (!x || !xw) return free(x), free(xw), 0;
+    for (size_t c = 0; c < sizeof chans / sizeof *chans && count < max; c++) {
+        swprintf(query, 400, L"*[System[(%ls) and TimeCreated[@SystemTime>='%ls']]]", chans[c].ids, from);
+        EVT_HANDLE r = q(NULL, chans[c].path, query, EvtQueryChannelPath | EvtQueryForwardDirection);
+        if (!r) continue;
+        EVT_HANDLE ev[16];
+        DWORD got = 0;
+        while (count < max && next(r, 16, ev, 2000, 0, &got) && got) {
+            for (DWORD i = 0; i < got; i++) {
+                DWORD used = 0, props = 0;
+                int ok = render(NULL, ev[i], EvtRenderEventXml, (DWORD)(sizeof(wchar_t) << 16), xw, &used, &props);
+                close_(ev[i]);
+                if (!ok || count >= max) continue;
+                if (!WideCharToMultiByte(CP_UTF8, 0, xw, -1, x, 1 << 16, NULL, NULL)) continue;
+                char prov[96];
+                ev_attr(x, "<Provider", "Name", prov, sizeof prov);
+                int keep;
+                if (c == 0)   // System: the resets of display drivers, stop errors and restarts
+                    keep = ev_has(prov, "Kernel-Power") || ev_has(prov, "EventLog") || ev_has(prov, "WER-SystemErrorReporting") ||
+                           ev_has(prov, "Display") || ev_has(prov, "nvlddmkm") || ev_has(prov, "amdkmdag") || ev_has(prov, "amdwddmg");
+                else {        // Application: the game's own errors and hangs, and kernel events Windows reported
+                    keep = (exe && *exe && ev_has(x, exe)) || ev_has(x, "LiveKernelEvent") || ev_has(x, "BlueScreen");
+                    // Windows Error Reporting sends queued reports again later: a kernel event's dump is named by its
+                    // local time (WATCHDOG-YYYYMMDD-HHMM.dmp), and one from before `since` is an older event's
+                    const char *dm = strstr(x, "WATCHDOG-");
+                    if (keep && dm && strlen(dm) >= 22 && strncmp(dm + 9, since_local, 13) < 0) keep = 0;
+                    // and sends one report again and again: each dump once
+                    for (int k = 0; keep && dm && strlen(dm) >= 22 && k < ndumps; k++)
+                        if (!strncmp(dumps_seen[k], dm + 9, 13)) keep = 0;
+                    if (keep && dm && strlen(dm) >= 22 && ndumps < 16) snprintf(dumps_seen[ndumps++], 14, "%.13s", dm + 9);
+                }
+                if (keep && ev_line(chans[c].name, x, line, sizeof line)) {
+                    int w = snprintf(out + at, size - at, "%s%s", at ? "\n" : "", line);
+                    if (w > 0 && (size_t)w < size - at) at += (size_t)w, count++;
+                }
+            }
+        }
+        close_(r);
+    }
+    free(x), free(xw);
+    return count;
+}
+
 int plat_file_set_readonly(const char *path, int on) {
     wchar_t w[WPATH];
     if (!widen(path, w, WPATH)) return 0;
@@ -885,6 +1122,21 @@ static LONG CALLBACK fault_veh(EXCEPTION_POINTERS *ep) {
 void plat_mem_fault_hook(int (*fn)(uint64_t addr)) {
     fault_hook = fn;
     AddVectoredExceptionHandler(1, fault_veh);
+}
+
+static int (*commit_hook)(uint64_t addr);
+
+// A read or write access violation goes to the hook (platform.h plat_mem_commit_hook says where it stands in the order).
+static LONG CALLBACK commit_veh(EXCEPTION_POINTERS *ep) {
+    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || er->ExceptionInformation[0] > 1)
+        return EXCEPTION_CONTINUE_SEARCH;
+    return commit_hook((uint64_t)er->ExceptionInformation[1]) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
+int plat_mem_commit_hook(int (*fn)(uint64_t addr)) {
+    commit_hook = fn;
+    return AddVectoredExceptionHandler(1, commit_veh) != NULL;
 }
 
 static int (*access_hook)(uint64_t addr, int kind, uint64_t rva);
@@ -1114,6 +1366,13 @@ void plat_exit(int code) {
     fflush(stdout);
     fflush(stderr);
     ExitProcess((UINT)code);
+}
+
+void plat_terminate(int code) {
+    fflush(stdout);
+    fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+    ExitProcess((UINT)code);   // (not reached: TerminateProcess of the own process does not return)
 }
 
 // _putenv_s, not SetEnvironmentVariableA: getenv reads the C runtime's copy of the environment, which only the CRT's
@@ -1548,6 +1807,11 @@ PlatFile *plat_fs_open(const char *path, int write, int *err) {
 
 PlatFile *plat_fs_create(const char *path, int *err) { return fs_open(path, GENERIC_WRITE, 0, CREATE_NEW, err); }
 
+// Others may read (FILE_SHARE_READ) but not write: a second writer's open fails with a sharing violation.
+PlatFile *plat_fs_open_sole(const char *path, int *err) {
+    return fs_open(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, OPEN_ALWAYS, err);
+}
+
 int64_t plat_file_pwrite(PlatFile *f, const void *buf, uint32_t n, uint64_t off) {
     static __thread HANDLE ev;
     if (!ev && !(ev = CreateEventW(NULL, TRUE, FALSE, NULL))) return -1;
@@ -1669,6 +1933,17 @@ int plat_os_version(char *out, size_t cap) {
     snprintf(out, cap, ubr ? "Windows %lu.%lu.%lu.%lu" : "Windows %lu.%lu.%lu", v.dwMajorVersion, v.dwMinorVersion,
              v.dwBuildNumber, ubr);
     return 1;
+}
+
+// Windows' "Hardware-accelerated GPU scheduling" (Settings > Display > Graphics): HwSchMode 2 on, 1 off, absent: the
+// system's own choice. A tester's stutter and high GPU use went away when he turned it on (2026-11-27), and the log had
+// no word of it. 1 on, 0 off, -1 not set (or not Windows).
+int plat_gpu_scheduling(void) {
+    DWORD v = 0, size = sizeof v;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", L"HwSchMode",
+                     RRF_RT_REG_DWORD, NULL, &v, &size) != ERROR_SUCCESS)
+        return -1;
+    return v == 2 ? 1 : v == 1 ? 0 : -1;
 }
 
 // The BIOS's product name ("ROG Ally RC71L_RC71L", "Jupiter"); Wine fills the key from the host's DMI.

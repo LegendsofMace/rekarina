@@ -113,6 +113,27 @@ const char *input_prompts_folder(int prompts, const char *pad_layout);
 const char *input_prompts_device_folder(int kind, int layout);
 // The prompts (PROMPTS_*) a folder of input_prompts_folder holds; NULL is the game's own.
 int input_prompts_of_folder(const char *folder);
+
+// The controller picture of the pause screen's System page (romfs.c, prompts-pads.bin): PAD_PIC_NINTENDO is the game's
+// own (a Switch Pro Controller); the others are ours, named as the file's sets (input_pad_picture_name).
+enum { PAD_PIC_NINTENDO, PAD_PIC_XBOX, PAD_PIC_PS5, PAD_PIC_PS4, PAD_PIC_DECK, PAD_PIC_SC, PAD_PIC_SC1, PAD_PIC_ELITE,
+       PAD_PIC_COUNT };
+const char *input_pad_picture_name(int pic);   // "nintendo", "xbox", "ps5", "ps4", "deck", "sc", "sc1", "elite"; NULL otherwise
+// A Valve controller's or an Xbox Elite controller's picture by its USB ids, -1 for any other pad (an Elite is an
+// Xbox pad to SDL; its ids alone tell it). SDL 3.4.18 reports all of Valve's as
+// SDL_GAMEPAD_TYPE_STEAM, so the ids tell them apart (SDL's controller_list.h): 0x1205 the Steam Deck's own controls;
+// 0x1302 and 0x1303 the Steam Controller of 2026 (SDL's "Triton", wired and Bluetooth) and 0x1304 / 0x1305 its
+// receivers; 0x1101, 0x1102, 0x1105, 0x1106 and 0x1142 the first Steam Controller (2015: wired, Bluetooth, its
+// receiver) and 0x1201 / 0x1202 its unreleased second version. Behind Steam Input, SDL reports the ids of the
+// controller in the player's hands, not those of Steam's virtual pad.
+int input_pad_picture_of_ids(unsigned vendor, unsigned product);
+// The picture shown with the prompt set `set` (a prompts-live.bin name: "nintendo", "xbox-label", "playstation", "pc",
+// ...) for the gamepad picture pic (-1: no gamepad yet). The Switch prompts keep the game's own; the PlayStation ones
+// show the DualSense, or the DualShock 4 when that is the pad; the Xbox and Rekarina sets the pad's own picture when it
+// is lettered as an Xbox pad (an Xbox pad, the Steam Deck, a Steam Controller), else the Xbox pad, but a Switch pad's own
+// under auto (a Switch pad mapped by label is given the Xbox letters); the keyboard's set the last pad's picture, or the
+// Xbox pad when there has been none.
+const char *input_pad_picture_pick(const char *set, int pic, int is_auto);
 // The key (KEY_*) the keyboard prompts show for an action: the first key the settings bind to it, else the default
 // layout's; KEY_NONE for an action without a key.
 int input_prompt_key(int action);

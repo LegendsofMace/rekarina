@@ -44,6 +44,7 @@
 #include "host.h"
 #include "nvn_api.h"
 #include "vk_exec.h"
+#include "vk_fg.h"
 #include "platform/platform.h"
 
 #define SLOTS 8
@@ -485,7 +486,12 @@ void vk_hdr_metadata(VkSwapchainKHR sc, int new_sc) {
     VkCtx *c = vk_ctx();
     if (!c->has_hdr_metadata || (!new_sc && cfg_version() == sent)) return;
     sent = cfg_version();
-    PFN_vkSetHdrMetadataEXT set = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(c->device, "vkSetHdrMetadataEXT");
+    // AMD's frame generation swapchain takes the metadata through its own function: its frame generation converts the
+    // HDR10 picture to light with the display's luminance from it, and the driver's function given AMD's swapchain left
+    // it at none (vk_fg.cpp present_luminance)
+    // (REKARINA_HDR_METADATA_DRIVER=1, a test: the driver's function in every case, as before)
+    PFN_vkSetHdrMetadataEXT set = rt_knob("HDR_METADATA_DRIVER", "0") ? NULL : vk_fg_hdr_metadata_fn();
+    if (!set) set = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(c->device, "vkSetHdrMetadataEXT");
     if (!set) return;
     Nits n = nits();
     VkHdrMetadataEXT m = {.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT,
@@ -495,6 +501,8 @@ void vk_hdr_metadata(VkSwapchainKHR sc, int new_sc) {
                           .maxFrameAverageLightLevel = n.game};
     set(c->device, 1, &sc, &m);
 }
+
+float vk_hdr_peak_nits(void) { return nits().peak; }   // the metadata's peak (vk_fg.cpp present_luminance)
 
 // ---- 3. present passes
 
@@ -529,7 +537,7 @@ static int img_ensure(VkCtx *c, Img *m, uint32_t w, uint32_t h, VkFormat fmt, Vk
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt,
                             .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage};
-    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
     if (vmaCreateImage(c->vma, &ii, &ai, &m->img, &m->alloc, NULL) != VK_SUCCESS) {
         m->img = VK_NULL_HANDLE;
         return 0;
@@ -609,7 +617,7 @@ static int init(VkCtx *c) {
                                       .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
                                       .layout = H.enc_layout};
-    VkResult r = m ? vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, NULL, &H.enc) : VK_ERROR_UNKNOWN;
+    VkResult r = m ? vk_create_compute(c->device, VK_NULL_HANDLE, &ci, &H.enc) : VK_ERROR_UNKNOWN;
     if (m) vkDestroyShaderModule(c->device, m, NULL);
     if (r != VK_SUCCESS) {
         rt_log("hdr: the present passes could not be created; the picture goes out unconverted");
@@ -721,7 +729,7 @@ static int ui_pipeline(VkCtx *c, VkFormat fmt) {
                                        .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs,
                                        .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &ds,
                                        .layout = H.ui_layout};
-    VkResult r = vs && fs ? vkCreateGraphicsPipelines(c->device, VK_NULL_HANDLE, 1, &gi, NULL, &H.ui) : VK_ERROR_UNKNOWN;
+    VkResult r = vs && fs ? vk_create_graphics(c->device, VK_NULL_HANDLE, &gi, &H.ui) : VK_ERROR_UNKNOWN;
     if (vs) vkDestroyShaderModule(c->device, vs, NULL);
     if (fs) vkDestroyShaderModule(c->device, fs, NULL);
     if (r != VK_SUCCESS) {

@@ -2,6 +2,7 @@
 // made where the player can find it. The archive is a plain ZIP with stored members (no compression: logs are text and
 // stay small, and a reader opens it without anything of ours). What goes in is text only; the user's home folder and
 // name are replaced in every member, so paths read C:\Users\<user>\... and /home/<user>/....
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include <time.h>
 
 #include "cfg.h"
+#include "flight.h"
 #include "host.h"
 #include "platform/platform.h"
 #include "report.h"
@@ -19,6 +21,9 @@
 
 #define LOG_TAIL (16u << 20)   // the last bytes of a log that go in
 #define MAX_MEMBERS 32
+
+// The hero's latest place, "<map>@x,y,z,yaw (...)" (oot_warp.c); 0 none (another game, the title screen).
+__attribute__((weak)) int oot_place_text(char *out, size_t n) { (void)out, (void)n; return 0; }
 
 // ---- the user's name and home folder, replaced in every member
 typedef struct { char from[512]; const char *to; } Scrub;
@@ -103,8 +108,13 @@ static uint32_t crc32_of(const uint8_t *p, size_t n) {
     return ~crc;
 }
 
-typedef struct { char name[96]; uint32_t crc, size, offset; } Member;
-typedef struct { FILE *f; Member m[MAX_MEMBERS]; int n; uint32_t at; uint16_t dtime, ddate; int ok; } Zip;
+typedef struct { char name[96]; uint32_t crc, size, csize, offset; uint16_t method; } Member;
+typedef struct { FILE *f; Member m[MAX_MEMBERS]; int n; uint32_t at; uint16_t dtime, ddate; int ok; int32_t *head; } Zip;
+
+// A report goes to Discord, whose files stop at 10 MB without a subscription: members are deflated (flight.c's
+// fixed-Huffman encoder; logs come to about a tenth), and what this computer met (the met/ lists) goes in only while
+// the zip stays under this. A tester's stored report was 25 MB (13 MB of it shader-answers.bin).
+#define ZIP_SOFT_MAX (9500u * 1024u)
 
 static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
 static void put32(uint8_t *p, uint32_t v) { put16(p, (uint16_t)v), put16(p + 2, (uint16_t)(v >> 16)); }
@@ -114,43 +124,60 @@ static void zip_write(Zip *z, const void *p, size_t n) {
     z->at += (uint32_t)n;
 }
 
-// A member from memory: scrubbed, then stored.
-static void zip_add(Zip *z, const char *name, const uint8_t *data, size_t n) {
-    if (z->n >= MAX_MEMBERS || !z->ok) return;
+// A member from memory: scrubbed, then deflated (stored when that is not smaller). limit: the zip's size this member
+// must keep it under (0: none); a member past it is left out. Returns whether it went in.
+static int zip_add_limit(Zip *z, const char *name, const uint8_t *data, size_t n, uint32_t limit) {
+    if (z->n >= MAX_MEMBERS || !z->ok) return 0;
     uint8_t *clean = scrubbed(data, &n);
-    if (!clean) { z->ok = 0; return; }
+    if (!clean) { z->ok = 0; return 0; }
+    if (!z->head) z->head = malloc(sizeof(int32_t) << 15);
+    uint8_t *packed = z->head && n >= 64 ? malloc(flight_deflate_bound(n)) : NULL;
+    size_t pn = packed ? flight_deflate(clean, n, packed, z->head, 0) : 0;
+    int deflated = packed && pn < n;
+    const uint8_t *body = deflated ? packed : clean;
+    size_t bn = deflated ? pn : n;
+    if (limit && (uint64_t)z->at + 30 + strlen(name) + bn + 46 + strlen(name) + 22 > limit) {
+        free(packed), free(clean);
+        return 0;
+    }
     Member *m = &z->m[z->n++];
     snprintf(m->name, sizeof m->name, "%s", name);
-    m->crc = crc32_of(clean, n), m->size = (uint32_t)n, m->offset = z->at;
+    m->crc = crc32_of(clean, n), m->size = (uint32_t)n, m->csize = (uint32_t)bn, m->offset = z->at;
+    m->method = deflated ? 8 : 0;
     uint8_t h[30] = {0};
-    put32(h, 0x04034b50), put16(h + 4, 20), put16(h + 6, 0x0800), put16(h + 8, 0);   // UTF-8 names, stored
-    put16(h + 10, z->dtime), put16(h + 12, z->ddate), put32(h + 14, m->crc), put32(h + 18, m->size), put32(h + 22, m->size);
+    put32(h, 0x04034b50), put16(h + 4, 20), put16(h + 6, 0x0800), put16(h + 8, m->method);   // UTF-8 names
+    put16(h + 10, z->dtime), put16(h + 12, z->ddate), put32(h + 14, m->crc), put32(h + 18, m->csize), put32(h + 22, m->size);
     put16(h + 26, (uint16_t)strlen(m->name)), put16(h + 28, 0);
     zip_write(z, h, sizeof h);
     zip_write(z, m->name, strlen(m->name));
-    zip_write(z, clean, n);
-    free(clean);
+    zip_write(z, body, bn);
+    free(packed), free(clean);
+    return 1;
 }
+static void zip_add(Zip *z, const char *name, const uint8_t *data, size_t n) { zip_add_limit(z, name, data, n, 0); }
 
 static void zip_add_text(Zip *z, const char *name, const char *text) { zip_add(z, name, (const uint8_t *)text, strlen(text)); }
 
-// A file on disk; a log only its last LOG_TAIL bytes. Missing files are left out.
-static void zip_add_file(Zip *z, const char *name, const char *path, int tail) {
+// A file on disk; a log only its last LOG_TAIL bytes. Missing files are left out; so is one that would take the zip
+// past limit (0: none). Returns whether it went in.
+static int zip_add_file_limit(Zip *z, const char *name, const char *path, int tail, uint32_t limit) {
     uint64_t size = 0;
     uint8_t *d = plat_file_read(path, &size);
-    if (!d) return;
+    if (!d) return 0;
     size_t from = tail && size > LOG_TAIL ? (size_t)(size - LOG_TAIL) : 0;
-    zip_add(z, name, d + from, (size_t)size - from);
+    int in = zip_add_limit(z, name, d + from, (size_t)size - from, limit);
     free(d);
+    return in;
 }
+static void zip_add_file(Zip *z, const char *name, const char *path, int tail) { zip_add_file_limit(z, name, path, tail, 0); }
 
 static void zip_finish(Zip *z) {
     uint32_t start = z->at;
     for (int i = 0; i < z->n; i++) {
         const Member *m = &z->m[i];
         uint8_t c[46] = {0};
-        put32(c, 0x02014b50), put16(c + 4, 20), put16(c + 6, 20), put16(c + 8, 0x0800), put16(c + 10, 0);
-        put16(c + 12, z->dtime), put16(c + 14, z->ddate), put32(c + 16, m->crc), put32(c + 20, m->size), put32(c + 24, m->size);
+        put32(c, 0x02014b50), put16(c + 4, 20), put16(c + 6, 20), put16(c + 8, 0x0800), put16(c + 10, m->method);
+        put16(c + 12, z->dtime), put16(c + 14, z->ddate), put32(c + 16, m->crc), put32(c + 20, m->csize), put32(c + 24, m->size);
         put16(c + 28, (uint16_t)strlen(m->name)), put32(c + 42, m->offset);
         zip_write(z, c, sizeof c);
         zip_write(z, m->name, strlen(m->name));
@@ -181,6 +208,12 @@ int report_folder(char *out, size_t n) {
 }
 
 typedef struct { char *buf; size_t cap, at; } Text;
+static int os_events_of(const char *log, char *out, size_t size, int64_t *started, int64_t *written);   // below
+static void utc_text(int64_t t, char *o, size_t n) {   // seconds since 1970 as "YYYY-MM-DD HH:MM:SS" (UTC)
+    time_t tt = (time_t)t;
+    struct tm *g = gmtime(&tt);
+    if (!g || !strftime(o, n, "%Y-%m-%d %H:%M:%S", g)) snprintf(o, n, "%lld", (long long)t);
+}
 
 static void add(Text *t, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void add(Text *t, const char *fmt, ...) {
@@ -255,14 +288,28 @@ static void add_vulkan_devices(Text *t) {
 
 int report_make(char *path, size_t n) {
     char dir[PLAT_PATH_MAX * 3], out_dir[PLAT_PATH_MAX * 3 + 16];
-    if (!game_folder(dir, sizeof dir) || !report_folder(out_dir, sizeof out_dir)) return 0;
+    // Each way a report can fail is said in the log: the menu only shows "did not work" (a tester on Linux, rc.30)
+    if (!game_folder(dir, sizeof dir)) {
+        rt_log("report: not made: the game's folder is not known");
+        return 0;
+    }
+    if (!report_folder(out_dir, sizeof out_dir)) {
+        rt_log("report: not made: the folder %s/reports could not be made (%s)", dir, strerror(errno));
+        return 0;
+    }
     struct tm tm;
     plat_local_time(&tm);
     int k = snprintf(path, n, "%s/" RT_FILE_STEM "-report-%04d%02d%02d-%02d%02d%02d.zip", out_dir, tm.tm_year + 1900,
                      tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-    if (k < 0 || (size_t)k >= n) return 0;
+    if (k < 0 || (size_t)k >= n) {
+        rt_log("report: not made: the path in %s is too long", out_dir);
+        return 0;
+    }
     Zip z = {.f = fopen(path, "wb"), .ok = 1};
-    if (!z.f) return 0;
+    if (!z.f) {
+        rt_log("report: not made: %s could not be written (%s)", path, strerror(errno));
+        return 0;
+    }
     z.dtime = (uint16_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
     z.ddate = (uint16_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
 
@@ -278,6 +325,12 @@ int report_make(char *path, size_t n) {
 #ifdef _WIN32
     if (plat_is_wine()) add(&t, "Runs under Wine / Proton\n");
 #endif
+    {   // where the hero was last (oot_warp.c): a line a test run takes as its place
+        char place[256];
+        if (oot_place_text(place, sizeof place))
+            add(&t, "The hero's place: %s\n  (for a test run: REKARINA_WARP_AT=<seconds>:<the part before the space>)\n",
+                place);
+    }
     if (sysinfo_text(info, 16384) > 0) add(&t, "%s", info);   // OS, CPU, RAM, GPU of this run, settings in effect
     if (!vk_ctx()) add_vulkan_devices(&t);
     add(&t, "Shader and texture caches beside the game:\n");
@@ -309,24 +362,77 @@ int report_make(char *path, size_t n) {
         snprintf(p, sizeof p, "%s/%s", dir, child_logs[i]);
         zip_add_file(&z, child_logs[i], p, 1);
     }
+    // a lost graphics device's files (vk_device.c, vk_exec_draw.c draw marks): the driver's fault data and the code of
+    // the shaders of the draw the GPU did not finish; each kept only while 16 MiB or less
+    static const char *const lost[] = {"logs/" RT_FILE_STEM "-device-fault.bin", "logs/" RT_FILE_STEM "-lost-shaders.bin"};
+    for (int i = 0; i < 2; i++) {
+        snprintf(p, sizeof p, "%s/%s", dir, lost[i]);
+        int64_t size = plat_file_size(p);
+        if (size > 0 && size <= (16 << 20)) zip_add_file(&z, lost[i], p, 0);
+    }
+    {   // the newest log, when it ended without a word: what Windows recorded since it started (os_events_of)
+        char *ev = malloc(32 * 1024);
+        int64_t started = 0, written = 0;
+        snprintf(p, sizeof p, "%s/logs/" RT_FILE_STEM ".log", dir);
+        int n = ev ? os_events_of(p, ev, 32 * 1024, &started, &written) : -1;
+        if (n >= 0) {
+            char head[256], when[40];
+            utc_text(started, when, sizeof when);
+            int k = snprintf(head, sizeof head, "logs/" RT_FILE_STEM ".log (started %s UTC, last written %lld s later) ended "
+                             "without a word; Windows recorded %d event%s since it started%s\n", when,
+                             (long long)(written - started), n, n == 1 ? "" : "s", n ? ":" : "");
+            size_t l = strlen(ev);
+            char *all = malloc((size_t)k + l + 2);
+            if (all) {
+                memcpy(all, head, (size_t)k), memcpy(all + k, ev, l), all[(size_t)k + l] = '\n';
+                zip_add(&z, "windows-events.txt", (const uint8_t *)all, (size_t)k + l + 1);
+                free(all);
+            }
+        }
+        free(ev);
+    }
     snprintf(p, sizeof p, "%s/" RT_INI_FILE, dir);
     zip_add_file(&z, RT_INI_FILE, p, 0);
     snprintf(p, sizeof p, "%s/" RT_FILE_STEM "-install.json", dir);
     zip_add_file(&z, RT_FILE_STEM "-install.json", p, 0);
     snprintf(p, sizeof p, "%s/memory-test.txt", dir);   // Linux: `--memory-test`'s last result (memtest.c), when run
     zip_add_file(&z, "memory-test.txt", p, 0);
+    // What this computer met beyond the release's seeds (vk_pipeline.c, prep.c): the pipelines and shader variants the
+    // next release can prepare for every player, so a first visit there waits for no compile. Lists of keys and
+    // answers, no game data; from tens of KiB to some 13 MiB (shader-answers.bin, a third of that deflated). Each goes
+    // in only while the zip stays under ZIP_SOFT_MAX, the smallest first; a file over 32 MiB is left out.
+    static const char *const met[] = {"compute-used.bin", "pipeline-keys-mesh.bin", "pipeline-keys.bin",
+                                      "shader-answers.bin"};
+    char left[160] = "";
+    for (size_t i = 0; i < sizeof met / sizeof *met; i++) {
+        snprintf(p, sizeof p, "%s/%s", dir, met[i]);
+        int64_t size = plat_file_size(p);
+        if (size > 0 && size <= (32 << 20)) {
+            snprintf(name, sizeof name, "met/%s", met[i]);
+            if (!zip_add_file_limit(&z, name, p, 0, ZIP_SOFT_MAX - 4096))   // room for the README after it
+                snprintf(left + strlen(left), sizeof left - strlen(left), "%s%s", *left ? ", " : "", met[i]);
+        }
+    }
+    if (*left) rt_log("report: left out to keep the zip under %u KiB for Discord: %s", ZIP_SOFT_MAX >> 10, left);
     zip_add_text(&z, "README.txt",
                  RT_PORT_NAME " problem report. Made on this computer and sent nowhere: attach it to your report.\n"
-                 "system.txt   the computer (OS, CPU, memory, graphics card and driver), the build, the settings in "
-                 "effect and the state of the shader caches\n"
+                 "system.txt   the computer (OS, CPU, memory, graphics card and driver), the build, where in the game "
+                 "the hero was, the settings in effect and the state of the shader caches\n"
                  "logs/        the logs of the last five runs (the newest is " RT_FILE_STEM ".log; a crash or a lost "
-                 "graphics device is written at its end)\n"
+                 "graphics device is written at its end), and after a lost device the driver's fault data and the code of "
+                 "the shaders the graphics card stopped in\n"
+                 "windows-events.txt  when the newest log ended without a word: what Windows recorded since that run "
+                 "started (program errors, graphics driver resets, stop errors, restarts)\n"
                  RT_INI_FILE "  your settings file\n"
+                 "met/         the graphics pipelines and shader variants this computer met that the release did not "
+                 "bring (lists of keys), so a later release can prepare them for everyone\n"
                  "No save data and no game files are in it. Your user name and home folder in any path are replaced by "
                  "<user> and <home>.\n");
     zip_finish(&z);
     int ok = z.ok;
-    if (fclose(z.f) != 0) ok = 0;
+    if (!ok) rt_log("report: %s: a part of the zip could not be written (%s)", path, strerror(errno));
+    if (fclose(z.f) != 0) ok = 0, rt_log("report: %s could not be closed (%s)", path, strerror(errno));
+    free(z.head);
     free(buf);
     free(info);
     if (!ok) plat_file_delete(path);
@@ -334,11 +440,123 @@ int report_make(char *path, size_t n) {
     return ok;
 }
 
+// A run's log that does not end as every normal end does ("frametime: exit", perf.c perf_summary_flush) stopped
+// without a word: a crash the game's own handler did not see (a fast fail, a driver that ended the process), a hang
+// ended from outside, a stop error or a restart. What Windows recorded from that log's start on (plat_os_events) says
+// which. Kept to the log files' tails: 256 KiB. Returns the number of events written into out, -1 when the log ended
+// normally or is missing.
+static int log_ended_normally(const char *p) {
+    int64_t size = plat_file_size(p);
+    if (size <= 0) return -1;
+    PlatFile *f = plat_file_open(p);
+    if (!f) return -1;
+    enum { TAIL = 256 * 1024 };
+    char *b = malloc(TAIL + 1);
+    int normal = -1;
+    if (b) {
+        uint64_t from = size > TAIL ? (uint64_t)size - TAIL : 0;
+        int64_t got = plat_file_pread(f, b, (uint32_t)(size - (int64_t)from), from);
+        if (got > 0) {
+            b[got] = 0;
+            for (int64_t i = 0; i < got; i++) if (!b[i]) b[i] = ' ';
+            normal = strstr(b, "frametime: exit") != NULL;
+        }
+    }
+    free(b);
+    plat_file_close(f);
+    return normal;
+}
+
+static int os_events_of(const char *log, char *out, size_t size, int64_t *started, int64_t *written) {
+    if (log_ended_normally(log) != 0 || !plat_file_times(log, started, written) || !*started) return -1;
+    char exe[PLAT_PATH_MAX * 3];
+    const char *name = "";
+    if (plat_exe_path(exe, sizeof exe)) {
+        char *cut = plat_last_sep(exe), *f = strrchr(exe, '/');
+        name = f > cut ? f + 1 : cut ? cut + 1 : exe;
+    }
+    return plat_os_events(*started - 60, name, out, size, 24);
+}
+
+static void os_events_line_out(const char *text) {   // each line of the events' text into the log
+    const char *s = text;
+    while (*s) {
+        const char *e = strchr(s, '\n');
+        size_t l = e ? (size_t)(e - s) : strlen(s);
+        rt_log("report:   %.*s", (int)l, s);
+        s += l + (e != NULL);
+    }
+}
+
+static void last_run_os_events(void *arg) {
+    char *log = arg, *text = malloc(32 * 1024);
+    int64_t started = 0, written = 0;
+    int n = text ? os_events_of(log, text, 32 * 1024, &started, &written) : -1;
+    if (n >= 0) {
+        char when[40];
+        utc_text(started, when, sizeof when);
+        rt_log("report: the previous run (%s, started %s UTC, last written %lld s later) ended without a word in its log: "
+               "%d event%s Windows recorded since it started%s", log, when, (long long)(written - started), n,
+               n == 1 ? "" : "s", n ? ":" : " (none: ended from outside, by the power, or Windows kept nothing)");
+        if (n) os_events_line_out(text);
+    }
+    free(text);
+    free(log);
+}
+
+// At a start (main.c, beside report_last_run_failed): the run before, followed up on a thread of its own so that the
+// start does not wait for the event logs.
+void report_last_run_os_events(void) {
+    char dir[PLAT_PATH_MAX * 3];
+    if (!game_folder(dir, sizeof dir)) return;
+    char *p = malloc(PLAT_PATH_MAX * 3 + 64);
+    if (!p) return;
+    snprintf(p, PLAT_PATH_MAX * 3 + 64, "%s/logs/" RT_FILE_STEM ".1.log", dir);
+    if (log_ended_normally(p) != 0 || !plat_thread_spawn(last_run_os_events, p, "os events", 0)) free(p);
+}
+
 static int lost_device = -1;   // report_last_run_failed: the previous run's log says its graphics device was lost
 
 int report_last_run_lost_device(void) {
     if (lost_device < 0) report_last_run_failed();
     return lost_device > 0;
+}
+
+// Whether the log at path says its run's graphics device was lost (the last 256 KiB of it).
+static int log_says_lost(const char *path) {
+    PlatFile *f = plat_file_open(path);
+    if (!f) return 0;
+    int64_t size = plat_file_size(path);
+    enum { TAIL = 256 * 1024 };
+    char *b = malloc(TAIL + 1);
+    int lost = 0;
+    if (b && size > 0) {
+        uint64_t from = size > TAIL ? (uint64_t)size - TAIL : 0;
+        int64_t got = plat_file_pread(f, b, (uint32_t)(size - (int64_t)from), from);
+        if (got > 0) {
+            b[got] = 0;
+            for (int64_t i = 0; i < got; i++) if (!b[i]) b[i] = ' ';
+            lost = strstr(b, "vk: device lost") != NULL || strstr(b, "the device is lost") != NULL || strstr(b, "failed (-4") != NULL;
+        }
+    }
+    free(b);
+    plat_file_close(f);
+    return lost;
+}
+
+// Which of the runs before this one lost the graphics device: 1 the previous run (logs/rekarina.1.log), 2 the one
+// before it, up to `runs` back; 0 none. A player whose device is lost now and then has clean runs in between: the marks
+// a lost device asks for (vk_crumbs.c marks_after_loss) were on only in the run right after a loss, so a loss two runs
+// later came without them (an RX 6800, 2026-11-26: four losses, the one run with the marks ended cleanly).
+int report_recent_run_lost_device(int runs) {
+    if (report_last_run_lost_device()) return 1;
+    char dir[PLAT_PATH_MAX * 3], p[PLAT_PATH_MAX * 3 + 64];
+    if (!game_folder(dir, sizeof dir)) return 0;
+    for (int i = 2; i <= runs; i++) {
+        snprintf(p, sizeof p, "%s/logs/" RT_FILE_STEM ".%d.log", dir, i);
+        if (log_says_lost(p)) return i;
+    }
+    return 0;
 }
 
 int report_last_run_failed(void) {

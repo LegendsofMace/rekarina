@@ -60,6 +60,8 @@ static void frame_blit_done(void *arg) {
     uint64_t g = gfx_blit_gpu_ns(frame);   // the GPU's own end of the blit; 0: unknown (REKARINA_FRAME_CLOCK=seen, no query)
     uint64_t fl = __atomic_load_n(&flip_at[frame % 16], __ATOMIC_ACQUIRE);
     perf_shown(frame, (g ? g : now) > fl ? (g ? g : now) : fl);
+    void nvn_frame_ready(uint64_t frame, uint64_t ns);   // nvn_api_obj.c: the held present's anchor
+    nvn_frame_ready(frame, g ? g : now);
     if (__builtin_expect(pacelog_on(), 0)) {   // DEBUG-PACELOG
         pacelog_mark(PL_GPU, frame, now);
         if (g) pacelog_mark(PL_GTS, frame, g);
@@ -130,6 +132,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     vk_mvsurvey_frame();
     vk_mvprev_frame();
     vk_mem_census(frame);
+    gfx_shader_code_release();   // once a frame, at the present: this thread holds no shader code pointer here
     if (vk_dump_armed) vk_dump_present(frame);
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
     const VkTexImage *img = vk_texture_get(t);
@@ -204,6 +207,7 @@ typedef struct {
     int flush;           // RI_SUBMIT: gfx_sync_fence's empty submission (vk_replay_flush_held): held rests are recorded
     const void *queue;   // RI_SUBMIT: the game's queue (vk_exec.c holds a submission per queue)
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
+    void *cap;          // RI_SUBMIT: its uniform copies, taken at the submit call (REKARINA_ASYNC_CAPTURE)
 } ReplayItem;
 #define RQ_CAP 8192   // a frame queues a few submits, 1 present and a few hundred registrations and releases; a scene
                       // load registers thousands of textures at once
@@ -219,6 +223,8 @@ static ReplayItem rq[RQ_CAP];
 static int rq_head, rq_n, r_busy, r_started;
 static uint64_t r_presents_queued, r_presents_done, r_submit_done, game_frames;
 static uint64_t r_seq_queued, r_seq_captured, r_seq_cur;   // rl: submissions queued / with their copies taken / being replayed
+static uint64_t n_captured;   // rl: submissions whose copies the submit call took (REKARINA_ASYNC_CAPTURE)
+static uint64_t r_last_queued_no;   // rl: the submit number of the newest game submission queued
 static _Thread_local int on_replay_thread;
 // Under rl: calls, calls that waited and the time waited per cause, since the last replay_log line and over the run.
 static uint64_t dr_calls[DR_N], dr_waits[DR_N], dr_ns[DR_N], dr_tcalls[DR_N], dr_twaits[DR_N], dr_tns[DR_N];
@@ -243,6 +249,43 @@ int vk_replay_async(void) {
 // The front end's view (nvn_api_core.c, nvn_api_cmd.c): replay is asynchronous only on this back end.
 int gfx_replay_async(void) { return gfx_backend() == &gfx_vulkan_backend && vk_replay_async(); }
 
+// REKARINA_ASYNC_CAPTURE (with the asynchronous replay; 0, the default: as before): the game's submit call waits for the
+// CPU's signals its submission's commands wait on (vk_exec_prewait) and takes the submission's uniform copies itself
+// (vk_usnap_capture), and returns without the handshake below. The replay thread then records the submission from
+// those copies while the game goes on with its frame: the game's work after a present no longer waits for the replay
+// of the frame before (the critical-path recorder, 2026-11-28: 2.9 ms of the Market's 9.6 ms frame were the game's
+// threads after the replay). While DLSS's camera jitter runs (vk_dlaa_scene_jitter_live) a submission keeps the
+// handshake: the jitter reads the replay's state. The mirrors' batched pre-snapshot stays the replay thread's: it
+// only queries write watches ahead of the accesses, which copy what they find when the replay records them.
+// Measured 2026-11-28 (1440p base, RTX 5070, Ryzen 7 9700X; and the process on four cores at 1080p): the same frame
+// rate as without (the Market 94.4 against 94.9 fps, four cores 60.7 against 62.0) and no flashes. The replay leaves
+// the Market's critical path (6.75 to 1.0 ms of the frame) and the game's own job chain becomes it: 7.9 ms of its
+// threads' work, each of them 15-25 % slower beside the replay, plus 1.6 ms of their wakes and polling sleeps. Off by
+// default until that chain is shorter.
+//
+// nvn_api_core.c nvnQueueSubmitCommands, before its submit lock: the submission's waits for words the CPU signals are
+// waited for here (vk_exec_prewait), as the synchronous replay does at its start, so the copies vk_be_submit takes
+// hold what the CPU wrote before each signal. Outside the lock: a thread that signals may itself be submitting, and
+// waiting under the lock made such a wait run out (100 ms) now and then. Handles that are not live recordings are
+// left to the front end's own check.
+int vk_replay_capture_early(void);
+void gfx_submit_prewait(const uint64_t *handles, int n) {
+    if (n <= 0 || !vk_replay_capture_early() || vk_dlaa_scene_jitter_live()) return;
+    for (int i = 0; i < n; i++)
+        if (!handles[i] || !nvn_handle_live(handles[i])) return;
+    vk_exec_prewait(handles, n);
+}
+
+int vk_replay_capture_early(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = vk_replay_async() && rt_knob("ASYNC_CAPTURE", "0") != 0;
+        if (vk_replay_async()) rt_log("vk: replay: a submission's uniform copies are taken %s (REKARINA_ASYNC_CAPTURE=%d)",
+                                      on ? "at the submit call" : "by the replay thread", on);
+    }
+    return on;
+}
+
 // The newest submit number (nvn_submit_count) whose replay is done: recording copies it used may be freed.
 uint64_t gfx_replayed_submits(void) {
     if (!gfx_replay_async()) {   // synchronous: all but a held submission's rest (vk_exec.c "Queues interleaved")
@@ -252,8 +295,14 @@ uint64_t gfx_replayed_submits(void) {
     plat_mutex_lock_shared(&rl);
     uint64_t v = r_submit_done;
     plat_mutex_unlock_shared(&rl);
-    return v;
+    // a held rest is recorded later from its submission's copies (vk_exec.c "Queues interleaved"), as above
+    uint64_t h = vk_exec_held_submit();
+    return h && h - 1 < v ? h - 1 : v;
 }
+
+// The replay thread: the number of the submission it records (vk_exec.c stamps held rests with it).
+static uint64_t r_cur_submit;
+uint64_t vk_replay_cur_submit(void) { return __atomic_load_n(&r_cur_submit, __ATOMIC_RELAXED); }
 
 static uint64_t submit_sync(const uint64_t *handles, int n) {
     vk_sync_start();
@@ -310,7 +359,10 @@ static void replay_main(void *arg) {
         } else if (it.kind == RI_SUBMIT) {
             nvn_submit_queue = it.queue;
             if (it.flush) vk_exec_flush_req(1);
+            __atomic_store_n(&r_cur_submit, it.submit_no, __ATOMIC_RELAXED);
+            if (it.cap) vk_exec_capture_set(it.cap);
             uint64_t f = submit_sync(it.h, it.n);
+            if (it.cap) vk_usnap_capture_free(vk_exec_capture_left(), f);   // recorded nothing: not taken
             if (it.flush) vk_exec_flush_req(0);
             nvn_submit_queue = NULL;
             if (f != it.value)
@@ -328,7 +380,7 @@ static void replay_main(void *arg) {
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
         }
         plat_mutex_lock(&rl);
-        if (it.kind == RI_SUBMIT) r_submit_done = it.submit_no;
+        if (it.kind == RI_SUBMIT && it.submit_no > r_submit_done) r_submit_done = it.submit_no;
         else if (it.kind == RI_PRESENT) r_presents_done++;
         r_busy = 0;
         plat_cond_broadcast(&rcv);
@@ -378,6 +430,14 @@ static uint64_t replay_enqueue(ReplayItem *it) {
     // a release or a registration signals nothing
     it->value = it->kind == RI_SUBMIT || it->kind == RI_PRESENT ? vk_sync_reserve() : 0;
     if (it->kind == RI_SUBMIT) it->seq = ++r_seq_queued;
+    // An empty submission of gfx_sync_fence (vk_replay_flush_held) is queued from a thread that waits, outside the
+    // front end's submit lock: its nvn_submit_count can already name a game submission that is prepared but not
+    // queued yet, and replaying the empty one first then said that submission was replayed: the game freed its
+    // recording copies (gfx_replayed_submits) before the replay read them. It takes the newest queued number instead.
+    if (it->kind == RI_SUBMIT) {
+        if (it->flush || !it->n) it->submit_no = r_last_queued_no;
+        else r_last_queued_no = it->submit_no;
+    }
     rq[(rq_head + rq_n) % RQ_CAP] = *it;
     rq_n++;
     plat_cond_broadcast(&rcv);
@@ -580,6 +640,15 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
         it.h = malloc(sizeof *it.h * (size_t)n);
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");
         memcpy(it.h, handles, sizeof *it.h * (size_t)n);
+    }
+    if (n > 0 && vk_replay_capture_early() && !vk_dlaa_scene_jitter_live()) {
+        // gfx_submit_prewait waited for the CPU's signals before the front end's submit lock
+        it.cap = vk_usnap_capture(handles, n);
+        uint64_t v = replay_enqueue(&it);
+        plat_mutex_lock(&rl);
+        n_captured++;
+        plat_mutex_unlock(&rl);
+        return v;
     }
     uint64_t value = replay_enqueue(&it);
     // The handshake (top of this section): until the replay thread has taken the submission's copies, at most

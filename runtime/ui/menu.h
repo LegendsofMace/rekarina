@@ -42,6 +42,12 @@ void menu_event_mouse_pos(float x, float y);
 void menu_event_mouse_button(int button, int down);   // 0 left, 1 right, 2 middle
 void menu_event_wheel(float dx, float dy);
 void menu_event_focus(int focused);
+// A mouse button pressed on the window while it was inactive (Windows: WM_MOUSEACTIVATE): that press brings the window to
+// the front and is not passed to the menu (window thread).
+void menu_event_activating_press(void);
+// The window gained (1) or lost (0) the focus (gfx_present.c gfx_window_focus_changed, any thread). A mouse button
+// pressed while the focus is away or within half a second after it came back is not passed to the menu, nor its release.
+void menu_window_focus(int in);
 
 // ---- the overlay, drawn into the swapchain image after the game image (gfx_present.c, present lock held)
 typedef struct {

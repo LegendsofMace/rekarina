@@ -21,6 +21,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "hw_policy.h"
 #include "vk.h"
 #include "vk_dlaa.h"
 #include "vk_dlssg.h"
@@ -51,6 +52,11 @@ static struct {
     uint32_t started;      // the last frame vk_dlssg_frame_start started
     uint64_t hosted_ns;    // kern_now_ns after the last host present
     PFN_nx2sl_shutdown shutdown;
+    PFN_nx2sl_multiplier multiplier;   // version 5 (NULL before: one generated frame)
+    PFN_nx2sl_caps caps;
+    int max_frames, dynamic_ok;        // the card's (vk_dlssg_device_ready); 1 and 0 without a version 5 library
+    volatile int generating;           // the last frame went out with generation on (vk_dlssg_frame)
+    volatile int mult;                 // the multiplier in use: 2, 3 or 4
     PFN_vkCreateSwapchainKHR create_sc;
     PFN_vkDestroySwapchainKHR destroy_sc;
     PFN_vkGetSwapchainImagesKHR images;
@@ -132,6 +138,10 @@ int vk_dlssg_early(void) {
     S.reflex = (PFN_nx2sl_reflex)(void *)GetProcAddress(m, "nx2sl_reflex");
     int v = ver ? ver() : 0;
     S.retains = v >= 4;
+    if (v >= 5) {
+        S.multiplier = (PFN_nx2sl_multiplier)(void *)GetProcAddress(m, "nx2sl_multiplier");
+        S.caps = (PFN_nx2sl_caps)(void *)GetProcAddress(m, "nx2sl_caps");
+    }
     if (v < NX2SL_VERSION_OLDEST || v > NX2SL_VERSION || !S.init || !S.gipa || !S.gdpa || !S.available || !S.frame ||
         !S.marker || !S.sleep || !S.submit_end || !S.shown || !S.reflex) {
         rt_log("dlssg: " RT_FILE_STEM "_dlssg.dll is from another build: DLSS Frame Generation off");
@@ -224,23 +234,62 @@ void vk_dlssg_device_ready(VkDevice dev) {
     rt_log("dlssg: %s", S.active ? "DLSS Frame Generation on the swapchain" : "the swapchain hooks are missing: off");
     if (!S.active) S.why = "Streamline's swapchain hooks are missing";
     if (S.active) S.reflex(reflex_mode());
+    S.max_frames = 1, S.dynamic_ok = 0;
+    if (S.active && (!S.caps || !S.caps(&S.max_frames, &S.dynamic_ok))) S.max_frames = 1, S.dynamic_ok = 0;
+}
+
+// REKARINA_FRAMEGEN_MULT (live; the menu's multiplier row): 2, 3 or 4 frames shown for each the game draws. 3 and 4
+// where the card runs them (RTX 50: nx2sl_caps); a setting the card lacks takes the nearest it has. The game's own
+// frames are then held to the limit divided by the multiplier (frame_rate.c frame_step_cap_ns), so the limit counts the
+// frames on the screen. There is no automatic choice (the owner, 2026-11-24: players set the count themselves): an
+// "auto" left in a settings file is 2x. Streamline's dynamic mode stays reachable in the library (nx2_sl.cpp
+// nx2sl_multiplier) and is not asked for.
+static int mult_wanted(void) {
+    static unsigned seen;
+    static int set = -1, said = -1;   // the setting as read: 2..4
+    unsigned v = cfg_version();
+    if (set < 0 || v != seen) {
+        seen = v;
+        const char *s = cfg_value("REKARINA_FRAMEGEN_MULT");
+        set = s && *s ? atoi(s) : 2;
+        if (set < 2 || set > 4) set = 2;
+    }
+    int most = S.max_frames + 1 < 4 ? S.max_frames + 1 : 4, w = set > most ? most : set;
+    if (w != said)
+        rt_log("dlssg: multiplier %s%s", w == 2 ? "2x" : w == 3 ? "3x" : "4x", w != set ? " (the nearest this card runs)" : "");
+    said = w;
+    return w;
+}
+
+int vk_dlssg_generating(void) { return S.active && __atomic_load_n(&S.generating, __ATOMIC_RELAXED); }
+
+// The game's frames per frame on the screen while DLSS generates: the multiplier.
+int vk_dlssg_divisor(void) {
+    int m = __atomic_load_n(&S.mult, __ATOMIC_RELAXED);
+    return m >= 2 ? m : 2;
+}
+
+// For the menu's row: the most frames the card shows per drawn one (2 to 4; 0 while DLSS-G is not running).
+int vk_dlssg_mult_caps(void) {
+    if (!S.active) return 0;
+    return S.max_frames + 1 > 4 ? 4 : S.max_frames + 1;
 }
 
 int vk_dlssg_active(void) { return S.active; }
 
 // The menu's frame generation row: whether DLSS Frame Generation can run here. Streamline's own answer when it was
-// loaded at start; else an NVIDIA card of the RTX 40 or 50 series (Ada and later: the generation's optical flow runs
-// there; a Turing Quadro RTX 4000 is not one) with our library and Streamline's beside the game. 0 with *why.
+// loaded at start; else an NVIDIA RTX card from the RTX 20 series on (hw_policy.c rtx_fg: Turing and Ampere only where
+// the player's setup lets NVIDIA's runtime run there; a Quadro RTX 4000 is not one) with our library and
+// Streamline's beside the game. 0 with *why.
 int vk_dlssg_offered(const char **why) {
     if (test_unavailable() || (S.loaded > 0 && !S.avail)) {
-        *why = "DLSS frame generation needs an RTX 40 or 50 card";
+        *why = "NVIDIA's runtime does not run DLSS frame generation on this card";
         return 0;
     }
     if (S.loaded > 0) return 1;
     const VkCtx *c = vk_ctx();
     const char *name = c ? c->props.deviceName : "";
-    int rtx = c && c->props.vendorID == 0x10de && !strstr(name, "Quadro") &&
-              (strstr(name, "RTX 40") || strstr(name, "RTX 50") || strstr(name, "Ada") || strstr(name, "RTX PRO"));
+    int rtx = c && hw_pol.rtx_fg;
     if (!rtx) {
         *why = "DLSS frame generation needs an RTX 40 or 50 card";
         return 0;
@@ -343,6 +392,14 @@ void vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImage
     was_on = on;
     static uint64_t generating;
     if (on) fg_guard_running(++generating);
+    __atomic_store_n(&S.generating, on, __ATOMIC_RELAXED);
+    if (S.multiplier) {   // the multiplier asked (version 5): the library hands it on when it changes
+        int m = mult_wanted();
+        __atomic_store_n(&S.mult, m, __ATOMIC_RELAXED);
+        S.multiplier(m - 1, 0, 0.0f);   // generated frames per drawn one; never the dynamic mode (mult_wanted)
+    } else {
+        __atomic_store_n(&S.mult, 2, __ATOMIC_RELAXED);
+    }
     Nx2SlImage zd = {d.image, dv, d.format, d.width, d.height, VK_IMAGE_LAYOUT_GENERAL,
                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT};
     Nx2SlImage zm = {m.image, mvv, m.format, m.width, m.height, VK_IMAGE_LAYOUT_GENERAL,

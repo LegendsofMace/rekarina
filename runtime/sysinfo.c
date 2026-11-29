@@ -62,7 +62,11 @@ int sysinfo_text(char *buf, size_t n) {
     buf[0] = 0;
     char s[256];
     put(&o, RT_PORT_NAME " system info\n");
-    put(&o, "OS: %s\n", plat_os_version(s, sizeof s) ? s : "unknown");
+    {
+        int hs = plat_gpu_scheduling();
+        put(&o, "OS: %s%s\n", plat_os_version(s, sizeof s) ? s : "unknown",
+            hs > 0 ? ", hardware-accelerated GPU scheduling on" : hs == 0 ? ", hardware-accelerated GPU scheduling off" : "");
+    }
     sysinfo_cpu_name(s, sizeof s);
     uint32_t slow = 0, fast = plat_cpu_fast(&slow);
     if (slow) put(&o, "CPU: %s, %u logical processors (%u on fast cores, %u on slower ones)\n", s[0] ? s : "unknown",

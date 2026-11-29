@@ -141,8 +141,10 @@ void gfx_window_mark_dirty(void) { plat_xchg32(&g_dirty, 1); }
 // tells whether an alt-tab or an overlay came before the hang or followed it.
 void gfx_window_focus_changed(int in) {
     plat_xchg32(&g_focused, in);
+    menu_window_focus(in);                     // the click that brings the window back does not reach the menu
     oe_set_focus(in);                          // pinned to 1 by REKARINA_ASSUME_FOCUS inside
     oe_push_message(OE_MSG_FOCUS_STATE_CHANGED);
+    kern_pause_set(KERN_PAUSE_BG, !in && cfg_bool("REKARINA_BG_PAUSE"));   // Pause in the background (kernel.c)
     plat_inc32(&g_focus_msgs);
     struct tm t;
     plat_local_time(&t);
@@ -157,6 +159,7 @@ void gfx_window_focus_changed(int in) {
 void gfx_window_closed(void) {
     int restart = plat_cas32(&g_restart, 0, 0) != 0;
     rt_log("gfx: window closed; %s", restart ? "restarting" : "exiting");
+    rt_exit_guard(restart ? "the window closed for a restart" : "the window closed");
     menu_settings_flush();   // a setting changed just before "Quit game" or the close button
     fs_save_flush();
     vk_pipeline_save();
@@ -324,6 +327,7 @@ static void window_settings_live(void) {
     if (started && v == seen) return;
     seen = v;
     res_fov_live();
+    oot_options_live();   // OoT: text speed and the stick camera speed (oot_options.c)
     const char *e = cfg_value("REKARINA_VK_PRESENT");
     if (!started || strncmp(e, present, sizeof present - 1)) {
         snprintf(present, sizeof present, "%s", e);
@@ -346,10 +350,11 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(pd, g_surface, &n, m);
     VkPresentModeKHR got = VK_PRESENT_MODE_FIFO_KHR;
-    int relaxed = 0, immediate = 0;
+    int relaxed = 0, immediate = 0, mailbox = 0;
     for (uint32_t i = 0; i < n; i++) {
         if (m[i] == want) got = want;
         relaxed |= m[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR, immediate |= m[i] == VK_PRESENT_MODE_IMMEDIATE_KHR;
+        mailbox |= m[i] == VK_PRESENT_MODE_MAILBOX_KHR;
     }
     // Mailbox missing (several AMD drivers): plain FIFO holds a frame that misses a refresh to the next one, and the game
     // drops to half the refresh at every slow frame. Relaxed FIFO shows a late frame at once and waits otherwise.
@@ -360,7 +365,10 @@ static VkPresentModeKHR pick_present_mode(VkPhysicalDevice pd) {
     static int logged = -1;   // the mode last logged: a change from the menu shows in the log
     if ((int)got != logged) {
         logged = (int)got;
-        rt_log("gfx: present mode %s (REKARINA_VK_PRESENT=%s)", name, e);
+        // the menu calls relaxed FIFO VSync too; the log tells them apart (a late frame is shown at once with relaxed)
+        rt_log("gfx: present mode %s (REKARINA_VK_PRESENT=%s; the driver offers mailbox %s, relaxed fifo %s, immediate %s)",
+               got == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? "fifo relaxed" : name, e, mailbox ? "yes" : "no",
+               relaxed ? "yes" : "no", immediate ? "yes" : "no");
     }
     return got;
 }
@@ -486,7 +494,15 @@ int gfx_surface_hdr10(void) {
 __attribute__((weak)) int gfx_display_hdr(void) { return -1; }   // gfx_window_win.c asks Windows
 
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
+static int create_swapchain_(void);
+// The swap chain is made while no pipeline is (vk_device.c, the build gate).
 static int create_swapchain(void) {
+    vk_build_gate_close("the swap chain");
+    int r = create_swapchain_();
+    vk_build_gate_open();
+    return r;
+}
+static int create_swapchain_(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
     VkCtx *c = vk_ctx();
     // From here a resize (the window thread, gfx_window_mark_dirty) writes 1 over the 2, and the end clears the mark
@@ -631,6 +647,7 @@ static int create_swapchain(void) {
     } else {
         vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
     }
+    for (uint32_t i = 0; i < g_sc_n; i++) vk_uc_adopt((uint64_t)(uintptr_t)g_sc_img[i]);   // REKARINA_USE_CHECK
     VkSemaphoreCreateInfo semi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (uint32_t i = 0; i < g_sc_n; i++) {
         vkCreateSemaphore(c->device, &semi, NULL, &g_render_done[i]);
@@ -723,7 +740,7 @@ static int ensure_thumbs(void) {
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                 .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
         if (vmaCreateImage(c->vma, &ci, &ai, &g_th_img, &g_th_img_alloc, NULL) != VK_SUCCESS) {
             g_th_img = VK_NULL_HANDLE;
             g_th_failed = 1;
@@ -1056,8 +1073,16 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 // sampled at each of the game's presents (the performance overlay shows it beside the game's own rate).
 static volatile double g_out_fps;
 static void output_rate(void) {
-    static uint64_t t0, n0;
+    static uint64_t t0, n0, est;
     uint64_t n = vk_dlssg_active() ? vk_dlssg_shown() : vk_fg_presents(g_sc), t = plat_now_ns();
+    if (vk_dlssg_active()) {
+        // The library's count of frames shown is NVIDIA's own on RTX 40 and 50; the community mod for RTX 20 and 30
+        // reports it unevenly (some presents count none), so the overlay fell back to the drawn rate and its FG mark
+        // came and went (a tester's RTX 3060 Laptop: 30 shown where the screen had 60, 2026-11-29). Each present counts
+        // here as the multiplier while generation is on and as one frame while it is off, and the larger count is used.
+        est += vk_dlssg_generating() ? (uint64_t)vk_dlssg_divisor() : 1;
+        if (est > n) n = est;
+    }
     if (!n) { g_out_fps = 0, t0 = 0; return; }
     if (!t0 || n < n0) { t0 = t, n0 = n; return; }
     if (t - t0 >= 500000000ull) g_out_fps = (double)(n - n0) * 1e9 / (double)(t - t0), t0 = t, n0 = n;
@@ -1133,7 +1158,7 @@ static VkImage hudless_record(VkCommandBuffer cb, unsigned slot, int w, int h, c
                                 .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
                                 .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
-        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
         if (vmaCreateImage(c->vma, &ii, &ai, &g_hl, &g_hl_mem, NULL) != VK_SUCCESS) return g_hl = VK_NULL_HANDLE;
         VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_hl,
                                     .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = g_sc_fmt,
@@ -1257,18 +1282,85 @@ uint64_t gfx_blit_gpu_ns(uint64_t frame) {   // the completion thread
     return t > 0 && t <= now ? (uint64_t)t : 0;
 }
 
+// ---- the swapchain image, waited for on the CPU (REKARINA_PRESENT_FENCE)
+// AMD's Windows driver returns from an acquire at once and leaves the wait for the image to the acquire's semaphore,
+// which the present's copy waits on in the game's own queue (c->gfx_queue). A window the system stops presenting
+// (Alt+Tab away from a borderless fullscreen window) then holds that queue, and every submission of the game's work
+// queued behind it, until the image comes back. A player's Radeon 8060S lost the device right after the window got the
+// focus back from 2 s away (2026-11-23, with FSR frame generation on); a GPU queue held that long is what Windows'
+// timeout detection ends as a hang. With REKARINA_PRESENT_FENCE=1 the acquire signals a fence instead, the CPU waits up
+// to 250 ms for it before the copy is recorded, and the submission waits for nothing: an image not back in time is
+// held, the frame is not shown, and the next present looks at the same image again without a second acquire. The
+// same class on NVIDIA: of 123 players' logs with a lost device, five on RTX 4050 laptops lost it two or three lines
+// after "window lost the focus" (2026-11-26). On by default since then: on the RTX 5070 at 1440p it costs nothing we
+// can measure (an ABBA of the field and the Market: 100.4 / 101.0 against 100.9 / 100.5 fps in the field, 1 % low the
+// same; the Market within its run-to-run spread), and a tour with the focus lost and regained 16 times ran through.
+// REKARINA_PRESENT_FENCE=0: the semaphore, as before. The ReLink project made the same change for the same report
+// (gpu/vk/vk_replay.cpp present_one, GPL-3.0, read for what it does). DLSS Frame Generation (NVIDIA only) keeps the
+// semaphore.
+static VkFence g_acq_fence;
+static struct { int held; uint32_t idx; VkSwapchainKHR sc; } g_held;
+
+static int present_fence_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_env("REKARINA_PRESENT_FENCE");
+        on = !(e && *e == '0');
+        rt_log(on ? "gfx: the swapchain image is waited for on the CPU, with a fence (REKARINA_PRESENT_FENCE=0: the semaphore)"
+                  : "gfx: the swapchain image is waited for by the present's submission (REKARINA_PRESENT_FENCE=0)");
+    }
+    return on && !vk_dlssg_active();
+}
+
+// g_pl held. The image for this present into *idx; *sem_wait: the submission waits on g_acquire[slot] (the
+// semaphore form). VK_NOT_READY: the image is not back yet (held): the frame is not shown.
+static VkResult acquire_image(VkCtx *c, unsigned slot, uint32_t *idx, int *sem_wait) {
+    *sem_wait = !present_fence_on();
+    if (*sem_wait)
+        return vk_dlssg_active() ? vk_dlssg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], idx)
+             : vk_fg_swapchain() ? vk_fg_acquire(g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, idx)
+                                 : vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, idx);
+    static int told_held, told_back;
+    if (g_held.held && g_held.sc != g_sc) {   // its swapchain is gone: the fence may never be signalled now, so a new one
+        g_held.held = 0;
+        if (vkGetFenceStatus(c->device, g_acq_fence) != VK_SUCCESS) g_acq_fence = VK_NULL_HANDLE;   // (left as it is)
+        else vkResetFences(c->device, 1, &g_acq_fence);
+    }
+    if (!g_acq_fence) {
+        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        if (vkCreateFence(c->device, &fi, NULL, &g_acq_fence) != VK_SUCCESS) return VK_NOT_READY;
+    }
+    int was_held = g_held.held;
+    VkResult r = VK_SUCCESS;
+    if (was_held) *idx = g_held.idx;
+    else r = vk_fg_swapchain() ? vk_fg_acquire(g_sc, 1000000000ull, VK_NULL_HANDLE, g_acq_fence, idx)
+                               : vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, VK_NULL_HANDLE, g_acq_fence, idx);
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return r;
+    if (vkWaitForFences(c->device, 1, &g_acq_fence, VK_TRUE, was_held ? 0 : 250000000ull) != VK_SUCCESS) {
+        if (!was_held && told_held++ < 16)
+            rt_log("gfx: the window's image was not given back in 250 ms (the window hidden?): frames are not shown until it is");
+        g_held.held = 1, g_held.idx = *idx, g_held.sc = g_sc;
+        return VK_NOT_READY;
+    }
+    vkResetFences(c->device, 1, &g_acq_fence);
+    if (was_held && told_back++ < 16) rt_log("gfx: the window's image was given back: frames are shown again");
+    g_held.held = 0;
+    return r;
+}
+
 static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer) {
     int general = layout == VK_IMAGE_LAYOUT_GENERAL;
-    {   // DEBUG-FOCUS: REKARINA_TEST_FOCUS=<frame>,<frame>: the window "loses" the focus at the first frame and gains it at
-        // the second (gfx_window_focus_changed), as an alt-tab would, for a script to repeat
-        static long lose = -2, gain;
+    {   // DEBUG-FOCUS: REKARINA_TEST_FOCUS=<frame>,<frame>[,<period>]: the window "loses" the focus at the first frame and
+        // gains it at the second (gfx_window_focus_changed), as an alt-tab would, for a script to repeat; with a period,
+        // again every period frames after both (a run that switches away and back many times)
+        static long lose = -2, gain, period;
         if (lose == -2) {
-            const char *e = cfg_get("REKARINA_TEST_FOCUS"), *c = e ? strchr(e, ',') : NULL;
-            lose = e && *e ? atol(e) : -1, gain = c ? atol(c + 1) : -1;
+            const char *e = cfg_get("REKARINA_TEST_FOCUS"), *c = e ? strchr(e, ',') : NULL, *p = c ? strchr(c + 1, ',') : NULL;
+            lose = e && *e ? atol(e) : -1, gain = c ? atol(c + 1) : -1, period = p ? atol(p + 1) : 0;
         }
         long f = (long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-        if (lose >= 0 && f == lose) gfx_window_focus_changed(0);
-        if (gain >= 0 && f == gain) gfx_window_focus_changed(1);
+        if (lose >= 0 && f >= lose && (period > 0 ? (f - lose) % period == 0 : f == lose)) gfx_window_focus_changed(0);
+        if (gain >= 0 && f >= gain && (period > 0 ? (f - gain) % period == 0 : f == gain)) gfx_window_focus_changed(1);
     }
     {   // DEBUG-RESIZE: REKARINA_TEST_RESIZE=<frame>:<w>x<h>[,<frame>:<w>x<h>...]: at those presented frames the window's
         // drawable area becomes w x h, as a drag of its border or the fullscreen switch at start would make it, and the
@@ -1324,15 +1416,12 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         goto out;
     }
     uint32_t idx = 0;
-    VkResult r = vk_dlssg_active() ? vk_dlssg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], &idx)
-               : vk_fg_swapchain() ? vk_fg_acquire(g_sc, 1000000000ull, g_acquire[slot], &idx)
-                                : vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+    int sem_wait;
+    VkResult r = acquire_image(c, slot, &idx, &sem_wait);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         plat_xchg32(&g_dirty, 1);
         if (!create_swapchain()) goto out;
-        r = vk_dlssg_active() ? vk_dlssg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], &idx)
-          : vk_fg_swapchain() ? vk_fg_acquire(g_sc, 1000000000ull, g_acquire[slot], &idx)
-                           : vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+        r = acquire_image(c, slot, &idx, &sem_wait);
     }
     vk_device_fault_report(r);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;     // lost, not ready: skip the frame
@@ -1515,11 +1604,12 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     vkEndCommandBuffer(cb);
 
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
-                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};   // (not with REKARINA_PRESENT_FENCE)
     VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
                                  .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = sem_wait ? 1u : 0u,
+                        .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
     vk_queue_lock();
@@ -1617,8 +1707,10 @@ void gfx_window_start(void) {
         if (!vk_init()) rt_fatal("gfx: no usable Vulkan device (see the vk: lines above)");
         VkCtx *c = vk_ctx();
         static int opened;
+        vk_build_gate_close("the window");   // made while no pipeline is (vk_device.c, the build gate)
         if (!opened && !(opened = wsys_open())) rt_fatal("gfx: window creation failed");
         g_surface = wsys_surface(c->instance);
+        vk_build_gate_open();
         if (!g_surface) rt_fatal("gfx: no Vulkan surface for the window");
 
         VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -1665,15 +1757,12 @@ void gfx_present_prep_frame(void) {
     if (vkWaitForFences(c->device, 1, &g_fence[slot], VK_TRUE, 5000000000ull) != VK_SUCCESS) goto out;
     uint32_t idx = 0;
     // as present_image: a frame generation swapchain (set at its start from the settings) hands out its own images
-    VkResult r = vk_dlssg_active() ? vk_dlssg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], &idx)
-               : vk_fg_swapchain() ? vk_fg_acquire(g_sc, 1000000000ull, g_acquire[slot], &idx)
-                                : vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+    int sem_wait;
+    VkResult r = acquire_image(c, slot, &idx, &sem_wait);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         plat_xchg32(&g_dirty, 1);
         if (!create_swapchain()) goto out;
-        r = vk_dlssg_active() ? vk_dlssg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], &idx)
-          : vk_fg_swapchain() ? vk_fg_acquire(g_sc, 1000000000ull, g_acquire[slot], &idx)
-                           : vkAcquireNextImageKHR(c->device, g_sc, 1000000000ull, g_acquire[slot], VK_NULL_HANDLE, &idx);
+        r = acquire_image(c, slot, &idx, &sem_wait);
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) goto out;
     if (r == VK_SUBOPTIMAL_KHR) plat_xchg32(&g_dirty, 1);
@@ -1700,7 +1789,7 @@ void gfx_present_prep_frame(void) {
     VkImage dst = g_sc_img[idx];
     sync_barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
                  VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    VkClearColorValue bg = {.float32 = {0.035f, 0.024f, 0.016f, 1}};   // the panel's surround, darker than its plate
+    VkClearColorValue bg = {.float32 = {0.024f, 0.031f, 0.027f, 1}};   // the 2.0 look's near-black green, under the panel's ground
     VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     vkCmdClearColorImage(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &bg, 1, &all);
     VkImageLayout last = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -1740,11 +1829,12 @@ void gfx_present_prep_frame(void) {
     sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(cb);
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
-                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};
+                                  .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};   // (not with REKARINA_PRESENT_FENCE)
     VkSemaphoreSubmitInfo sig = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_render_done[idx],
                                  .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     VkCommandBufferSubmitInfo cbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb};
-    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1, .pWaitSemaphoreInfos = &wait,
+    VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = sem_wait ? 1u : 0u,
+                        .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
     vk_queue_lock();

@@ -37,8 +37,23 @@ static struct {
     VmaAllocation anchor[64]; // per memory type: the half block that keeps the newest spare block from being deleted
 } H;
 
+// Every VkDeviceMemory VMA makes and frees, by memory type (vk_mem_churn): a block made and freed again within frames
+// costs a driver allocation each time (3 to 5 ms for 64 MiB of host memory in a 16 GB player's log) and its commit.
+static volatile int64_t mk_n[64], mk_b[64], fr_n[64], fr_b[64];
+
+static void VKAPI_PTR on_free(VmaAllocator a, uint32_t type, VkDeviceMemory m, VkDeviceSize size, void *user) {
+    (void)a, (void)m, (void)user;
+    if (type < 64) plat_inc64(&fr_n[type]), plat_add64(&fr_b[type], (int64_t)size);
+}
+
+void vk_mem_churn(uint32_t type, int64_t *made, int64_t *made_bytes, int64_t *freed, int64_t *freed_bytes) {
+    *made = type < 64 ? mk_n[type] : 0, *made_bytes = type < 64 ? mk_b[type] : 0;
+    *freed = type < 64 ? fr_n[type] : 0, *freed_bytes = type < 64 ? fr_b[type] : 0;
+}
+
 static void VKAPI_PTR on_allocate(VmaAllocator a, uint32_t type, VkDeviceMemory m, VkDeviceSize size, void *user) {
     (void)a, (void)m, (void)size, (void)user;
+    if (type < 64) plat_inc64(&mk_n[type]), plat_add64(&mk_b[type], (int64_t)size);
     if (!H.on || type >= 64) return;
     if (plat_thread_id() == H.tid) {
         plat_inc64(&H.made);
@@ -50,7 +65,7 @@ static void VKAPI_PTR on_allocate(VmaAllocator a, uint32_t type, VkDeviceMemory 
 }
 
 const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
-    static const VmaDeviceMemoryCallbacks cb = {.pfnAllocate = on_allocate};
+    static const VmaDeviceMemoryCallbacks cb = {.pfnAllocate = on_allocate, .pfnFree = on_free};
     // Off for OoT unless REKARINA_VRAM_HEADROOM=1: with the thread on, the first vkBindImageMemory onto pool
     // memory in a scene's first frame took 80-110 ms (measured five times, 190-245 ms for that frame against 124-138 ms
     // without the thread), and the frames over 25, 50 and 100 ms of the first half minute came out the same either way.
@@ -59,7 +74,7 @@ const VmaDeviceMemoryCallbacks *vk_headroom_callbacks(void) {
 #else
     H.on = !cfg_get("REKARINA_VRAM_HEADROOM") || cfg_bool("REKARINA_VRAM_HEADROOM");
 #endif
-    return H.on ? &cb : NULL;
+    return &cb;   // the counts for vk_mem_churn always; on_allocate does the headroom's work only when it is on
 }
 
 static VkDeviceSize block_size(const VkCtx *c, uint32_t type) {

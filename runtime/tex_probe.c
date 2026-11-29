@@ -362,7 +362,7 @@ static int test_import(pool_t *pool) {
     vmaDestroyBuffer(c->vma, sb, sa);
 
     // generations: written after `since` -> 1, then 0, explicit host write -> 1
-    uint32_t g0, g1, g2, g3;
+    VkMemGen g0, g1, g2, g3;
     vk_mem_changed(a, pool->size, 0, &g0);
     m[0x8000] = 1;
     GCHECK(vk_mem_changed(a + 0x8000, 0x1000, g0, &g1) == 1, "a CPU write after a generation is not seen");
@@ -372,6 +372,27 @@ static int test_import(pool_t *pool) {
     GCHECK(vk_mem_changed(RT_KERNEL_BASE, 0x1000, 0, &g3) == -1, "the kernel region is reported as tracked");
     printf("probe-vkmem: write watch: CPU writes reported page-exact; generations see CPU and explicit writes\n");
     g_gpu_checks += 7;
+    // Across 2^32, where the generations wrapped while they were 32 bits: run with REKARINA_GEN_SEED just below it
+    // (4294967040). A check made before the boundary (gs) still sees a write made after it, the snapshot path too, and
+    // a check after the boundary sees nothing older.
+    VkMemGen gs, gx = 0, gy;
+    vk_mem_changed(a + 0xa000, 0x1000, 0, &gs);
+    if (gs < (1ull << 32) && gs + 512 > (1ull << 32)) {
+        for (int i = 0; i < 512 && gx <= (1ull << 32) + 8; i++) vk_mem_changed(a + 0xb000, 0x1000, gs, &gx);
+        GCHECK(gx > (1ull << 32), "the generations did not pass 2^32 (%llu)", (unsigned long long)gx);
+        m[0xa000] = 2;
+        GCHECK(vk_mem_changed(a + 0xa000, 0x1000, gs, &gy) == 1, "a write after 2^32 is not seen by a check from before it");
+        GCHECK(gy > (1ull << 32), "the generation after 2^32 reads %llu", (unsigned long long)gy);
+        GCHECK(vk_mem_changed(a + 0xa000, 0x1000, gy, &gx) == 0, "an unwritten page after 2^32 is reported as written");
+        m[0xa000] = 3;
+        GCHECK(vk_mem_changed_snap(a + 0xa000, 0x1000, gy, 0x7fffffffu, &gx) == 1, "the snapshot path misses a write after 2^32");
+        printf("probe-vkmem: page write generations across 2^32: %llu -> %llu, writes after it seen by checks from before it\n",
+               (unsigned long long)gs, (unsigned long long)gx);
+        g_gpu_checks += 5;
+    } else {
+        printf("probe-vkmem: page write generations at %llu (REKARINA_GEN_SEED=4294967040 checks them across 2^32)\n",
+               (unsigned long long)gs);
+    }
     return 0;
 }
 
@@ -582,16 +603,21 @@ static int test_gpu(void) {
 }
 
 int probe_vkmem(void) {
-    if (test_deswizzle() || test_box() || test_astc() || test_formats()) return 1;
-    printf("probe-vkmem: cpu part passed (%u deswizzle cases, %u astc blocks, formats: %u mapped, %u supported by the GPU, "
-           "%u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
-           g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
-    int bad = test_gpu();
+    // every part runs, so one failing check does not hide what the others say; the result fails if any failed
+    int cpu_bad = test_deswizzle();
+    cpu_bad |= test_box();
+    cpu_bad |= test_astc();
+    cpu_bad |= test_formats();
+    if (!cpu_bad)
+        printf("probe-vkmem: cpu part passed (%u deswizzle cases, %u astc blocks, formats: %u mapped, %u supported by the "
+               "GPU, %u unsupported by the GPU, %u unmapped, %u with a fallback)\n",
+               g_cases, g_astc_blocks, n_mapped, n_supported, n_unsupported, n_unmapped, n_fallback);
+    int bad = test_gpu() | cpu_bad;
     vk_mem_shutdown();
     vk_shutdown();
     long errors = vk_validation_errors_total();
     if (bad || errors) {
-        printf("probe-vkmem: FAILED (%s, %ld validation errors)\n", bad ? "a GPU check failed" : "GPU checks passed", errors);
+        printf("probe-vkmem: FAILED (%s, %ld validation errors)\n", bad ? "a check failed" : "the checks passed", errors);
         return 1;
     }
     printf("probe-vkmem: passed (%u deswizzle cases, %u astc blocks, %u formats mapped, %u GPU checks, GPU writes seen by "
