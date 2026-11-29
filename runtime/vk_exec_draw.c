@@ -3179,7 +3179,10 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     PUT((uintptr_t)ex->prog);
     PUT(ex->prog->serial);
     PUT((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch());
-    PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->nfbl);
+    _Static_assert((DRAW_ROLE_DOF_MASK | VK_BLOOM_ROLE_MASK) <= UINT16_MAX, "bind signature draw role fits 16 bits");
+    _Static_assert(sizeof ex->fbl_img / sizeof ex->fbl_img[0] <= UINT16_MAX, "bind signature feedback count fits 16 bits");
+    // Checked post draws can replace the image view and sampler.
+    PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->draw_role << 16 | (uint32_t)ex->nfbl);
     PUT(vk_mem_gen() + vk_usnap_gen());   // both only grow
     PUT(vk_texture_asof_limit());         // a chunk of another stretch may resolve the same slots otherwise
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
@@ -3424,6 +3427,12 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
                         VkImageView reconstructed = vk_dlaa_prebloom_view(ex, h);
                         if (reconstructed) {
                             o[k].image.imageView = reconstructed, o[k].image.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                            // The shader asks for a blur level, not a material mip.
+                            if ((ex->draw_role & DRAW_ROLE_DOF) && vk_dlaa_is_dof_pyramid_view(reconstructed) &&
+                                b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && !(r->type & 0x400)) {
+                                VkSampler sampler = vk_sampler_without_upscaler_bias_locked((int)(h >> 20 & 0xfff));
+                                if (sampler) o[k].image.sampler = sampler;
+                            }
                             if (vk_dlaa_pathlog())
                                 rt_log("PATHLOG bloom role %u FS slot %d handle %#llx uses reconstructed scene",
                                        ex->draw_role, slot, (unsigned long long)h);

@@ -384,7 +384,8 @@ and rebuilds the blur levels the guest actually records, at half, quarter and ei
 The checked first-pass shader keeps its original depth gather but centers the forward 2x2 color footprint on
 the unsnapped UV in guest render-size texel units.
 The checked composite blends blur radii across neighboring depth samples on the same surface and keeps its
-depth test against a nearest-scaled depth attachment. Bloom or tone mapping reads the completed DOF scene;
+depth test against a nearest-scaled depth attachment. It samples the private DOF pyramid without the upscaler's
+extra mip bias, preserving the guest sampler's blur-level selection. Bloom or tone mapping reads the completed DOF scene;
 frames without a tagged DOF chain retain the existing bloom or scaling-dispatch route. Set `dlss_predof = 0`
 or `REKARINA_DLSS_PREDOF=0` and restart to disable only the DOF hook.
 If the chain is rejected after temporal evaluation, replay does not evaluate twice on that frame. Subsequent

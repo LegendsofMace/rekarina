@@ -3505,6 +3505,10 @@ void vk_dlaa_dof_finish(VkExec *ex, const VkExecTarget *guest_targets, unsigned 
     if (vk_dlaa_pathlog()) rt_log("PATHLOG DOF stage %u: %ux%u", level, ex->pass_w, ex->pass_h);
 }
 
+int vk_dlaa_is_dof_pyramid_view(VkImageView view) {
+    return view && D.last && view == D.last->dof_pyramid.view;
+}
+
 int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, const VkExecTarget *guest_targets) {
     int target_indices[8];
     uint32_t reserved = 0;
