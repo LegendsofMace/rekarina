@@ -138,7 +138,7 @@ static void nits_read(Nits *n) {
     const char *midgray = cfg_value("REKARINA_HDR_MIDGRAY");
     t[17] = !strcmp(midgray, "render") ? 0.0f : mapper == 9.0f && !strcmp(midgray, "adaptation") ? 2.0f : 1.0f;
     n->adaptation_target = clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_TARGET"), 1.0f, 100.0f) / 100.0f;
-    n->adaptation_min = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MIN_STOPS"), -8.0f, 0.0f));
+    n->adaptation_min = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MIN_STOPS"), -16.0f, 0.0f));
     n->adaptation_max = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MAX_STOPS"), 0.0f, 8.0f));
     t[18] = cfg_bool("REKARINA_HDR_MATCH_SLOPE") ? 1.0f : 0.0f, t[19] = 0.0f;
     t[20] = clampf((float)cfg_double("REKARINA_HDR_BLOOM"), 0.0f, 100.0f) / 50.0f;   // 50: the game's bloom

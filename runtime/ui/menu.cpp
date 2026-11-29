@@ -1427,7 +1427,7 @@ static void tab_screen(float scale, const MenuTarget *target) {
                 if (eye_adaptation && !strcmp(cfg_value("REKARINA_HDR_MIDGRAY"), "adaptation")) {
                     opt_slider("REKARINA_HDR_ADAPTATION_TARGET", UI_MENU_HDR_ADAPTATION_TARGET, 1, 100,
                                UI_MENU_HDR_ADAPTATION_TARGET_DESC, 1, "%.1f %%");
-                    opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN_STOPS, -8, 0,
+                    opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN_STOPS, -16, 0,
                                UI_MENU_HDR_ADAPTATION_MIN_STOPS_DESC, 0.5f, "%+.1f");
                     opt_slider("REKARINA_HDR_ADAPTATION_MAX_STOPS", UI_MENU_HDR_ADAPTATION_MAX_STOPS, 0, 8,
                                UI_MENU_HDR_ADAPTATION_MAX_STOPS_DESC, 0.5f, "%+.1f");
