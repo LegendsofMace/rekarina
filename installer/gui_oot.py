@@ -842,9 +842,12 @@ class RekarinaApp(App):
         lift_field_text(root)
         self.bind_text(self.title, 'text', 'ui.oot_title')
         root.title(self.cat('ui.oot_title'))
-        ico = layout.runtime / 'rekarina.ico'
+        ico, png = layout.runtime / 'rekarina.ico', layout.runtime / 'rekarina.png'
         if os.name == 'nt' and ico.is_file():
             root.iconbitmap(default=str(ico))
+        elif png.is_file():   # Linux: Tk takes no .ico there, and the base window's totk.png is not in the release
+            self.icon = tk.PhotoImage(file=str(png))
+            root.iconphoto(True, self.icon)
         self.build_stage()
         theme_text(self.log)
         self.finish_text.configure(wraplength=FINISH_WRAP)
@@ -1117,6 +1120,7 @@ class RekarinaApp(App):
             GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW = -20, 0x40000, 0x80
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW)
+            self.set_window_icon(hwnd)
             corner = ctypes.c_int(2)   # DWMWCP_ROUND
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
             self.root.withdraw()
@@ -1128,6 +1132,29 @@ class RekarinaApp(App):
                 p.show(False)
             self.stage.itemconfigure(self.chrome_line, state='hidden')
             self.place_chrome()
+
+    def set_window_icon(self, hwnd):
+        """Windows: rekarina.ico on the window itself, the taskbar's size and the title's. Tk gives a window without the
+        system's frame no icon, so the taskbar showed pythonw.exe's, Python's (the owner, 2.0)."""
+        import ctypes
+        from ctypes import wintypes
+        ico = self.layout.runtime / 'rekarina.ico'
+        if not hwnd or not ico.is_file():
+            return
+        u = ctypes.WinDLL('user32')   # its own function objects: the prototypes below stay out of windll.user32
+        u.LoadImageW.restype = wintypes.HANDLE
+        u.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int,
+                                 wintypes.UINT]
+        u.SendMessageW.restype = wintypes.LPARAM
+        u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON = 1, 0x10, 0x80
+        icons = []
+        for which, (cx, cy) in ((1, (11, 12)), (0, (49, 50))):   # ICON_BIG at SM_CXICON, ICON_SMALL at SM_CXSMICON
+            h = u.LoadImageW(None, str(ico), IMAGE_ICON, u.GetSystemMetrics(cx), u.GetSystemMetrics(cy), LR_LOADFROMFILE)
+            if h:
+                u.SendMessageW(hwnd, WM_SETICON, which, h)
+                icons.append(h)
+        self.window_icons = icons   # the handles live as long as the window
 
     def minimise(self):
         if os.name == 'nt' and self.root.overrideredirect():
@@ -4817,6 +4844,19 @@ def fit_small_screen():
         pass
 
 
+def app_id():
+    """Windows: the launcher's own application ID, before its first window. The window belongs to pythonw.exe, and
+    without an ID of its own the taskbar showed Python's icon for it (the owner, 2.0); with one, Windows takes the
+    window's icon (rekarina.ico) and groups the window as Rekarina's."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Rekarina.Launcher')
+    except (AttributeError, OSError):
+        pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--selftest', action='store_true')
@@ -4834,6 +4874,7 @@ def main(argv=None):
         return selftest(layout, args.shots)
     fix_tcl_paths()
     fit_small_screen()
+    app_id()
     # the window's class is Rekarina (WM_CLASS on Linux), so a tiling window manager's rule can float it at its size:
     # on Hyprland it was tiled to about 480 pixels across and the pages were cut (a tester's rc.30)
     root = tk.Tk(className='Rekarina')
