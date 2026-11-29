@@ -3418,8 +3418,8 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
                         continue;
                     }
                     tex_info(ex, r, h, img, r->separate, &o[k].image);   // takes the texture lock when it looks up
-                    if (!img && st == NVN_STAGE_FS && b->type != VK_DESCRIPTOR_TYPE_SAMPLER &&
-                        ex->draw_role && vk_dlaa_prebloom_active()) {
+                    if (!img && st == NVN_STAGE_FS && b->type != VK_DESCRIPTOR_TYPE_SAMPLER && ex->draw_role &&
+                        ((ex->draw_role & DRAW_ROLE_DOF) || vk_dlaa_prebloom_active())) {
                         TD_LOCK();
                         VkImageView reconstructed = vk_dlaa_prebloom_view(ex, h);
                         if (reconstructed) {
@@ -4053,14 +4053,23 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // one-shot draws (volumes and LUTs generated once, later only sampled) would leave their target empty for the
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame.
     int oneshot = -1, skip = pipe_skip_mode();   // -1: not looked up
+    const int private_dof = (ex->draw_role & DRAW_ROLE_DOF) != 0;
     if (vs_wait || fs_wait) {
-        if (!(oneshot = !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
+        if (!(oneshot = private_dof || !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;
         perf_count(PERF_CNT_ONESHOT_WAIT);
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
     }
     if (!vs || (has_fs && !fs)) return vk_exec_oq_draw_lost(ex), 0;
 #ifdef GAME_OOT
+    const int dof_composite = ex->draw_role == (DRAW_ROLE_DOF | (3u << DRAW_ROLE_DOF_LEVEL_SHIFT));
+    int dof_interpolated = 0;
+    if (ex->draw_role == DRAW_ROLE_DOF) fs = gfx_shader_dof(fs, 0);
+    else if (dof_composite && cfg_bool("REKARINA_DOF_FOCUS_INTERPOLATION")) {
+        const GfxShader *variant = gfx_shader_dof(fs, 1);
+        dof_interpolated = variant != fs;
+        fs = variant;
+    }
     if (ex->scene_output_role == DRAW_ROLE_SCENE_ENCODE && gfx_shader_guest_pq(fs)) {
         scene_output_pq(ex);
     } else if (fs && ex->scene_output_role == DRAW_ROLE_SCENE_TONEMAP) {
@@ -4172,7 +4181,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     static uint64_t wait_left_ns;
     uint32_t wait_ms = 0;
     uint64_t t0 = 0;
-    if (oneshot > 0) {
+    // A private DOF draw cannot be skipped while its pipeline warms: the SDK already evaluated this frame.
+    if (private_dof || oneshot > 0) {
         wait_ms = ONESHOT_WAIT_MS;
     } else if (skip < 2 && count <= 6 && (uint64_t)sc.extent.width * sc.extent.height * 2 >= (uint64_t)ex->pass_w * ex->pass_h) {
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -4198,8 +4208,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             uint64_t spent = kern_now_ns() - t0;
             wait_left_ns = spent < wait_left_ns ? wait_left_ns - spent : 0;
         }
-        why = oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
-        if (pending && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
+        why = private_dof ? "pre-DOF" : oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
+        if (pending && !private_dof && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
             perf_count(PERF_CNT_ONESHOT_WAIT);
             why = "one-shot";
             if (!w0) w0 = kern_now_ns();
@@ -4224,6 +4234,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     if (pending) return vk_exec_oq_draw_lost(ex), 0;   // a background worker is building it: the draw is skipped until it is ready
     if (!p || !info) return vk_exec_oq_draw_lost(ex), warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+#ifdef GAME_OOT
+    if (dof_composite) {
+        static int previous = -1;
+        if (previous != dof_interpolated) {
+            previous = dof_interpolated;
+            rt_log("dlaa: pre-DOF composite uses %s focus", dof_interpolated ? "interpolated" : "original");
+        }
+    }
+#endif
     const VkTexImage *output = scene_output_draw(ex, &s, info, count);
 #ifdef GAME_OOT
     if (output) vk_present_guest_menu(ex, output, ex->color[0].image);
@@ -7344,8 +7363,9 @@ void vk_exec_draw_crumb_describe(uint32_t n, char *o, size_t size) {
 #include "renderer_mcp.h"
 
 static void bloom_draw(VkExec *execution, uint32_t operation, const void *payload, unsigned stage) {
-    unsigned role = stage & VK_BLOOM_ROLE_MASK;
-    unsigned level = stage >> VK_BLOOM_LEVEL_SHIFT;
+    const int dof = (stage & DRAW_ROLE_DOF) != 0;
+    unsigned role = dof ? DRAW_ROLE_DOF : stage & VK_BLOOM_ROLE_MASK;
+    unsigned level = stage >> (dof ? DRAW_ROLE_DOF_LEVEL_SHIFT : VK_BLOOM_LEVEL_SHIFT);
     int rendering_enabled = !execution->render_disabled;
 #ifdef GAME_NS2
     rendering_enabled &= !execution->gpu_cond;
@@ -7364,10 +7384,15 @@ static void bloom_draw(VkExec *execution, uint32_t operation, const void *payloa
     unsigned guest_width = 0, guest_height = 0;
     int private_route = 0;
     int omit_depth = 0;
-    if (rendering_enabled && vk_dlaa_prebloom_active() && execution->rt.n > 0 &&
-        (!depth || (!execution->pipe.ds.dt && !execution->pipe.ds.dw && !execution->pipe.ds.st))) {
+    const int dof_composite = dof && level == 3;
+    const int dof_ready = dof && rendering_enabled && execution->rt.n > 0 &&
+        (dof_composite || !depth || (!execution->pipe.ds.dt && !execution->pipe.ds.dw && !execution->pipe.ds.st)) &&
+        vk_dlaa_dof_begin(execution, level);
+    if (rendering_enabled && execution->rt.n > 0 &&
+        (dof_composite || !depth || (!execution->pipe.ds.dt && !execution->pipe.ds.dw && !execution->pipe.ds.st)) &&
+        (dof ? dof_ready : vk_dlaa_prebloom_active())) {
         vk_exec_pass_end(execution);
-        if (depth) {
+        if (depth && !dof_composite) {
             omit_depth = 1;
             execution->rt.depth = NULL;
             execution->rt_resolved = 0;
@@ -7377,7 +7402,9 @@ static void bloom_draw(VkExec *execution, uint32_t operation, const void *payloa
         memcpy(guest_targets, execution->color, sizeof guest_targets);
         guest_width = execution->pass_w;
         guest_height = execution->pass_h;
-        if (role == VK_BLOOM_TONEMAP) {
+        if (dof_composite) {
+            private_route = vk_dlaa_dof_composite(execution, &guest_targets[0]);
+        } else if (role == VK_BLOOM_TONEMAP) {
             if (execution->pass_ncolor == 1)
                 private_route = vk_dlaa_prebloom_tonemap(execution, &execution->color[0]);
         } else {
@@ -7415,7 +7442,7 @@ static void bloom_draw(VkExec *execution, uint32_t operation, const void *payloa
     }
     if (private_route && role == VK_BLOOM_PYRAMID && vk_dlaa_pathlog())
         rt_log("PATHLOG bloom pyramid guest level %u -> %ux%u (private)", level, execution->pass_w, execution->pass_h);
-    if (role != VK_BLOOM_PYRAMID && rendering_enabled && execution->rt.n > 0 && execution->rt.color[0]) {
+    if (!dof && role != VK_BLOOM_PYRAMID && rendering_enabled && execution->rt.n > 0 && execution->rt.color[0]) {
         const char *stage = role == VK_BLOOM_EXTRACT ? "extract" : role == VK_BLOOM_AUXILIARY ? "aux" : "tonemap";
         unsigned width = execution->rt.color[0]->d.width, height = execution->rt.color[0]->d.height;
         renderer_mcp_bloom(stage, width, height, private_route ? execution->pass_w : width,
@@ -7425,7 +7452,7 @@ static void bloom_draw(VkExec *execution, uint32_t operation, const void *payloa
                    private_route ? execution->pass_w : width, private_route ? execution->pass_h : height,
                    private_route ? "private" : "guest");
     }
-    execution->draw_role = private_route ? role : 0;
+    execution->draw_role = private_route ? (dof ? stage : role) : 0;
     int drew = operation == OP_DRAW ? op_draw(execution, payload) : op_draw_idx(execution, payload);
     execution->draw_role = 0;
     if (role == VK_BLOOM_EXTRACT)
@@ -7434,7 +7461,8 @@ static void bloom_draw(VkExec *execution, uint32_t operation, const void *payloa
         vk_dlaa_stock_tonemap(&execution->color[0]);
     if (private_route) {
         vk_exec_pass_end(execution);
-        if (role != VK_BLOOM_TONEMAP) vk_dlaa_bloom_finish(execution, guest_targets, drew);
+        if (dof) vk_dlaa_dof_finish(execution, guest_targets, level, drew);
+        else if (role != VK_BLOOM_TONEMAP) vk_dlaa_bloom_finish(execution, guest_targets, drew);
         else if (drew) vk_dlaa_prebloom_finish_tonemap(execution, &guest_targets[0]);
         memcpy(execution->vp[0], guest_viewport, sizeof guest_viewport);
         execution->scissor = guest_scissor;
@@ -7442,6 +7470,8 @@ static void bloom_draw(VkExec *execution, uint32_t operation, const void *payloa
         execution->rt_resolved = 0;
         execution->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
         vk_exec_draw_new_cb();
+    } else if (dof_ready || dof_composite) {
+        vk_dlaa_dof_finish(execution, NULL, level, 0);
     }
 }
 
@@ -7587,12 +7617,14 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_UPDATE_UB: op_update_ub(ex, payload); break;
     case OP_DRAW: case OP_DRAW_IDX: {
         unsigned recorded_role = op == OP_DRAW ? ((const p_draw *)payload)->draw_role : ((const p_draw_idx *)payload)->draw_role;
-        unsigned bloom_role = recorded_role & ~(DRAW_ROLE_INTERFACE | DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP);
+        unsigned bloom_role = recorded_role & ~(DRAW_ROLE_INTERFACE | DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP | DRAW_ROLE_DOF_MASK);
 #ifdef GAME_OOT
-        if (!bloom_role && ex->scene_output_role == DRAW_ROLE_SCENE_TONEMAP && ex->prebloom_tonemap)
+        if (!bloom_role && ex->scene_output_role == DRAW_ROLE_SCENE_TONEMAP &&
+            (ex->prebloom_tonemap || vk_dlaa_prebloom_active()))
             bloom_role = VK_BLOOM_TONEMAP;
 #endif
-        if (bloom_role) bloom_draw(ex, op, payload, bloom_role);
+        if (recorded_role & DRAW_ROLE_DOF) bloom_draw(ex, op, payload, recorded_role & DRAW_ROLE_DOF_MASK);
+        else if (bloom_role) bloom_draw(ex, op, payload, bloom_role);
         else {
             int drew = op == OP_DRAW ? op_draw(ex, payload) : op_draw_idx(ex, payload);
 #ifdef GAME_OOT

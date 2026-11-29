@@ -79,6 +79,9 @@ int vk_interface_coverage_present(VkCommandBuffer command_buffer, uint64_t frame
                                   VkImageView overlay, const int preview[4], VkImage *image, VkImageView *view);
 void vk_dlaa_scene_bloom(const VkExec *execution, int reconstructed);
 void vk_dlaa_prebloom(VkExec *execution, uint64_t handle, unsigned role);
+int vk_dlaa_dof_begin(VkExec *ex, unsigned level);
+int vk_dlaa_dof_composite(VkExec *ex, const VkExecTarget *guest_color);
+void vk_dlaa_dof_finish(VkExec *ex, const VkExecTarget *guest_targets, unsigned level, int drew);
 VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle);   // texture lock held
 int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, const VkExecTarget *guest_targets);
 void vk_dlaa_bloom_finish(VkExec *execution, const VkExecTarget *guest_targets, int drew);

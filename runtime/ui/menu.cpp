@@ -1984,6 +1984,7 @@ static void tab_advanced(float scale) {
     }
 #ifdef GAME_OOT   // the tracked models' lookup (tracked_model_cpu_impl.h); TotK's models are not tracked
     opt_toggle("REKARINA_DLAA_REVERSE_ONLY", UI_MENU_MOTION_REVERSE, UI_MENU_MOTION_REVERSE_DESC);
+    opt_toggle("REKARINA_DOF_FOCUS_INTERPOLATION", UI_MENU_DOF_FOCUS_INTERPOLATION, UI_MENU_DOF_FOCUS_INTERPOLATION_DESC);
 #endif
     static char rec_path[600];   // the recording goes beside the log
     if (!rec_path[0]) {

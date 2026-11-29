@@ -375,8 +375,20 @@ otherwise the guest chain runs. The destination still feeds the HUD and need not
 reconstruction extent: the transfer fits the reconstructed color to the guest target without
 routing it through the render-size AA fallback or losing signed RenoDX color to a packed format.
 Frames that do not reach the early evaluation can still use the normal late DLSS path. The equipment
-view can skip the scaling dispatch altogether, so it needs the early route. Set `dlss_prebloom = 0`
-and restart to compare with the late path.
+view can skip the scaling dispatch altogether, so it needs the early route. Set both `dlss_prebloom = 0`
+and `dlss_predof = 0` and restart to compare with the late path.
+
+The default-on depth-of-field hook marks the guest blur pyramid and composite separately from bloom. When its
+first level matches the scene camera, color and depth, replay resolves the selected temporal backend
+and rebuilds the blur levels the guest actually records, at half, quarter and eighth of the reconstructed extent.
+The checked first-pass shader keeps its original depth gather but centers the forward 2x2 color footprint on
+the unsnapped UV in guest render-size texel units.
+The checked composite blends blur radii across neighboring depth samples on the same surface and keeps its
+depth test against a nearest-scaled depth attachment. Bloom or tone mapping reads the completed DOF scene;
+frames without a tagged DOF chain retain the existing bloom or scaling-dispatch route. Set `dlss_predof = 0`
+or `REKARINA_DLSS_PREDOF=0` and restart to disable only the DOF hook.
+If the chain is rejected after temporal evaluation, replay does not evaluate twice on that frame. Subsequent
+frames for the rejected camera view use the normal reconstruction route during a short retry delay.
 A pause-menu capture shows the interface sampling cached 1120×1333 crops of a 2560×1440
 composite. The active tab was not the equipment screen, so this does not establish equipment
 scene ownership. The upstream lighting draw binds a camera block that does not match the pending

@@ -116,6 +116,7 @@ const GfxShader *gfx_shader_renodx_aa(const GfxShader *s, unsigned role);
 int vk_hdr_aa_splice(uint32_t **spirv, uint64_t *words, unsigned binding, unsigned expected, int store);
 int vk_aa_mask_splice(uint32_t **spirv, uint64_t *words, unsigned binding);
 const GfxShader *gfx_shader_aa_mask(const GfxShader *shader);
+const GfxShader *gfx_shader_dof(const GfxShader *shader, int composite);
 #else
 int vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words);
 #endif

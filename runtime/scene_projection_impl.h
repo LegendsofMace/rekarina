@@ -184,6 +184,25 @@ static const void *scene_attachment(uint64_t bundle, uint32_t slot, uint64_t reg
     return (const void *)(uintptr_t)scene_read64(entries + (uint64_t)i * 0x28 + 0x20);
 }
 
+static int scene_projection_emit(uint64_t command_owner, const SceneProjection *source, uint64_t current, uint64_t records,
+                                 uint32_t view) {
+    if (!source->token || !command_owner || !records || view >= scene_read32(current + 0x10)) return 0;
+    uint64_t record = records + (uint64_t)view * 0x480;
+    if (source->camera != scene_camera(record)) return 0;
+    uint64_t bundle = scene_read64(current + 0x520), registry = scene_registry();
+    uint8_t cv[16], dv[16];
+    const void *color = scene_attachment(bundle, 0x20, registry, cv);
+    const void *depth = scene_attachment(bundle, 0x60, registry, dv);
+    uint32_t extent[4];
+    if (!color || !depth || !scene_projection_extent(color, cv, &extent[0], &extent[1]) ||
+        !scene_projection_extent(depth, dv, &extent[2], &extent[3])) return 0;
+    SceneProjection sample = *source;
+    if ((sample.token & SCENE_PROJECTION_SHIFTED) &&
+        memcmp(extent, sample.native_extent, sizeof extent)) sample.width = sample.height = 0;
+    memcpy(sample.native_extent, extent, sizeof extent);
+    return scene_projection_record((void *)(uintptr_t)scene_read64(command_owner + 0xd8), &sample, color, depth, cv, dv);
+}
+
 static void scene_projection_complete(Cpu *c) {
     uint64_t current = c->x[23];
     if (current && scene_projection_enabled()) {
@@ -200,27 +219,7 @@ static void scene_projection_complete(Cpu *c) {
         if (sample.token) completed = projection_sequence(sample.token);
         else projection_invalidate();
         plat_mutex_unlock(&projection_lock);
-        int recorded = 0;
-        if (sample.token && c->x[21]) {
-            uint64_t record = records + (uint64_t)view * 0x480;
-            if (records && view < scene_read32(current + 0x10) && sample.camera == scene_camera(record)) {
-                uint64_t bundle = scene_read64(current + 0x520);
-                uint64_t registry = scene_registry();
-                uint8_t cv[16], dv[16];
-                const void *color = scene_attachment(bundle, 0x20, registry, cv);
-                const void *depth = scene_attachment(bundle, 0x60, registry, dv);
-                uint32_t extent[4] = {0};
-                if (color && depth && scene_projection_extent(color, cv, &extent[0], &extent[1]) &&
-                    scene_projection_extent(depth, dv, &extent[2], &extent[3])) {
-                    if ((sample.token & SCENE_PROJECTION_SHIFTED) &&
-                        memcmp(extent, sample.native_extent, sizeof extent)) sample.width = sample.height = 0;
-                    memcpy(sample.native_extent, extent, sizeof extent);
-                    recorded = scene_projection_record((void *)(uintptr_t)scene_read64(c->x[21] + 0xd8),
-                                                       &sample, color, depth, cv, dv);
-                }
-            }
-        }
-        if (sample.token && !recorded) {
+        if (sample.token && !scene_projection_emit(c->x[21], &sample, current, records, view)) {
             plat_mutex_lock(&projection_lock);
             projection_invalidate();
             plat_mutex_unlock(&projection_lock);
@@ -288,6 +287,7 @@ static void scene_interface_draw(Cpu *cpu) {
 
 static _Thread_local int bloom_scope;
 static _Thread_local unsigned bloom_stage;
+static _Thread_local unsigned dof_stage;
 
 static unsigned bloom_draw_stage(unsigned role, unsigned level) {
     return role | (level << VK_BLOOM_LEVEL_SHIFT);
@@ -297,6 +297,30 @@ unsigned scene_bloom_draw_role(uint64_t return_address) {
     if (bloom_scope && return_address == MOD_MAIN_BASE + 0x24c254) return bloom_draw_stage(VK_BLOOM_EXTRACT, 2);
     if (bloom_stage) return bloom_stage;
     return 0;
+}
+
+unsigned scene_dof_draw_role(uint64_t return_address) {
+    return (return_address == MOD_MAIN_BASE + 0x260cbc || return_address == MOD_MAIN_BASE + 0x261558) ? dof_stage : 0;
+}
+
+static void scene_dof_draw(Cpu *cpu) {
+    unsigned previous = dof_stage;
+    const int composite = cpu->x[30] == MOD_MAIN_BASE + 0x261558;
+    uint32_t level = (uint32_t)cpu->x[26];
+    if (!composite && !level && scene_projection_enabled()) {
+        plat_mutex_lock(&projection_lock);
+        SceneProjection sample = pending;
+        const uint64_t records = records_generation;
+        const int valid = sample.token && sample.owner && sample.owner == owner && sample.index == index &&
+            sample.generation == generation && *(const uint8_t *)(uintptr_t)(owner + 8) == index &&
+            scene_read64(owner + 0x18) == records;
+        plat_mutex_unlock(&projection_lock);
+        if (valid) scene_projection_emit(cpu->x[1], &sample, sample.owner, records, sample.index);
+    }
+    dof_stage = composite || level < 3 ? DRAW_ROLE_DOF | ((composite ? 3u : level) << DRAW_ROLE_DOF_LEVEL_SHIFT) : 0;
+    cpu->pc = MOD_MAIN_BASE + 0x2651c0;
+    rt_dispatch(cpu);
+    dof_stage = previous;
 }
 
 unsigned scene_output_draw_role(uint64_t return_address) {
@@ -355,6 +379,7 @@ __attribute__((constructor)) static void scene_projection_register(void) {
         rt_register_host(RT_PATCH_PAGE + 0xdb0, scene_bloom_aux);
         rt_register_host(RT_PATCH_PAGE + 0xde0, scene_bloom_pyramid);
     }
+    if (rt_patch_set("predof_sr") >= 0) rt_register_host(RT_PATCH_PAGE + 0xdf0, scene_dof_draw);
     scene_projection_set = rt_patch_set("scene_projection");
     if (scene_projection_set < 0) return;
     rt_register_host(RT_PATCH_PAGE + 0xd40, scene_projection_build);
@@ -363,6 +388,7 @@ __attribute__((constructor)) static void scene_projection_register(void) {
 #else
 int scene_interface_draw_active(void) { return 0; }
 unsigned scene_bloom_draw_role(uint64_t return_address) { (void)return_address; return 0; }
+unsigned scene_dof_draw_role(uint64_t return_address) { (void)return_address; return 0; }
 unsigned scene_output_draw_role(uint64_t return_address) { (void)return_address; return 0; }
 int scene_projection_binding(uint64_t address, p_scene_projection *out) { (void)address; (void)out; return 0; }
 void scene_projection_feedback(const SceneProjection *s, uint32_t w, uint32_t h, uint32_t count) {
