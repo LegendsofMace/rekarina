@@ -509,6 +509,49 @@ static ImFont *g_font_title;   // Alegreya SC for the tabs and headings; NULL be
 // The text's size at 1080 lines: Alegreya draws smaller than Roboto did at the same size, so a little more.
 static const float kTextPx = 28.0f;
 
+// Text whose digits stand in cells of one width, the widest digit's: a number that changes from frame to frame keeps
+// its place and its length (the overlay's values jumped sideways with every change of digits, the owner's video, 2.0).
+// Other characters keep their own advance; Dear ImGui 1.91 has no kerning, so the sum is the text's width.
+static float digit_cell(ImFont *f, float size) {
+    float w = 0;
+    for (ImWchar c = '0'; c <= '9'; c++)
+        if (const ImFontGlyph *g = f->FindGlyph(c)) w = fmaxf(w, g->AdvanceX);
+    return w * size / f->FontSize;
+}
+
+static float tab_width(ImFont *f, float size, const char *s, const char *end = NULL) {
+    const float cell = digit_cell(f, size);
+    float w = 0;
+    for (const char *p = s; end ? p < end : *p != 0;) {
+        unsigned int c = 0;
+        int n = ImTextCharFromUtf8(&c, p, end);
+        if (n <= 0) break;
+        w += c >= '0' && c <= '9' ? cell : f->CalcTextSizeA(size, FLT_MAX, 0, p, p + n).x;
+        p += n;
+    }
+    return w;
+}
+
+static void tab_text(ImDrawList *dl, ImFont *f, float size, ImVec2 pos, ImU32 col, const char *s,
+                     const char *end = NULL) {
+    const float cell = digit_cell(f, size);
+    float x = pos.x;
+    for (const char *p = s; end ? p < end : *p != 0;) {
+        unsigned int c = 0;
+        int n = ImTextCharFromUtf8(&c, p, end);
+        if (n <= 0) break;
+        float adv = f->CalcTextSizeA(size, FLT_MAX, 0, p, p + n).x;
+        if (c >= '0' && c <= '9') {   // the digit in the middle of its cell
+            dl->AddText(f, size, ImVec2(floorf(x + (cell - adv) * 0.5f), pos.y), col, p, p + n);
+            x += cell;
+        } else {
+            dl->AddText(f, size, ImVec2(floorf(x), pos.y), col, p, p + n);
+            x += adv;
+        }
+        p += n;
+    }
+}
+
 float menu_rate_text(ImDrawList *dl, float x, float base, float num_px, ImU32 num_col, float txt_px, ImU32 txt_col,
                      const char *s, float edge_px) {
     ImFont *text = ImGui::GetFont();
@@ -517,7 +560,7 @@ float menu_rate_text(ImDrawList *dl, float x, float base, float num_px, ImU32 nu
     const char *n_end = s;
     while (*n_end == '-' || *n_end == '.' || (*n_end >= '0' && *n_end <= '9')) n_end++;
     if (n_end == s) num = text, num_px = txt_px;   // no leading number: all of it as text
-    float nw = num->CalcTextSizeA(num_px, FLT_MAX, 0, s, n_end).x, gap = n_end > s && *n_end == ' ' ? floorf(txt_px * 0.3f) : 0;
+    float nw = tab_width(num, num_px, s, n_end), gap = n_end > s && *n_end == ' ' ? floorf(txt_px * 0.3f) : 0;
     const char *rest = n_end;
     while (*rest == ' ') rest++;
     float rw = *rest ? text->CalcTextSizeA(txt_px, FLT_MAX, 0, rest).x : 0;
@@ -530,7 +573,7 @@ float menu_rate_text(ImDrawList *dl, float x, float base, float num_px, ImU32 nu
                     if (pass == 1 ? dx || dy : !(dx || dy)) continue;
                     float ox = dx * edge_px, oy = dy * edge_px;
                     ImU32 nc = pass ? num_col : IM_COL32(8, 11, 9, 160), tc = pass ? txt_col : IM_COL32(8, 11, 9, 160);
-                    if (n_end > s) dl->AddText(num, num_px, ImVec2(floorf(x) + ox, ny + oy), nc, s, n_end);
+                    if (n_end > s) tab_text(dl, num, num_px, ImVec2(floorf(x) + ox, ny + oy), nc, s, n_end);
                     if (*rest) dl->AddText(text, txt_px, ImVec2(rx + ox, ty + oy), tc, rest);
                 }
     }
@@ -2770,11 +2813,12 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
     ImFont *bigf = g_font_big ? g_font_big : font;   // the frame rate's own digits
     const float fs = floorf(ImGui::GetFontSize() * 0.7f), sfs = floorf(fs * 0.86f);
     const float big = g_font_big ? g_font_big->FontSize : floorf(fs * 2.5f);
-    auto big_w = [&](const char *text) { return bigf->CalcTextSizeA(big, FLT_MAX, 0, text).x; };
+    // every number in digit cells of one width (tab_width, tab_text): the values no longer shift as their digits change
+    auto big_w = [&](const char *text) { return tab_width(bigf, big, text); };
     // the menu's colours (2.0): cream, its softer shades, amber, the near-black cell, a fine cream rule
     const ImU32 cream = IM_COL32(232, 219, 189, 255), dim = IM_COL32(207, 200, 174, 255), label = IM_COL32(157, 154, 132, 255),
                 amber = IM_COL32(238, 164, 58, 255), inset = IM_COL32(8, 11, 9, 170), line = IM_COL32(232, 219, 189, 40);
-    auto width = [&](float size, const char *text) { return font->CalcTextSizeA(size, FLT_MAX, 0, text).x; };
+    auto width = [&](float size, const char *text) { return tab_width(font, size, text); };
     auto fmt = [&](char *out, size_t n, UiTextId id, float v) {
         if (v < 0) snprintf(out, n, "%s", menu_text(UI_MENU_OV_NONE));
         else snprintf(out, n, menu_text(id), v);
@@ -2836,7 +2880,7 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         snprintf(row_value[rows], 64, "%s", "");
         // the panel's width: the widest row (label, a gap, value), the meters with a bar at least 5 em wide, the header
         const float pad = floorf(16 * scale), gap = floorf(fs * 1.4f), lh = floorf(fs * 1.34f);
-        float inner = fmaxf(big_w(fps) + width(sfs, " FPS FG  ") + gap +
+        float inner = fmaxf(fmaxf(big_w(fps), big_w("000")) + width(sfs, " FPS FG  ") + gap +
                                 fmaxf(fmaxf(width(sfs, low[0]), width(sfs, low[1])), generated ? width(sfs, rendered) : 0),
                             fmaxf(width(sfs, foot), width(sfs, ver)));
         for (int i = 0; i < rows; i++) inner = fmaxf(inner, width(fs, row_label[i]) + gap + width(fs, row_value[i]));
@@ -2849,6 +2893,14 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         const float mgap = floorf(fs * 0.6f);
         inner = fmaxf(inner, name_w + value_w + extra_w + mgap * 3 + fs * 5);
         inner = floorf(inner);
+        {   // the panel keeps its widest width of the last 3 s: a value one digit longer for a moment widened it and
+            // its left edge, and everything in it, jumped (the owner's video, 2.0)
+            static float held;
+            static uint64_t held_ns;
+            const uint64_t now = plat_now_ns();
+            if (inner >= held || now - held_ns > 3000000000ull) held = inner, held_ns = now;
+            inner = held;
+        }
         const float graph_h = floorf(64 * scale), sep = floorf(9 * scale);
         float h = pad + big + sep + graph_h + floorf(4 * scale) + lh + sep * 0.5f + 4 * lh + sep + TIMES * lh + sep * 2 + pics * lh +
                   sep + floorf(sfs * 1.3f) * 2 + pad;
@@ -2858,13 +2910,15 @@ static void perf_full_draw(const MenuTarget *t, float scale) {
         dl->AddRect(a, b, IM_COL32(232, 219, 189, 40), pr, 0, 1.0f);
         const float x0 = a.x + pad, x1 = b.x - pad;
         float y = a.y + pad;
-        auto text = [&](float size, float x, float ty, ImU32 col, const char *str) { dl->AddText(font, size, ImVec2(floorf(x), floorf(ty)), col, str); };
+        auto text = [&](float size, float x, float ty, ImU32 col, const char *str) { tab_text(dl, font, size, ImVec2(floorf(x), floorf(ty)), col, str); };
         auto right = [&](float size, float xr, float ty, ImU32 col, const char *str) { text(size, xr - width(size, str), ty, col, str); };
 
-        // ---- the frame rate, the lows at its right
+        // ---- the frame rate, the lows at its right; the number right-aligned in room for three digits, so "FPS" beside
+        // it stays put from 99 to 100 and back
         const float big_top = floorf(y - big * 0.08f), base = big_top + bigf->Ascent * (big / bigf->FontSize);
-        dl->AddText(bigf, big, ImVec2(x0, big_top), cream, fps);
-        float after = x0 + big_w(fps) + fs * 0.35f;
+        const float fps_room = fmaxf(big_w(fps), big_w("000"));
+        tab_text(dl, bigf, big, ImVec2(floorf(x0 + fps_room - big_w(fps)), big_top), cream, fps);
+        float after = x0 + fps_room + fs * 0.35f;
         // "FPS" on the digits' baseline: both are Alegreya Sans, whose ascent is the same share of every size
         const float fps_top = floorf(base - font->Ascent * (sfs / font->FontSize));
         text(sfs, after, fps_top, label, "FPS");

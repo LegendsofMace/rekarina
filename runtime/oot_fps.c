@@ -220,7 +220,11 @@ static int sound_every_frame(void) {
     static int m = -1;
     if (m < 0) {
         const char *e = cfg_get("REKARINA_SOUND_JOB");
-        m = e && *e && (atoi(e) == 2 || atoi(e) == 3) ? atoi(e) - 1 : 0;   // 1: every phase, 2: phase 2 alone between whole steps
+        // 1: every phase, 2: phase 2 alone between whole steps, 3 (=4): phase 1 alone (the sound managers' updates), 4
+        // (=5): phase 0 alone: which of the job's parts a held sound needs on every frame, and what each costs
+        m = e && *e && atoi(e) >= 2 && atoi(e) <= 5 ? atoi(e) - 1 : 0;
+        if (m == 3) rt_log("oot fps: the sound job's phase 1 runs on every frame, phases 0 and 2 by whole steps (REKARINA_SOUND_JOB=4)");
+        if (m == 4) rt_log("oot fps: the sound job's phase 0 runs on every frame, phases 1 and 2 by whole steps (REKARINA_SOUND_JOB=5)");
         if (m == 1) rt_log("oot fps: the sound job runs on every frame, with a step of 0 between whole steps (REKARINA_SOUND_JOB=2)");
         if (m == 2) rt_log("oot fps: the sound job's phase 2 runs on every frame, phases 0 and 1 by whole steps (REKARINA_SOUND_JOB=3)");
     }
@@ -248,7 +252,8 @@ static void sound_gate(Cpu *c) {
         snd.runs += run;
         snd.frames++, snd.ran += run;
     }
-    int every = sound_every_frame() == 1 || (sound_every_frame() == 2 && phase == 2);
+    int every = sound_every_frame() == 1 || (sound_every_frame() == 2 && phase == 2) ||
+                (sound_every_frame() == 3 && phase == 1) || (sound_every_frame() == 4 && phase == 0);
     if (!run && !every && snd.flags_at) snd.held |= *(const volatile uint8_t *)(uintptr_t)snd.flags_at;   // what the update would read now
     int due = phase == 0 && log_due(&snd.next);
     if (due) {

@@ -42,9 +42,42 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.1">
-          <div class="head"><h2>Rekarina 2.0.1</h2><span class="meta">29 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.2">
+          <div class="head"><h2>Rekarina 2.0.2</h2><span class="meta">29 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.2: the pinned launcher, a steady overlay, the Steam Deck's scaling</h3>
+            <p>A small update on top of 2.0.1.</p>
+            <p>Updating</p>
+            <ul>
+              <li>From 2.0.0 or 2.0.1: the launcher's home screen offers it; press "Update now", then "Restart". The update builds the game's code again (a minute or a few); nothing is translated again, and your saves, settings and shader cache stay.</li>
+              <li>From 1.2.10: the update builds the game's code again and translates every shader again, once.</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>A launcher pinned to the Windows taskbar starts Rekarina with its own icon and name instead of Python, and its right-click menu says Rekarina (thanks Raupi). If you pinned it before, unpin it and pin it again once.</li>
+              <li>The performance overlay's numbers no longer jump sideways as their digits change.</li>
+            </ul>
+            <p>Steam Deck</p>
+            <ul>
+              <li>The game's own scaler network, about 3.7 ms of a Deck frame, is replaced by a plain scaling (EASU) by default. plain_scaler = 0 in rekarina.ini brings the network back.</li>
+            </ul>
+            <p>For testers</p>
+            <ul>
+              <li>Above 60 fps some sounds can go missing. Besides sound_job = 2 (about 4 % of the frame rate), sound_job = 4 and sound_job = 5 under [audio] in rekarina.ini each run one part of the game's sound work on every frame; if one of them brings the sounds back for you, tell us which (thanks Shwick).</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.2/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.2/Rekarina-Setup-2.0.2-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.2/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.2</b><code>587f1e769dbbbb041407e980246201937de95efd497dc0aaf0977729cbdb0be3</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.1">
+          <div class="head"><h2>Rekarina 2.0.1</h2><span class="meta">29 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.1: the launcher's icon</h3>
             <p>2.0 with one fix in the launcher. The game itself plays exactly as 2.0.0.</p>
@@ -278,7 +311,7 @@
               <li>Flicker that still needs checking: the light on water and the reflections in the frozen domain.</li>
               <li>Depth of field still looks coarse at 1440p (Valentyn_L).</li>
               <li>The ghost portraits (Sable), FSR frame generation under Linux with RADV (Sabotage), the right stick moving the hero (fuo).</li>
-              <li>Older processors are held back by recording each frame on the CPU; Linux and Steam Deck are not ready yet.</li>
+              <li>Older processors are held back by recording each frame on the CPU; Linux and Steam Deck were not ready yet then (they came in 2.0).</li>
             </ul>
             <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
           </details>
@@ -335,7 +368,7 @@
               <li>V-Sync modes other than Mailbox can flash the screen and change alt-tab (Arrant).</li>
               <li>Depth of field still looks coarse at 1440p (Valentyn_L).</li>
               <li>After switching between keyboard and pad in the running game, some texts already on screen keep the old buttons until they are shown again.</li>
-              <li>Linux and Steam Deck: not ready yet.</li>
+              <li>Linux and Steam Deck: not ready yet then (they came in 2.0).</li>
             </ul>
             <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
           </details>
@@ -539,7 +572,7 @@
               <li>A glitchy sound right after playing the ocarina: not reproduced yet. A problem report right after it happens would help a lot.</li>
               <li>DLSS ghosting on the hero's tunic and hat.</li>
               <li>The action hint's big button can keep the keyboard's key after you switch a pad on, until the next start.</li>
-              <li>Sharpness for every upscaler, HDR live preview, PsychoV35: coming. Linux and Steam Deck: not ready yet.</li>
+              <li>Sharpness for every upscaler, HDR live preview, PsychoV35: coming. Linux and Steam Deck: not ready yet then (they came in 2.0).</li>
             </ul>
             <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
           </details>
@@ -593,7 +626,7 @@
               <li>A glitchy sound right after playing the ocarina: not reproduced yet. A problem report right after it happens would help a lot.</li>
               <li>DLSS ghosting on the hero's tunic and hat.</li>
               <li>The action hint's big button can keep the keyboard's key after you switch a pad on, until the next start.</li>
-              <li>Sharpness for every upscaler, HDR live preview, PsychoV35: coming. Linux and Steam Deck: not ready yet.</li>
+              <li>Sharpness for every upscaler, HDR live preview, PsychoV35: coming. Linux and Steam Deck: not ready yet then (they came in 2.0).</li>
             </ul>
             <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
           </details>
@@ -650,7 +683,7 @@
               <li>DLSS ghosting on the hero's tunic and hat (the default mode doesn't have it).</li>
               <li>The big button of the action hint can keep the keyboard's key after you switch a pad on, until the next start.</li>
               <li>Sharpness for every upscaler, HDR live preview, PsychoV35: coming.</li>
-              <li>Linux and Steam Deck: not ready yet.</li>
+              <li>Linux and Steam Deck: not ready yet then (they came in 2.0).</li>
             </ul>
             <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
           </details>

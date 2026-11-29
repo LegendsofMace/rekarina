@@ -1,29 +1,29 @@
 {
- "tag_name": "v2.0.1",
- "name": "Rekarina 2.0.1",
+ "tag_name": "v2.0.2",
+ "name": "Rekarina 2.0.2",
  "html_url": "https://rekarina.dev/",
- "body": "## Rekarina 2.0.1: the launcher's icon\n\n2.0 with one fix in the launcher. The game itself plays exactly as 2.0.0.\n\nUpdating\n- From 2.0.0: the launcher's home screen offers it; press \"Update now\", then \"Restart\". The update builds the game's code again (a minute or a few); nothing is translated again, and your saves, settings and shader cache stay.\n- From 1.2.10: as for 2.0.0, the update builds the game's code again and translates every shader again, once.\n\nFixed\n- The launcher shows the Rekarina icon on the Windows taskbar instead of Python's, and has its icon on Linux too.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+ "body": "## Rekarina 2.0.2: the pinned launcher, a steady overlay, the Steam Deck's scaling\n\nA small update on top of 2.0.1.\n\nUpdating\n- From 2.0.0 or 2.0.1: the launcher's home screen offers it; press \"Update now\", then \"Restart\". The update builds the game's code again (a minute or a few); nothing is translated again, and your saves, settings and shader cache stay.\n- From 1.2.10: the update builds the game's code again and translates every shader again, once.\n\nFixed\n- A launcher pinned to the Windows taskbar starts Rekarina with its own icon and name instead of Python, and its right-click menu says Rekarina (thanks Raupi). If you pinned it before, unpin it and pin it again once.\n- The performance overlay's numbers no longer jump sideways as their digits change.\n\nSteam Deck\n- The game's own scaler network, about 3.7 ms of a Deck frame, is replaced by a plain scaling (EASU) by default. plain_scaler = 0 in rekarina.ini brings the network back.\n\nFor testers\n- Above 60 fps some sounds can go missing. Besides sound_job = 2 (about 4 % of the frame rate), sound_job = 4 and sound_job = 5 under [audio] in rekarina.ini each run one part of the game's sound work on every frame; if one of them brings the sounds back for you, tell us which (thanks Shwick).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
  "assets": [
   {
-   "name": "Rekarina-Setup-2.0.1-windows.zip",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.1/Rekarina-Setup-2.0.1-windows.zip",
-   "size": 157564671,
-   "digest": "sha256:c74f853c555244f3408e46d967540cd838e5e96f5529868a278c8eea2890a007"
+   "name": "Rekarina-Setup-2.0.2-windows.zip",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.2/Rekarina-Setup-2.0.2-windows.zip",
+   "size": 157566970,
+   "digest": "sha256:342b1a45ac60200ab0f4810edc76b3ff0b9b722185ebebdf8cd25ad622f1d54f"
   },
   {
    "name": "Rekarina.exe",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.1/Rekarina.exe",
-   "size": 158013631,
-   "digest": "sha256:aca541bdb1074589f154250b1e3552614a6b6cbc645b45c90567b5e89d6c2f00"
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.2/Rekarina.exe",
+   "size": 158015930,
+   "digest": "sha256:587f1e769dbbbb041407e980246201937de95efd497dc0aaf0977729cbdb0be3"
   },
   {
    "name": "SHA256SUMS",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.1/SHA256SUMS",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.2/SHA256SUMS",
    "size": 178
   },
   {
    "name": "SHA256SUMS.sig",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.1/SHA256SUMS.sig",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.2/SHA256SUMS.sig",
    "size": 129
   }
  ]

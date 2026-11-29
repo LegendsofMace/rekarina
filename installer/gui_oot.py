@@ -1121,6 +1121,7 @@ class RekarinaApp(App):
             style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, (style & ~WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW)
             self.set_window_icon(hwnd)
+            self.set_taskbar_identity(hwnd)
             corner = ctypes.c_int(2)   # DWMWCP_ROUND
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
             self.root.withdraw()
@@ -1155,6 +1156,61 @@ class RekarinaApp(App):
                 u.SendMessageW(hwnd, WM_SETICON, which, h)
                 icons.append(h)
         self.window_icons = icons   # the handles live as long as the window
+
+    def set_taskbar_identity(self, hwnd):
+        """Windows: what the taskbar pins and names for this window. The window belongs to pythonw.exe, so a pin
+        started Python and the button's menu said "Python" (Raupi, 2.0.1). The shell reads the window's own relaunch
+        properties instead (its property store, SHGetPropertyStoreForWindow): the command is the setup folder's
+        Rekarina-Launcher.exe, the name "Rekarina", the icon that exe's (the shortcuts' icon), and the application ID
+        the process has (app_id), set last because it is what makes the shell read the other three. A source checkout
+        (no launcher exe) is left as it is. Returns True when all four were set."""
+        exe = self.layout.root / oot.LAUNCHER_EXE
+        if not hwnd or not exe.is_file():
+            return False
+        import ctypes
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [('d1', wintypes.DWORD), ('d2', wintypes.WORD), ('d3', wintypes.WORD), ('d4', ctypes.c_ubyte * 8)]
+
+        class PROPERTYKEY(ctypes.Structure):
+            _fields_ = [('fmtid', GUID), ('pid', wintypes.DWORD)]
+
+        class PROPVARIANT(ctypes.Structure):   # vt, three reserved words, then the value union (16 bytes on x64)
+            _fields_ = [('vt', wintypes.USHORT), ('r1', wintypes.USHORT), ('r2', wintypes.USHORT), ('r3', wintypes.USHORT),
+                        ('psz', ctypes.c_wchar_p), ('pad', ctypes.c_void_p)]
+
+        def guid(text):
+            h = text.replace('-', '')
+            return GUID(int(h[0:8], 16), int(h[8:12], 16), int(h[12:16], 16),
+                        (ctypes.c_ubyte * 8)(*bytes.fromhex(h[16:32])))
+
+        app_model = guid('9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3')   # PKEY_AppUserModel_*
+        values = [(2, f'"{exe}"'),          # RelaunchCommand
+                  (4, 'Rekarina'),          # RelaunchDisplayNameResource
+                  (3, f'{exe},0'),          # RelaunchIconResource
+                  (5, APP_ID)]              # ID, last
+        try:
+            shell32 = ctypes.WinDLL('shell32')
+            shell32.SHGetPropertyStoreForWindow.restype = ctypes.HRESULT
+            shell32.SHGetPropertyStoreForWindow.argtypes = [wintypes.HWND, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+            store = ctypes.c_void_p()
+            shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(guid('886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99')),
+                                                ctypes.byref(store))   # IID_IPropertyStore
+            vtbl = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            release = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vtbl[2])
+            set_value = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY),
+                                           ctypes.POINTER(PROPVARIANT))(vtbl[6])
+            commit = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p)(vtbl[7])
+            try:
+                for pid, text in values:
+                    set_value(store, ctypes.byref(PROPERTYKEY(app_model, pid)), ctypes.byref(PROPVARIANT(vt=31, psz=text)))
+                commit(store)
+            finally:
+                release(store)
+            return True
+        except (AttributeError, OSError, ValueError):
+            return False
 
     def minimise(self):
         if os.name == 'nt' and self.root.overrideredirect():
@@ -4844,6 +4900,9 @@ def fit_small_screen():
         pass
 
 
+APP_ID = 'Rekarina.Launcher'   # the launcher's application user model ID (app_id, App.set_taskbar_identity)
+
+
 def app_id():
     """Windows: the launcher's own application ID, before its first window. The window belongs to pythonw.exe, and
     without an ID of its own the taskbar showed Python's icon for it (the owner, 2.0); with one, Windows takes the
@@ -4852,7 +4911,7 @@ def app_id():
         return
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Rekarina.Launcher')
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (AttributeError, OSError):
         pass
 

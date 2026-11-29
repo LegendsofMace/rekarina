@@ -466,6 +466,12 @@ static const ProfileKey DECK[] = {
     // Deck, rc.24: the forest at 24 fps either way, bound by the CPU, so the larger scene costs nothing seen).
     {"GAME_RES", "720"}, {"DLAA", "1"}, {"TAA", "fsr1"}, {"DLSS", "quality"}, {"REPLAY_ASYNC", "1"},
     {"REPLAY_THREADS", "6"}, {"MESH_EMULATE", "1"},
+    // The 3D scene enlarged by EASU instead of the game's own scaler network (vk_fsr.c vk_fsr_plain): the network was
+    // the costliest single dispatch of a Deck frame, about 3.7 ms of GPU work (a tester's pass timings, rc.20), on a
+    // frame the GPU bounds once the memory comes from the driver (34-35 fps in the forest, rc.27); EASU there costs well
+    // under a millisecond, and the picture is a touch softer (the owner's choice, 2026-11-29). plain_scaler = 0 brings
+    // the network back.
+    {"PLAIN_SCALER", "1"},
     // Guest memory from the GPU driver under Linux (vk_memory.c vk_mem_driver_memory; auto takes it on NVIDIA only). Under
     // shadow storage a tester's Deck in the forest (rc.24) spent 9.7 ms of every 40 ms frame on write-watch queries (880
     // a frame over 4,400 MiB) and about 4.8 ms more copying pools into their shadows: the CPU the forest is bound by. The
