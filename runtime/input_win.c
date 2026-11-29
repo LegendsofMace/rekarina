@@ -85,6 +85,7 @@ uint32_t input_key_char(int key) {
 // ---- mouse camera: raw motion accumulated by the window thread, one stick sample per presented frame
 static volatile LONG mouse_dx, mouse_dy;   // raw counts since the last frame sample
 static volatile LONG mouse_travel;          // raw counts moved in total, captured or not (ikb_mouse_travel)
+static volatile LONG mouse_wheel;           // the wheel's turn not yet taken (ikb_wheel_take), 120 a notch
 static volatile LONG cur_captured;         // cursor hidden and confined to the client area
 static volatile LONG cur_centred;          // cursor mode: cursor_take put the cursor in the middle since the capture began
 static volatile LONG cur_active;           // WM_ACTIVATEAPP: the window's application is active
@@ -307,6 +308,8 @@ int input_window_msg(HWND h, UINT m, WPARAM w, LPARAM l, LRESULT *res) {
         }
         if (ri.header.dwType != RIM_TYPEMOUSE) break;
         if (key_src > 0 && ri.data.mouse.usButtonFlags) buttons_raw(ri.data.mouse.usButtonFlags);
+        if (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)   // (the wheel's turn, 120 a notch: oot_menu_mouse.c)
+            InterlockedAdd(&mouse_wheel, (SHORT)ri.data.mouse.usButtonData);
         if (!(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG x = ri.data.mouse.lLastX, y = ri.data.mouse.lLastY;
             InterlockedAdd(&mouse_travel, (x < 0 ? -x : x) + (y < 0 ? -y : y));
@@ -428,6 +431,13 @@ static void cursor_take(int32_t *dx, int32_t *dy) {
         InterlockedExchange(&cur_centred, 1);
     }
     ReleaseSRWLockExclusive(&cur_lock);
+}
+
+// The wheel's whole notches since the last call (up positive); what is left of a notch stays for the next.
+int ikb_wheel_take(void) {
+    LONG w = InterlockedCompareExchange(&mouse_wheel, 0, 0), n = w / WHEEL_DELTA;
+    if (n) InterlockedAdd(&mouse_wheel, -n * WHEEL_DELTA);
+    return (int)n;
 }
 
 void ikb_mouse_take(int32_t *dx, int32_t *dy) {

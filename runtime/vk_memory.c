@@ -6134,6 +6134,54 @@ static void freeze_pass(void) {
     if (t0) fz_ns += plat_now_ns() - t0;
 }
 
+// The pre-snapshot's choice and its thread (TEST knobs, 2026-11-29). It looked at the pools the previous submission
+// used, and the frame's big submission follows two small ones (vk_exec.c leaves those out), so it found almost none:
+// 0.0 queries a frame in the field and the Market, every query then made by mirror_sync on the replay thread (about
+// 59 a frame, 0.65-0.8 ms there, the global memory table's sync at the first such binding of each submission).
+// REKARINA_PRESNAP_WINDOW=<n> (default 1, as before): the pools any of the last n submissions synced.
+// REKARINA_PRESNAP_ASYNC=1: the batched queries run on a thread of their own while the replay records, one run at a
+// time under gen_lock, so a region the replay reaches first is queried there as before and the thread skips it; a
+// newer submission's begin stops the old list (its regions were snapped for an older epoch).
+static int presnap_window = -1, presnap_async = -1;
+static struct {
+    PlatMutex m;
+    PlatCond cv;
+    uint64_t (*run)[2];
+    int n, cap;
+    uint32_t job, epoch;
+    uint64_t queries;   // atomic: what the thread made, added to mrep at the next begin
+    int started;
+} PS = {PLAT_MUTEX_INIT, PLAT_COND_INIT};
+
+static void presnap_main(void *arg) {
+    (void)arg;
+    uint64_t (*mine)[2] = NULL;
+    int cap = 0;
+    plat_mutex_lock(&PS.m);
+    for (;;) {
+        while (!PS.n) plat_cond_wait(&PS.cv, &PS.m);
+        int n = PS.n;
+        uint32_t job = PS.job, epoch = PS.epoch;
+        if (n > cap) {
+            cap = n;
+            mine = realloc(mine, sizeof *mine * (size_t)cap);
+            if (!mine) rt_fatal("mem: out of memory (pre-snapshot runs)");
+        }
+        memcpy(mine, PS.run, sizeof *mine * (size_t)n);
+        PS.n = 0;
+        plat_mutex_unlock(&PS.m);
+        uint64_t q = 0;
+        for (int i = 0; i < n; i++) {
+            if (__atomic_load_n(&PS.job, __ATOMIC_ACQUIRE) != job) break;   // a newer submission began
+            plat_mutex_lock(&gen_lock);
+            if (__atomic_load_n(&mepoch, __ATOMIC_ACQUIRE) == epoch) q += snap_regions(mine[i][0], mine[i][1], epoch);
+            plat_mutex_unlock(&gen_lock);
+        }
+        __atomic_add_fetch(&PS.queries, q, __ATOMIC_RELAXED);
+        plat_mutex_lock(&PS.m);
+    }
+}
+
 // presnap: query the write-watch state of the pools the previous submission used, in a few batched calls, before
 // this one's first accesses (each access queries its own regions otherwise: mirror_sync). vk_exec.c leaves it out for
 // a small submission (REKARINA_PRESNAP_MIN_KB): the game's main thread submits two small ones a frame right after the
@@ -6171,18 +6219,54 @@ void vk_mem_mirror_begin_ex(int presnap) {
     ww_ep++;
     uint64_t b0 = ww_bytes;
     sec1 = sec_begin();
+    if (presnap_window < 0) {
+        const char *e = cfg_get("REKARINA_PRESNAP_WINDOW");
+        presnap_window = e && *e ? atoi(e) : 1;
+        if (presnap_window < 1) presnap_window = 1;
+        e = cfg_get("REKARINA_PRESNAP_ASYNC");
+        presnap_async = e && *e == '1';
+        if (presnap_window != 1 || presnap_async)
+            rt_log("mem: pre-snapshot of the pools the last %d submission%s synced%s", presnap_window,
+                   presnap_window == 1 ? "" : "s", presnap_async ? ", on a thread of its own" : "");
+    }
+    mrep.presnap_queries += __atomic_exchange_n(&PS.queries, 0, __ATOMIC_RELAXED);
+    int async = presnap && presnap_async;
+    if (async) {
+        plat_mutex_lock(&PS.m);
+        PS.n = 0;
+        __atomic_store_n(&PS.job, PS.job + 1, __ATOMIC_RELEASE);   // the thread's older list stops at its next run
+        PS.epoch = mepoch;
+    }
     for (int i = 0; i < nm && presnap; i++) {
         const PoolRec *r = mlist[i];
-        if (r->acc_sub != prev) continue;
+        if (!r->acc_sub || prev - r->acc_sub >= (uint32_t)presnap_window) continue;   // as before with a window of 1
         uint64_t a = r->import_lo >> SNAP_SHIFT, b = (r->import_hi - 1) >> SNAP_SHIFT;
         if (have && a <= run1 + 1 + (uint64_t)mirror_gap) {
             if (b > run1) run1 = b;
             continue;
         }
-        if (have) q += snap_regions(run0, run1, mepoch);
+        if (have) {
+            if (!async) q += snap_regions(run0, run1, mepoch);
+            else {
+                if (PS.n == PS.cap) grow((void **)&PS.run, &PS.cap, sizeof *PS.run);
+                PS.run[PS.n][0] = run0, PS.run[PS.n][1] = run1, PS.n++;
+            }
+        }
         run0 = a, run1 = b, have = 1;
     }
-    if (have) q += snap_regions(run0, run1, mepoch);
+    if (have) {
+        if (!async) q += snap_regions(run0, run1, mepoch);
+        else {
+            if (PS.n == PS.cap) grow((void **)&PS.run, &PS.cap, sizeof *PS.run);
+            PS.run[PS.n][0] = run0, PS.run[PS.n][1] = run1, PS.n++;
+        }
+    }
+    if (async) {
+        if (!PS.started && (PS.started = 1) && !plat_thread_spawn(presnap_main, NULL, "pre-snapshot", 0))
+            rt_log("mem: the pre-snapshot thread did not start: the replay queries its regions itself"), PS.n = 0;
+        if (PS.n) plat_cond_signal(&PS.cv);
+        plat_mutex_unlock(&PS.m);
+    }
     sec_end(SEC_MB_SNAP, sec1);
     mrep.presnap_bytes += ww_bytes - b0;
     if (freeze_idle) {

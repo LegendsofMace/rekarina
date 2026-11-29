@@ -536,7 +536,8 @@ static int log_says_lost(const char *path) {
         if (got > 0) {
             b[got] = 0;
             for (int64_t i = 0; i < got; i++) if (!b[i]) b[i] = ' ';
-            lost = strstr(b, "vk: device lost") != NULL || strstr(b, "the device is lost") != NULL || strstr(b, "failed (-4") != NULL;
+            lost = strstr(b, "vk: device lost") != NULL || strstr(b, "the device is lost") != NULL || strstr(b, "failed (-4") != NULL ||
+                   strstr(b, "vk: GPU hang") != NULL;
         }
     }
     free(b);
@@ -578,9 +579,9 @@ int report_last_run_failed(void) {
         if (got > 0) {
             b[got] = 0;
             for (int64_t i = 0; i < got; i++) if (!b[i]) b[i] = ' ';
-            known = strstr(b, "FATAL") != NULL || strstr(b, "vk: device lost") != NULL;
+            known = strstr(b, "FATAL") != NULL || strstr(b, "vk: device lost") != NULL || strstr(b, "vk: GPU hang") != NULL;
             lost_device = strstr(b, "vk: device lost") != NULL || strstr(b, "the device is lost") != NULL ||
-                          strstr(b, "failed (-4") != NULL;
+                          strstr(b, "failed (-4") != NULL || strstr(b, "vk: GPU hang") != NULL;
         }
     }
     free(b);

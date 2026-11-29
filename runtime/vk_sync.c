@@ -442,13 +442,25 @@ int vk_sync_results_point(void) {
 
 static void completion_main(void *arg) {
     VkCtx *c = arg;
+    // A GPU that finishes nothing for 3 s while work is pending has hung. On the Deck the kernel reset the GPU about
+    // 6 s after a page fault and the process was killed with signal 9 some 5 s later (2026-11-29, 2.0.0 and 2.0.2), so
+    // no device loss ever reached the game and its log said nothing of where the GPU was: the breadcrumbs and the marks
+    // are read at the hang itself (vk_device.c vk_gpu_hang_report), once per run.
+    uint64_t hang_ns = 3000000000ull, hang_reached = 0, hang_since = 0;
+    {   // DEBUG-HANGMS: REKARINA_HANG_MS=<n>: another time without progress (a short one tries the report out)
+        const char *e = cfg_get("REKARINA_HANG_MS");
+        if (e && atoi(e) > 0) hang_ns = (uint64_t)atoi(e) * 1000000ull;
+    }
+    int hang_said = 0;
     plat_mutex_lock(&st_lock);
     for (;;) {
         int res_on = vk_sync_results_on();
+        int idle = 0;
         while (!stop && done == issued && (!res_on || res_done == res_issued) && !(qn && queue[qhead].fence <= res_done) &&
                !(lqn && lqueue[lqhead].fence <= done))
-            plat_cond_wait(&cv_work, &st_lock);
+            plat_cond_wait(&cv_work, &st_lock), idle = 1;
         if (stop) break;
+        if (idle) hang_since = 0;   // the clock starts with the work that woke the thread
         uint64_t reached = done, rreached = res_done;
         if (issued > done || (res_on && res_issued > res_done)) {
             uint64_t want[2] = {done + 1, res_done + 1};
@@ -465,6 +477,16 @@ static void completion_main(void *arg) {
             if (res_on) vkGetSemaphoreCounterValue(c->device, res_sem, &rreached);
             vkGetSemaphoreCounterValue(c->device, c->timeline, &reached);
             FT(FT_NOTE, 11, reached, rreached);
+            {
+                uint64_t now = plat_now_ns(), iss = __atomic_load_n(&issued, __ATOMIC_RELAXED);
+                if (!hang_since || reached != hang_reached || reached >= iss)
+                    hang_reached = reached, hang_since = now, hang_said = 0;
+                else if (!hang_said && now - hang_since > hang_ns) {
+                    hang_said = 1;
+                    void vk_gpu_hang_report(double secs, uint64_t reached, uint64_t issued);
+                    vk_gpu_hang_report((double)(now - hang_since) / 1e9, reached, iss);
+                }
+            }
             plat_mutex_lock(&st_lock);
             if (reached > issued) reached = issued;
             if (!res_on) rreached = reached;

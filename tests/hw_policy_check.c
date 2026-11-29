@@ -40,12 +40,12 @@ int main(void) {
         CHECK(pc, mesh_task_cond, 1); CHECK(pc, color_tail_refused, 0); CHECK(pc, mirror_sparse, 1); CHECK(pc, import_grace_s, 0);
         CHECK(pc, mesh_task_emu, 0);
     }
-    {   // RTX 30: DLSS, no DLSS frame generation (the frame generation row runs FSR's there)
+    {   // RTX 30: DLSS, and DLSS frame generation offered (from the RTX 20 series on since 2.0.0-rc.25; Streamline decides)
         const char *pc = "RTX 3060";
         HwPolicy p = run(pc, (HwFacts){.vendor = 0x10de, .device = 0x2504, .api_version = API(1, 4, 312),
                                        .driver_id = HW_DRV_NVIDIA_PROPRIETARY, .name = "NVIDIA GeForce RTX 3060",
                                        .driver_info = "591.44", .subtexel_bits = 8});
-        CHECK(pc, rtx, 1); CHECK(pc, rtx_fg, 0); CHECK(pc, async_compute, 1);
+        CHECK(pc, rtx, 1); CHECK(pc, rtx_fg, 1); CHECK(pc, async_compute, 1);
     }
     {   // a GTX card: NVIDIA's rules, no DLSS
         const char *pc = "GTX 1660";
@@ -100,6 +100,13 @@ int main(void) {
         CHECK(pc, color_tail_refused, 0); CHECK(pc, import_grace_s, 0); CHECK(pc, mirror_sparse, 0); CHECK(pc, fsr4_exts, 1);
         CHECK(pc, feedback_layout, 1); CHECK(pc, mesh_whole, 1); CHECK(pc, pred_wait, 0); CHECK(pc, cache_reset_mb, 768);
         CHECK(pc, mesh_task_emu, 0);
+    }
+    {   // Navi 21 under RADV: its native mesh path hung at the foliage's indirect mesh draws too (2.0.2, an RX 6800)
+        const char *pc = "RX 6800 (RADV)";
+        HwPolicy p = run(pc, (HwFacts){.vendor = 0x1002, .device = 0x73bf, .api_version = API(1, 4, 363),
+                                       .driver_id = HW_DRV_MESA_RADV, .name = "AMD Radeon RX 6800 (RADV NAVI21)",
+                                       .driver_info = "Mesa 26.3.1", .subtexel_bits = 8});
+        CHECK(pc, amd_prop, 0); CHECK(pc, mesa, 1); CHECK(pc, mesh_task_emu, 1); CHECK(pc, mesh_task_cond, 1);
     }
     {   // Intel's Windows driver on Arc
         const char *pc = "Arc B570";

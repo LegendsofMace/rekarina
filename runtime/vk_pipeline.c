@@ -4048,11 +4048,20 @@ static int skip_write(const char *sp, const SkipLine *L, size_t n) {
     return ok;
 }
 
-// The entry steps that died on this GPU and driver (key), from <dir>/entry-step-serial.txt ("<key> <count>"), with add
-// one more counted there first. A file of another GPU or driver goes.
+// The entry steps that crashed on this GPU and driver (key), from <dir>/entry-step-crashes.txt ("<key> <count>"), with
+// add one more counted there first. A file of another GPU or driver goes. Until 2.0.2 the count was entry-step-serial.txt
+// and took any entry step that did not end, a run killed from outside too (skip_init counts a crash only now): that
+// file goes unread once, so a player put on one build at a time by closed runs builds in parallel again, and real
+// crashes count anew (or entry_serial = 1 in rekarina.ini keeps it so at once).
 static int entry_deaths(const char *dir, const char *key, int add) {
     char ep[PLAT_PATH_MAX * 2 + 48], k[40] = "", line[64];
     snprintf(ep, sizeof ep, "%s/entry-step-serial.txt", dir);
+    if (plat_file_exists(ep)) {
+        plat_file_delete(ep);
+        rt_log("vk_pipeline: entry-step-serial.txt (deaths counted before 2.0.3, crashes and runs ended from outside "
+               "alike) removed: the entry step builds in parallel again until two crashes are counted");
+    }
+    snprintf(ep, sizeof ep, "%s/entry-step-crashes.txt", dir);
     uint64_t en = 0;
     char *e = (char *)plat_file_read(ep, &en);
     int n = 0;
@@ -4110,7 +4119,16 @@ static void skip_init(const char *dir) {
                     snprintf(e->key, sizeof e->key, "%s", key);
                 }
             }
-            if (seen && q) entry_deaths(dir, key, 1);   // the entry step died: counted for this GPU and driver
+            // The entry step died: counted for this GPU and driver when the run's log ends in a crash or a lost device
+            // (report.c report_last_run_failed: "FATAL", "vk: device lost"). A run ended from outside (killed, a
+            // closed terminal, Steam's Stop) leaves the journal too but no such line, and two of those put an RX 6800
+            // under Linux on one build at a time, about eight minutes for the step after an update (a player, 2.0.1).
+            if (seen && q) {
+                int report_last_run_failed(void);
+                if (report_last_run_failed()) entry_deaths(dir, key, 1);
+                else rt_log("vk_pipeline: the last entry step stopped without a crash in its log (ended from outside): "
+                            "not counted toward building one at a time");
+            }
             if (seen && skip_write(sp, L, n)) {
                 rt_log("vk_pipeline: the last %s died while the driver built %d variants; %d of them were in flight at "
                        "an earlier death too and are skipped from now on on this GPU and driver, the others are built "
@@ -5629,7 +5647,7 @@ void vk_pipeline_prewarm(void) {
     int nt = 0, nb = SK.serial ? 1 : cpus;   // one builder where an entry step died on this GPU and driver (skip_init)
     if (SK.serial && work)
         rt_log("vk_pipeline: entry step: one build at a time: an entry step died on this GPU and driver before "
-               "(entry-step-serial.txt; REKARINA_ENTRY_SERIAL=0 builds in parallel)");
+               "(entry-step-crashes.txt; REKARINA_ENTRY_SERIAL=0 builds in parallel)");
     if (SK.serial) PW.lib_cap = 1;
     for (int i = 0; i < nb && i < PW_THREADS && work; i++)
         if ((t[nt] = plat_thread_new(pw_builder, (void *)(intptr_t)nt, "entry step"))) nt++;

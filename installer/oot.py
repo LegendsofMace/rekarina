@@ -1328,6 +1328,7 @@ class Package(Step):
         preset_args = ['--preset-note', f'{components.describe(gpu) or "graphics card not detected"}: preset {chosen["id"]}']
         for k, v in chosen['settings'].items():
             preset_args += ['--set', f'{k}={v}']
+        stop_leftover_preparations(ctx)
         code, log = run_tool(ctx, self.id, layout.tools / 'package_oot.py', [
             '--nup', ctx.nup, '--build', build, '--exefs', ctx.dest / 'exefs', '--xlate', layout.xlate, '--out', ctx.dest,
             '--prompts', opt.prompts or 'auto', '--lang', opt.lang or 'en-US', *preset_args,
@@ -1539,6 +1540,47 @@ def stop_background(dest, proc=None, grace=BACKGROUND_GRACE + 0.5):
             (Path(dest) / 'shader-prepare-journal.bin').unlink(missing_ok=True)
         stop.unlink(missing_ok=True)   # the job is gone: the file has done its work
     return ended
+
+
+def stop_leftover_preparations(ctx, wait=BACKGROUND_STOP_WAIT):
+    """Before the package step replaces the game exe: a preparation run of it that a launcher left behind (the launcher
+    updated itself, or an older one still open, while its background work had a library in the driver's hands) is
+    asked to stop as the launcher asks it (BACKGROUND_STOP), given `wait` seconds, then ended with what it started. A
+    player's Rekarina.exe is never touched: only runs with a preparation switch on their command line count
+    (shaderjob.preparations_running), and the package step still reports a game that holds the file. Seen 2026-11-29:
+    the 2.0.1 launcher's warm-up on an Arc A380 (minutes a shader) kept going under the 2.0.2 setup, whose copy then
+    stopped with "Rekarina.exe is in use"."""
+    from . import shaderjob
+    exe = ctx.dest / GAME_EXE
+    if not exe.is_file():
+        return
+    try:
+        pids = shaderjob.preparations_running(exe)
+    except OSError:
+        return
+    if not pids:
+        return
+    ctx.reporter.log(f'{GAME_EXE}: a preparation run left behind is still going (pid {", ".join(map(str, pids))}): '
+                     f'asked to stop, {wait:.0f} s at most')
+    stop = ctx.dest / BACKGROUND_STOP
+    try:
+        stop.parent.mkdir(parents=True, exist_ok=True)
+        stop.write_bytes(b'')   # (the setup's end removes it with the background work's new state)
+    except OSError:
+        pass
+    until = time.monotonic() + wait
+    while pids and time.monotonic() < until:
+        time.sleep(0.25)
+        pids = shaderjob.preparations_running(exe)
+    if pids:
+        shaderjob.kill_pids(pids)
+        until = time.monotonic() + 5
+        while shaderjob.preparations_running(exe) and time.monotonic() < until:
+            time.sleep(0.1)
+        (ctx.dest / 'shader-prepare-journal.bin').unlink(missing_ok=True)   # (a killed build is no suspect: stop_background)
+        ctx.reporter.log(f'{GAME_EXE}: the preparation run did not stop in {wait:.0f} s and was ended')
+    else:
+        ctx.reporter.log(f'{GAME_EXE}: the preparation run stopped')
 
 
 def wait_child(proc, stopped, poll=0.2):

@@ -42,9 +42,44 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.2">
-          <div class="head"><h2>Rekarina 2.0.2</h2><span class="meta">29 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.3">
+          <div class="head"><h2>Rekarina 2.0.3</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.3: the mouse in the game's menus, and crash fixes</h3>
+            <p>Updating</p>
+            <ul>
+              <li>From 2.0.0 to 2.0.2: the launcher's home screen offers it; press "Update now", then "Restart". The update translates the game's code to C again and builds it (a few minutes); shaders are not translated again, and your saves, settings and shader cache stay.</li>
+              <li>From 1.2.10: the update also translates every shader again, once.</li>
+            </ul>
+            <p>New</p>
+            <ul>
+              <li>The mouse in the game's own menus: once the mouse or the keyboard was used last, the pointer shows on the pause screen, the title's lists, the options, the save dialogs and the talk choices. Hovering selects, a left click confirms, a right click goes back, the wheel turns the pause screen's pages and scrolls lists, and the tabs, the L and R signs and the Back prompt take a click. With a gamepad the menus stay as they are. Windows only for now. menu_cursor = 0 in rekarina.ini turns it off (thanks alabeo for the idea).</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>Closing the game with NVIDIA frame generation on could end in a crash message, and the next start then left frame generation off (thanks Revenge).</li>
+              <li>Radeon RX 6600 to 6950 under Linux could lose the graphics device at the grass and plants; they now take the same safe path as on Windows (thanks MozkoMor).</li>
+              <li>A switch between keyboard and gamepad with the pause screen open left the old device's button on its guide (Back) after the screen opened again.</li>
+              <li>Shader preparation went on one program at a time after the game had been closed from outside during its first step; only real crashes count toward that now (thanks MozkoMor).</li>
+              <li>An update could stop with "Rekarina.exe is in use" while an older launcher's shader preparation still ran in the background; the setup now ends that preparation itself (thanks Meow).</li>
+            </ul>
+            <p>For testers</p>
+            <ul>
+              <li>A graphics card that stops finishing its work is written into the log at once ("GPU hang", with where it stopped), even when the system ends the game before it can report a lost device; the next start then marks the draws. This is for the Steam Deck's forest crash (thanks GavlanWantSoul): one forest run with REKARINA_DRAW_CRUMBS=1 has the marks from the start.</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.3/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.3/Rekarina-Setup-2.0.3-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.3/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.3</b><code>ccb6c035d86b9f8d36e5eb6f0e64bcaa236d25bc953dfafb9347d2c00e656233</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.2">
+          <div class="head"><h2>Rekarina 2.0.2</h2><span class="meta">29 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.2: the pinned launcher, a steady overlay, the Steam Deck's scaling</h3>
             <p>A small update on top of 2.0.1.</p>

@@ -310,6 +310,29 @@
     }
    ],
    "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.3",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.3: the mouse in the game's menus, and crash fixes\n\nUpdating\n- From 2.0.0 to 2.0.2: the launcher's home screen offers it; press \"Update now\", then \"Restart\". The update translates the game's code to C again and builds it (a few minutes); shaders are not translated again, and your saves, settings and shader cache stay.\n- From 1.2.10: the update also translates every shader again, once.\n\nNew\n- The mouse in the game's own menus: once the mouse or the keyboard was used last, the pointer shows on the pause screen, the title's lists, the options, the save dialogs and the talk choices. Hovering selects, a left click confirms, a right click goes back, the wheel turns the pause screen's pages and scrolls lists, and the tabs, the L and R signs and the Back prompt take a click. With a gamepad the menus stay as they are. Windows only for now. menu_cursor = 0 in rekarina.ini turns it off (thanks alabeo for the idea).\n\nFixed\n- Closing the game with NVIDIA frame generation on could end in a crash message, and the next start then left frame generation off (thanks Revenge).\n- Radeon RX 6600 to 6950 under Linux could lose the graphics device at the grass and plants; they now take the same safe path as on Windows (thanks MozkoMor).\n- A switch between keyboard and gamepad with the pause screen open left the old device's button on its guide (Back) after the screen opened again.\n- Shader preparation went on one program at a time after the game had been closed from outside during its first step; only real crashes count toward that now (thanks MozkoMor).\n- An update could stop with \"Rekarina.exe is in use\" while an older launcher's shader preparation still ran in the background; the setup now ends that preparation itself (thanks Meow).\n\nFor testers\n- A graphics card that stops finishing its work is written into the log at once (\"GPU hang\", with where it stopped), even when the system ends the game before it can report a lost device; the next start then marks the draws. This is for the Steam Deck's forest crash (thanks GavlanWantSoul): one forest run with REKARINA_DRAW_CRUMBS=1 has the marks from the start.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158030772,
+     "sha256": "ccb6c035d86b9f8d36e5eb6f0e64bcaa236d25bc953dfafb9347d2c00e656233"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.3-windows.zip",
+     "size": 157581824,
+     "sha256": "27af58ce29de8445411b5ab50380a6add2396fc767064a46cc03850c001bd28a"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 178,
+     "sha256": "552051c78bee393b4a08c97429fcf4b8049cd89cf12e7dcd2e2149d958b8e730"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
   }
  ]
 }

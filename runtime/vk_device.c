@@ -1260,6 +1260,19 @@ static const char *fault_address_type(VkDeviceFaultAddressTypeEXT t) {
     }
 }
 
+// A hang seen before any loss (vk_sync.c completion_main: no submission finished for seconds while work was pending):
+// the breadcrumbs and the pass and draw marks that are on, once per run, while the GPU still holds them. The line's
+// "GPU hang" counts as a lost device for the runs after it (report.c), which mark their passes and draws (vk_crumbs.c
+// marks_after_loss): the Deck's faults ended in a kill before the game saw a loss, so no run after them had the marks.
+void vk_gpu_hang_report(double secs, uint64_t reached, uint64_t issued) {
+    static int said;
+    if (__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED)) return;
+    rt_log("vk: GPU hang: no submission finished for %.1f s while %llu waited (the last finished %llu); where the GPU "
+           "stopped:", secs, (unsigned long long)(issued - reached), (unsigned long long)reached);
+    vk_crumbs_report();
+    vk_pass_marks_report();
+}
+
 // The query runs once per process. Threads that hit the loss at the same time wait on the lock until it is logged, so
 // none of them reaches its rt_fatal and ends the process before the report is written.
 void vk_device_fault_report(VkResult r) {

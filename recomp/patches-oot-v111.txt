@@ -587,3 +587,12 @@ set farshadow REKARINA_FAR_SHADOW_PATCH 1
 site farshadow main c30c2c 52860004 52860004 9509c065    # mov w4, #0x3000 -> the same; bl page+0xdc0
 site farshadow main 478530 bd494521 bd494521 9528a228    # ldr s1, [x9, #0x944] -> the same; bl page+0xdd0
 site farshadow main 31c5ba4 bd494500 bd494500 94736c8f   # ldr s0, [x8, #0x944] -> the same; bl page+0xde0
+
+set menumouse REKARINA_MENU_MOUSE_PATCH 1
+
+# The mouse in the game's own menus (runtime/oot_menu_mouse.c): every menu screen's update (main+0x2d1380, x0 the
+# screen, once a frame) calls the host after its prologue has made the frame (sub sp, sp, #0x870), where the host
+# keeps the screens seen, takes the one in front, and gives the button under the pointer the focus through the game's
+# own setter (main+0x86ffc0). Where the game keeps a screen's buttons and how it focuses one was read from the Longshot
+# project's game/oot_menu.c (GPL-3.0; read for behaviour, the code is ours), whose main is this one.
+site menumouse main 2d13a8 d121c3ff d121c3ff 952f3e52   # sub sp, sp, #0x870 -> the same; bl page+0xcf0

@@ -276,6 +276,7 @@ int vk_dlssg_mult_caps(void) {
 }
 
 int vk_dlssg_active(void) { return S.active; }
+int vk_dlssg_loaded(void) { return S.loaded > 0; }   // Streamline is the Vulkan loader of this run
 
 // The menu's frame generation row: whether DLSS Frame Generation can run here. Streamline's own answer when it was
 // loaded at start; else an NVIDIA RTX card from the RTX 20 series on (hw_policy.c rtx_fg: Turing and Ampere only where

@@ -263,6 +263,8 @@ static void dummies_init(void);
 static void limits_init(void);
 #ifdef GAME_NS2
 static VkDescriptorBufferInfo gmem_info(VkExec *ex, int which);
+// DEBUG-CSBIND (bind_resources): its counters
+static struct { int on; uint64_t n, total, loop, sets, ubo, ssbo, tex, img, push, set_new, t_ubo, t_ssbo, t_tex, t_img, t_wr, n_wr, t_gm[2], n_gm[2], g_sync, g_snap, g_use, g_wb, g_n; } CSB = {.on = -1};
 static VkDescriptorBufferInfo gmem_par[2];
 #endif
 static CbRes *cb_res(VkExec *ex);
@@ -2489,13 +2491,25 @@ static VkDescriptorBufferInfo gmem_info(VkExec *ex, int which) {
         RS.volatile_ = 1;
         return gmem_par[which];
     }
+    uint64_t g0 = CSB.on > 0 ? plat_now_ns() : 0;   // DEBUG-CSBIND
     vk_mem_gmem_sync();   // the mirrors the table points into hold the CPU's writes (once per submission)
+    uint64_t g1 = g0 ? plat_now_ns() : 0;
     GmemSnap *s = gmem_snapshot(ex);
+    uint64_t g2 = g0 ? plat_now_ns() : 0;
     GmemUse *u = gmem_use(ex, s);
+    if (g0) {
+        uint64_t g3 = plat_now_ns();
+        __atomic_add_fetch(&CSB.g_sync, g1 - g0, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&CSB.g_snap, g2 - g1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&CSB.g_use, g3 - g2, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&CSB.g_n, 1, __ATOMIC_RELAXED);
+    }
     RS.volatile_ = 1;   // the table and the log are this submission's: never skipped as a repeat of another build
     if (which == 0) return (VkDescriptorBufferInfo){s->gb->buf, 0, s->tbytes};
+    uint64_t g4 = g0 ? plat_now_ns() : 0;
     vk_mem_shadow_gmem_record(ex->fence);   // shadow storage: the pieces such stores reached before are pending
     vk_mem_gmem_writeback();   // the shader may store: the mirror pieces stores reached before go back to guest memory
+    if (g0) __atomic_add_fetch(&CSB.g_wb, plat_now_ns() - g4, __ATOMIC_RELAXED);
     if (u->slot == GMEM_NO_LOG) return (VkDescriptorBufferInfo){u->sbuf, u->soff, GMEM_LOG_BYTES};
     return (VkDescriptorBufferInfo){GM.lbuf, (VkDeviceSize)u->slot * GMEM_LOG_BYTES, GMEM_LOG_BYTES};
 }
@@ -3643,9 +3657,34 @@ static void pipe_prep(VkPipeInfo *info) {
 }
 
 static void bind_resources_(VkExec *ex, const VkPipeInfo *info);
+// DEBUG-CSBIND: REKARINA_BIND_STATS_CS=1: where a dispatch's binding time goes (the loop over its bindings, the sets'
+// push or write, the rest), and its bindings by kind, logged every 4,000 dispatches (replay thread and chunk threads).
+static _Thread_local uint64_t csb_loop, csb_sets;
 static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
     uint64_t t = sec_begin();
+    if (CSB.on < 0) CSB.on = cfg_env("REKARINA_BIND_STATS_CS") != NULL;
+    uint64_t c0 = CSB.on && info->bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? plat_now_ns() : 0;
     bind_resources_(ex, info);
+    if (c0) {
+        uint64_t n = __atomic_add_fetch(&CSB.n, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&CSB.total, plat_now_ns() - c0, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&CSB.loop, csb_loop, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&CSB.sets, csb_sets, __ATOMIC_RELAXED);
+        if (n % 4000 == 0)
+            rt_log("CSBIND %llu dispatches: per dispatch %.2f us (bindings loop %.2f, sets %.2f, rest %.2f); bindings ubo %.2f "
+                   "ssbo %.2f tex %.2f img %.2f; pushes %.2f sets written %.2f; us per dispatch in ubo %.2f ssbo %.2f tex %.2f "
+                   "img %.2f; written ssbo %.2f a dispatch, %.2f us of the ssbo time; gmem table %.2f a dispatch %.2f us, log %.2f %.2f us",
+                   (unsigned long long)n, CSB.total / 1e3 / n,
+                   CSB.loop / 1e3 / n, CSB.sets / 1e3 / n, (CSB.total - CSB.loop - CSB.sets) / 1e3 / n, CSB.ubo / (double)n,
+                   CSB.ssbo / (double)n, CSB.tex / (double)n, CSB.img / (double)n, CSB.push / (double)n, CSB.set_new / (double)n,
+                   CSB.t_ubo / 1e3 / n, CSB.t_ssbo / 1e3 / n, CSB.t_tex / 1e3 / n, CSB.t_img / 1e3 / n, CSB.n_wr / (double)n,
+                   CSB.t_wr / 1e3 / n, CSB.n_gm[0] / (double)n, CSB.t_gm[0] / 1e3 / n, CSB.n_gm[1] / (double)n,
+                   CSB.t_gm[1] / 1e3 / n);
+        if (n % 4000 == 0 && CSB.g_n)
+            rt_log("CSBIND gmem: %llu binds: per bind sync %.2f us, table %.2f us, log %.2f us, write-back %.2f us",
+                   (unsigned long long)CSB.g_n, CSB.g_sync / 1e3 / CSB.g_n, CSB.g_snap / 1e3 / CSB.g_n,
+                   CSB.g_use / 1e3 / CSB.g_n, CSB.g_wb / 1e3 / CSB.g_n);
+    }
     sec_end(info->bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? SEC_BIND_CS : SEC_BIND_RES, t);   // BIND_CS: dispatches
 }
 
@@ -3686,6 +3725,8 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
     if (sc) slot_cache_stamp(ex);
     int sc_tex = sc && !ex->nfbl && !vk_dlaa_swap_img;
     td_lock = &tlocked;
+    const int csb = CSB.on > 0 && !gfx;   // DEBUG-CSBIND
+    uint64_t csb_t = csb ? plat_now_ns() : 0;
     for (uint32_t i = 0; i < info->n_bindings; i++) {
         const VkPipeBinding *b = &info->bindings[i];
         const GfxShaderRes *r = b->res;
@@ -3694,6 +3735,7 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
         if (n_sets == 2 && i == lo[1]) d0[1] = nd;
         VkDescSlot *o = &d[nd];
         int st = b->nst, kind = 0;   // kind: 0 buffer, 1 image, 2 texel buffer view
+        uint64_t csb_b = csb ? plat_now_ns() : 0;   // DEBUG-CSBIND
         if (b->kind == VK_PIPE_SUPPORT) {
             float in[3];
             support_in(ex, in);
@@ -3813,6 +3855,20 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
         } else {
             rt_fatal("vk: binding %u has an unknown kind %d", (unsigned)b->binding, (int)b->kind);
         }
+        if (csb) {   // DEBUG-CSBIND
+            uint64_t dt = plat_now_ns() - csb_b;
+            uint64_t *c = b->kind == GFX_RES_UBO ? &CSB.t_ubo : b->kind == GFX_RES_SSBO ? &CSB.t_ssbo
+                        : b->kind == GFX_RES_TEX ? &CSB.t_tex : b->kind == GFX_RES_IMG ? &CSB.t_img : NULL;
+            if (c) __atomic_add_fetch(c, dt, __ATOMIC_RELAXED);
+            if (b->kind == GFX_RES_SSBO && (r->flags & (1 | GFX_SSBO_FADD)))
+                __atomic_add_fetch(&CSB.t_wr, dt, __ATOMIC_RELAXED), __atomic_add_fetch(&CSB.n_wr, 1, __ATOMIC_RELAXED);
+#ifdef GAME_NS2
+            if (b->kind == GFX_RES_SSBO && r->cbuf_slot == GFX_CB_GMEM) {
+                int wh = r->handle == 1;
+                __atomic_add_fetch(&CSB.t_gm[wh], dt, __ATOMIC_RELAXED), __atomic_add_fetch(&CSB.n_gm[wh], 1, __ATOMIC_RELAXED);
+            }
+#endif
+        }
         if (need_w) {
             w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                           .dstBinding = b->binding, .descriptorCount = cnt, .descriptorType = b->type};
@@ -3824,6 +3880,16 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
     }
     td_lock = NULL;
     if (tlocked) vk_texture_unlock();
+    if (csb) {   // DEBUG-CSBIND
+        uint64_t now = plat_now_ns();
+        csb_loop = now - csb_t, csb_t = now;
+        for (uint32_t i = 0; i < info->n_bindings; i++) {
+            int kd = info->bindings[i].kind;
+            uint64_t *c = kd == GFX_RES_UBO ? &CSB.ubo : kd == GFX_RES_SSBO ? &CSB.ssbo : kd == GFX_RES_TEX ? &CSB.tex
+                        : kd == GFX_RES_IMG ? &CSB.img : NULL;
+            if (c) __atomic_add_fetch(c, info->bindings[i].count ? info->bindings[i].count : 1, __ATOMIC_RELAXED);
+        }
+    }
     // Under the validation layer, a new graphics layout binds set 1 before set 0 is pushed or bound. The layer (SDK
     // 1.4.363, PipelineLayoutCompatDef::operator==) takes any two INDEPENDENT_SETS layouts as compatible, so
     // vkCmdPushDescriptorSetKHR keeps the push set it made for an earlier layout and drops writes to bindings that
@@ -3858,6 +3924,7 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
             if (info->tpl[s]) rec_push_tpl(vk_pipeline_push_tpl_fn(), ex->cb, info->tpl[s], info->layout, s, ds, dbytes);
             else rec_push(vk_pipeline_push_fn(), ex->cb, info->bind_point, info->layout, s, i1 - i0, w + i0);
             BS.push++;
+            if (csb) __atomic_add_fetch(&CSB.push, 1, __ATOMIC_RELAXED);   // DEBUG-CSBIND
             RS.cmds++;
             if (gfx) {
                 B.ds_bound[s] = VK_NULL_HANDLE, B.ds_pushed[s] = n != 0;
@@ -3867,6 +3934,7 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
             VkDescriptorSet set = alloc_set(ex, s ? info->set_layout1 : info->set_layout);
             write_set(info, s, set, ds, w, i0, i1);
             vkCmdBindDescriptorSets(ex->cb, info->bind_point, info->layout, s, 1, &set, 0, NULL);
+            if (csb) __atomic_add_fetch(&CSB.set_new, 1, __ATOMIC_RELAXED);   // DEBUG-CSBIND
         } else {
             VkDescriptorSetLayout sl = s ? info->set_layout1 : info->set_layout;
             VkDescriptorSet set = B.ds_last[s];
@@ -3887,6 +3955,7 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
             }
         }
     }
+    if (csb) csb_sets = plat_now_ns() - csb_t;   // DEBUG-CSBIND
     // The texture pool's set (vk_texpool.c) after sets 0 and 1: binding those with another layout first would disturb it.
     // Once per layout and command buffer: the set stays bound while the layout it was bound with stays in use. Bound again
     // for every draw it was 2,400 vkCmdBindDescriptorSets a frame in the forest (0.28 ms inside the driver).
@@ -6200,7 +6269,7 @@ static int mesh_emu_tasks(void) {
         on = !mesh_emu_wanted() && vk_ctx()->has_buffer_device_address && vk_pipeline_mesh_on() ? mode : 0;
         if (on == 2)
             rt_log("vk_exec: triangle mesh draws run emulated, with or without a task shader; point and line meshes on the card's "
-                   "mesh shaders (%s)", set ? "REKARINA_MESH_EMULATE=meshes" : "AMD's Windows driver on Navi 21 to 23; REKARINA_MESH_EMULATE=0: native");
+                   "mesh shaders (%s)", set ? "REKARINA_MESH_EMULATE=meshes" : "Navi 21 to 23; REKARINA_MESH_EMULATE=0: native");
         else if (on == 1)
             rt_log("vk_exec: draws through a task shader run emulated, other mesh draws on the card's mesh shaders "
                    "(REKARINA_MESH_EMULATE=tasks)");

@@ -1072,6 +1072,10 @@ NVN_API(nvnQueuePresentTexture) {
         void romfs_pads_live(void);     // romfs.c: and the System page's controller picture
         romfs_prompts_live();
         romfs_pads_live();
+#ifdef GAME_OOT
+        void prompt_sheets_present(void);   // oot_fps.c: sheets the game's builds plot into, stamped written again
+        prompt_sheets_present();
+#endif
     }
     NVN_BLOCKING();
     frame_start_present();   // frame_start.c: the presenting thread

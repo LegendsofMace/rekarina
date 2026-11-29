@@ -12,6 +12,7 @@ PFN_vkVoidFunction vk_dlssg_instance_proc(VkInstance inst, const char *name);   
 VkResult vk_dlssg_create_device(VkInstance inst, VkPhysicalDevice pd, const VkDeviceCreateInfo *ci, VkDevice *out);
 void vk_dlssg_device_ready(VkDevice dev);   // after the device: checks DLSS-G and takes the swapchain hooks
 int vk_dlssg_active(void);
+int vk_dlssg_loaded(void);   // Streamline loaded: this run's Vulkan goes through its interposer
 int vk_dlssg_generating(void);   // the last frame went out with DLSS generating (not paused: menu, pause screens)
 int vk_dlssg_divisor(void);      // game frames per screen frame while it generates: the multiplier (2 for auto)
 int vk_dlssg_mult_caps(void);   // the menu's multiplier row: the most the card shows per drawn frame (0: off)

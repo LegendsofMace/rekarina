@@ -1163,13 +1163,96 @@ static void sheet_pending_draw(uint64_t text) {
     plat_mutex_unlock(&glyph_lock);
 }
 
+// ---- Sheets a full build is about to plot into on the CPU
+// A text the draw builds through the full build (its state word holds bit 20 with bits 17 and 18 clear:
+// main+0xe4e20c) plots its large glyphs on the CPU into the next sheet of its ring, and the texture cache does not see
+// CPU writes into a sheet after its first upload. The passes above tell it about the builds they ask for and about a
+// text's first build after a change, but not about the game's own builds later: the pause screen's guide, built again
+// when the screen opened again some seconds after a change of set, showed the old set's B beside the new set's cross
+// (2026-11-29, scratch/n29/pr/prompts2.txt). So before such a build of a text that holds a button character, every
+// set-up sheet of its ring is stamped written, and again at the next two presents (prompt_sheets_present): the build
+// runs right after this hook, and a use of the sheet recorded meanwhile would take the old texels again.
+enum { SHEET_LATER = 64 };
+static struct { uint64_t cpu, size; uint32_t presents; } sheet_later[SHEET_LATER];
+static int sheet_nlater;   // under glyph_lock; read without it as a hint
+
+// 1 when one of the first 128 characters of text is a button's (U+E000..U+E0FF).
+static int text_has_button(uint64_t text) {
+    uint64_t pages = 0, page = 0;
+    uint32_t n = 0;
+    uint8_t compact = 0;
+    if (!plat_mem_read(text + 0xac, &n, 4) || !n || n > (1u << 20) || !plat_mem_read(text + 0x30, &pages, 8) || !pages ||
+        (pages & 7) || !plat_mem_read(text + 0xd5, &compact, 1) || !plat_mem_read(pages, &page, 8) || !page || (page & 7))
+        return 0;
+    uint32_t size = compact ? 0x48 : 0xa0, code_at = compact ? 0 : 8;
+    for (uint32_t i = 0; i < n && i < 128; i++) {
+        uint32_t cp;
+        if (!plat_mem_read(page + (uint64_t)size * i + code_at, &cp, 4)) return 0;
+        if (cp - 0xE000u <= 0xFFu) return 1;
+    }
+    return 0;
+}
+
+// The draw's other build (bit 7 of the flags, main+0xe4e298, when the state word does not ask for the full one) moves
+// the ring on too (main+0xe4e2a4) but plots no large glyph: the text then shows what the next sheet held from an
+// earlier build. In the game that is the same picture; after a change of set it is the old set's button: the pause
+// screen's guide showed the keyboard's SHIFT for Back when the screen opened again, under the new set's cross
+// (2026-11-29, the run with the stamps above). So a build through bit 7 of a text that holds a button character and
+// has a sheet set up is made the full build (sheet_request: the ring set before a set-up sheet, bit 20).
+static int sheet_light_builds;
+
+static void prompt_sheets_build(uint64_t text) {
+    uint64_t st = g64(text + 8);
+    if (!st || (st & 3) || st >= RT_ADDRESS_LIMIT) return;
+    if (sheets_on < 0) sheets_on = rt_knob("PROMPT_SHEETS", "1");
+    if ((g32(text + 0x180) & 0x80) && (g32(st) & 0x160000) != 0x100000 && sheets_on && g64(text + 0x68) &&
+        text_has_button(text)) {
+        uint32_t target;
+        uint64_t hash;
+        if (sheet_request(text, &target, &hash) && __atomic_fetch_add(&sheet_light_builds, 1, __ATOMIC_RELAXED) < 16)
+            rt_log("prompt glyphs: text %#llx: the game's build through bit 7 made the full build (sheet %u)",
+                   (unsigned long long)text, target);
+    }
+    uint32_t w = g32(st), n = g32(text + 0xa4);
+    if (!(w & 0x100000) || (w & 0x60000) || !n || n > 16 || !g64(text + 0x68) || !text_has_button(text)) return;
+    plat_mutex_lock(&glyph_lock);
+    for (uint32_t k = 0; k < n; k++) {
+        uint64_t cpu, size;
+        if (!sheet_at(text, k, &cpu, &size)) continue;
+        vk_guest_written(cpu, size);
+        if (sheet_nlater < SHEET_LATER) {
+            sheet_later[sheet_nlater].cpu = cpu, sheet_later[sheet_nlater].size = size, sheet_later[sheet_nlater].presents = 0;
+            __atomic_store_n(&sheet_nlater, sheet_nlater + 1, __ATOMIC_RELAXED);
+        }
+    }
+    plat_mutex_unlock(&glyph_lock);
+}
+
+// At each present (nvn_api_obj.c nvnQueuePresentTexture): the sheets stamped before a full build, stamped again.
+void prompt_sheets_present(void) {
+    if (!__atomic_load_n(&sheet_nlater, __ATOMIC_RELAXED)) return;
+    plat_mutex_lock(&glyph_lock);
+    for (int i = 0; i < sheet_nlater;) {
+        vk_guest_written(sheet_later[i].cpu, sheet_later[i].size);
+        if (++sheet_later[i].presents < 2) i++;
+        else sheet_later[i] = sheet_later[--sheet_nlater];
+    }
+    __atomic_store_n(&sheet_nlater, sheet_nlater, __ATOMIC_RELAXED);
+    plat_mutex_unlock(&glyph_lock);
+}
+
 // The pass over one text at its draw; 1 when it asked for a build through bit 7 (the text's sheets prepared for it).
 static int prompt_glyphs_pass(uint64_t text, uint32_t gen) {
     if (__atomic_load_n(&glyph_npend, __ATOMIC_RELAXED) && glyph_pending_draw(text)) return 1;
     if (__atomic_load_n(&sheet_npend, __ATOMIC_RELAXED)) sheet_pending_draw(text);
-    // once per text after a change, and again whenever its quads are about to be built anew (bit 7: the game laid it
-    // out again, which takes its records back to the shaping's glyphs and sizes)
-    if (!glyph_text_first(text, gen) && !(g32(text + 0x180) & 0x80)) return 0;
+    // once per text after a change, and again whenever its quads are about to be built anew (bit 7, or the full build
+    // the state word asks for: the game laid it out again, which takes its records back to the shaping's glyphs and
+    // sizes). The full build had been left out: the pause screen's guide, laid out again when the screen opened again
+    // after a change made with it open, took its key from the glyph cache under the unmarked size, the old set's B
+    // beside the new set's cross (2026-11-29, scratch/n29/pr/prompts2.txt).
+    uint64_t stw = g64(text + 8);
+    int full = stw && !(stw & 3) && stw < RT_ADDRESS_LIMIT && (g32(stw) & 0x160000) == 0x100000;
+    if (!glyph_text_first(text, gen) && !(g32(text + 0x180) & 0x80) && !full) return 0;
     uint64_t pages = 0;
     uint32_t n = 0;
     uint8_t compact = 0;
@@ -1325,7 +1408,7 @@ static void prompt_watch(uint64_t drawn) {
 }
 
 static void prompt_trace(uint64_t text, uint32_t gen) {
-    static struct { uint64_t text; uint32_t gen, draws; } tt[256];
+    static struct { uint64_t text, last; uint32_t gen, draws; } tt[256];   // last: plat_now_ns of its last draw
     static int said;
     if (said >= 800) return;
     uint32_t n = 0;
@@ -1349,7 +1432,10 @@ static void prompt_trace(uint64_t text, uint32_t gen) {
         uint32_t draws = 0;
         if (k < 256) {
             typeof(tt[0]) *t = &tt[(h + k) & 255];
+            uint64_t now = plat_now_ns();
             if (t->text != text || t->gen != gen) t->text = text, t->gen = gen, t->draws = 0, log = 1;
+            else if (now - t->last > 1000000000ull) log = 1;   // drawn again after a second without: a screen shown again
+            t->last = now;
             draws = ++t->draws;
             if (draws % 240 == 0 || (f0_of(fs[0]) > 80.0f && f0_of(fs[0]) < 100.0f && draws <= 40)) log = 1;
         }
@@ -1379,6 +1465,7 @@ static void prompt_glyphs(Cpu *c) {
     uint32_t gen = romfs_text_generation();
     uint64_t text = c->x[0];
     if (!gen || !text || (text & 7) || text >= RT_ADDRESS_LIMIT) return;
+    prompt_sheets_build(text);
     static int trace = -1;   // DEBUG-PROMPTTRACE
     if (trace < 0) trace = cfg_env("REKARINA_PROMPT_TRACE") != NULL;
     if (trace) prompt_trace(text, gen), prompt_watch(text);
@@ -1423,4 +1510,6 @@ __attribute__((constructor)) static void oot_fps_register(void) {
     rt_register_host(HOST_PROMPT_GLYPHS, prompt_glyphs);
 }
 
+#elif defined(GAME_OOT)
+void prompt_sheets_present(void) {}
 #endif

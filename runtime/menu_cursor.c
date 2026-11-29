@@ -281,6 +281,11 @@ static void log_screen(const Focus *f, const char *nm, int n, float lw, float lh
 
 // Once per pad read on the game thread: the pointer's hover and clicks, as pad buttons (A, B) for this read
 void menu_cursor_poll(uint64_t *buttons) {
+#ifdef GAME_OOT
+    int oot_menu_mouse_poll(uint64_t *buttons);   // oot_menu_mouse.c: OoT's menus, through the game's own focus setter
+    set_pointer(oot_menu_mouse_poll(buttons));
+    return;
+#endif
     static int inited, pending_a, held_l, held_r;
     static uint64_t pending_node, pending_until, hold_until, hold_bit;
     static float last_px = -1, last_py = -1;

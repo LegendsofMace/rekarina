@@ -80,6 +80,74 @@ def descendants(table, pid):
     return found
 
 
+PREPARATION_ARGS = ('--warm-libraries', '--warm-shaders', '--prepare-shaders', '--prepare-textures', '--scan-textures')
+
+
+def _process_path_and_args(pid):
+    """(the executable's full path, its command line) of process pid; ('', '') when they cannot be read."""
+    if not WIN:
+        try:
+            path = os.readlink(f'/proc/{pid}/exe')
+            with open(f'/proc/{pid}/cmdline', 'rb') as f:
+                args = f.read().replace(b'\0', b' ').decode('utf-8', 'replace')
+            return path, args
+        except OSError:
+            return '', ''
+    import ctypes
+    from ctypes import wintypes
+    k, nt = ctypes.windll.kernel32, ctypes.windll.ntdll
+    k.OpenProcess.restype = wintypes.HANDLE
+    h = k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return '', ''
+    try:
+        buf, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        path = buf.value if k.QueryFullProcessImageNameW(wintypes.HANDLE(h), 0, buf, ctypes.byref(size)) else ''
+        # ProcessCommandLineInformation (60, Windows 8.1 and later): a UNICODE_STRING followed by its characters
+        raw, got = ctypes.create_string_buffer(65536), wintypes.ULONG(0)
+        args = ''
+        if nt.NtQueryInformationProcess(wintypes.HANDLE(h), 60, raw, len(raw), ctypes.byref(got)) == 0:
+            length = int.from_bytes(raw.raw[0:2], 'little')
+            start = ctypes.addressof(raw) + ctypes.sizeof(ctypes.c_void_p) * 2   # Length, MaximumLength, padding, Buffer
+            pointer = ctypes.c_void_p.from_buffer(raw, ctypes.sizeof(ctypes.c_void_p)).value
+            if pointer and start <= pointer < ctypes.addressof(raw) + len(raw):
+                args = ctypes.wstring_at(pointer, length // 2)
+        return path, args
+    finally:
+        k.CloseHandle(wintypes.HANDLE(h))
+
+
+def preparations_running(exe, table=None):
+    """The pids of processes of the game exe at `exe` (its full path) that run one of the preparation modes
+    (PREPARATION_ARGS): the launcher's background work or the setup's own steps, never a game someone plays. A launcher
+    that updated itself or was closed while such a run was in the driver's hands can leave it behind (an Arc A380 took
+    minutes a shader, 2026-11-29), and the setup's copy then found the exe in use."""
+    table = process_table() if table is None else table
+    want = os.path.normcase(os.path.abspath(str(exe)))
+    found = []
+    for pid, (_parent, name) in table.items():
+        if name.lower() != os.path.basename(want).lower():
+            continue
+        path, args = _process_path_and_args(pid)
+        if path and os.path.normcase(os.path.abspath(path)) == want and any(a in args for a in PREPARATION_ARGS):
+            found.append(pid)
+    return sorted(found)
+
+
+def kill_pids(pids, table=None):
+    """Each pid and everything below it ended at once."""
+    table = process_table() if table is None else table
+    for pid in pids:
+        if WIN:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(pid)], capture_output=True)
+            continue
+        for p in [pid, *descendants(table, pid)]:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 def games_running(name, ignore_below=None, table=None):
     """The pids of processes named `name` (the game's file name) that are not part of the job at `ignore_below`: the
     preparation itself runs the game's exe under the same name (--prepare-shaders, --warm-shaders), and that is no game

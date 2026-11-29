@@ -169,6 +169,15 @@ void gfx_window_closed(void) {
         plat_setenv("REKARINA_REEXEC", NULL);   // the new process counts its own address-space retries (memory.c)
         if (!plat_restart()) rt_log("gfx: the restart could not start the game again");
     }
+    // With NVIDIA's frame generation the process's Vulkan goes through Streamline's interposer, and the libraries' detach
+    // in ExitProcess jumped to address 0x1 after a clean session (an RTX 5080, 2.0.2, 2026-11-29): the player got the
+    // crash box at every close and the next start left frame generation out (fg_guard_crashed). Everything that must
+    // reach the disk is written above, so such a run ends without the detach, as the exit guard ends a stalled exit.
+    int vk_dlssg_loaded(void);   // vk_dlssg.c
+    if (vk_dlssg_loaded()) {
+        rt_log("gfx: frame generation's libraries are loaded: the process ends without their detach");
+        plat_terminate(0);
+    }
     plat_exit(0);
 }
 

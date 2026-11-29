@@ -70,7 +70,10 @@ void hw_policy_decide(const HwFacts *f, HwPolicy *p) {
     p->foliage_shadow_off = p->nvidia;         // vk_exec_draw.c foliage_shadow_default: no frame time bought there
     p->shadow_noclamp = p->amd_llpc;           // vk_exec_draw.c shadow_clamp_mode: the device clamp warps cascades
     p->mesh_task_cond = !p->amd_prop;          // vk_exec_draw.c mesh_task_cond: lost devices under a condition
-    p->mesh_task_emu = p->amd_prop && navi21_23(f->device);   // vk_exec_draw.c mesh_emu_tasks: the native task path hangs
+    // vk_exec_draw.c mesh_emu_tasks: the native mesh path of Navi 21 to 23 hangs at the foliage's indirect mesh draws,
+    // on AMD's Windows driver (2026-11-26) and on RADV as well: an RX 6800 under Mesa 26.3.1 lost the device twice in
+    // 2.0.2 at the same draw marks (program 4047, ms 26b35affbec03a57 finished, the next mesh draw not; 2026-11-29)
+    p->mesh_task_emu = (p->amd_prop || p->mesa) && navi21_23(f->device);
     p->color_tail_refused = p->amd_prop;       // vk_texture.c color_tail_refused: its 64 KiB alignment
     p->mirror_sparse = p->nvidia && !p->mesa;  // vk_memory.c: sparse buffers measured on NVIDIA's driver only
     p->import_grace_s = p->amd_prop || p->intel_win ? 30 : 0;   // vk_memory.c: imports slow on those Windows drivers
