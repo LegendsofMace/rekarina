@@ -1396,6 +1396,16 @@ static void live_main(void *arg) {
     __atomic_store_n(&LV.busy, 0, __ATOMIC_RELEASE);
 }
 
+// The archive the System page's pictures come from (the action hint's, at the title), as its RomFS row (overlay_init),
+// and plat_now_ns when a read of the game's reached its end (read_end); UINT64_MAX / 0 when unknown / not yet. From
+// upstream 1.2.10, where the action hint's retries also wait on it (hint_due, not in this tree).
+#ifdef GAME_OOT
+#define LAYOUT_IMAGES "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"
+#endif
+static uint64_t layout_row = UINT64_MAX;
+static uint64_t layout_read_ns;
+#define HINT_SECOND 1000000000ull
+
 // ---- Pictures of each prompt set's buttons, for the settings menu (prompt-previews.bin, tools/make_oot_prompts.py)
 // "RKPV", u32 version 1, u32 sets, u32 cell, u32 buttons, then per set a 32-byte name (the folder's name without
 // "romfs-patches-", "nintendo" for the game's own) and `buttons` masks of cell x cell coverage bytes. Read once, when
@@ -1733,6 +1743,9 @@ static void overlay_init(void) {
         if (overlays[k].index == overlays[k - 1].index)
             rt_fatal("RomFS overlay: %s and %s replace the same file %s", overlays[k - 1].path, overlays[k].path,
                      overlays[k].name);
+#ifdef LAYOUT_IMAGES
+    layout_row = file_index(LAYOUT_IMAGES);   // romfs_read notes when the game has read it (romfs_pads_live)
+#endif
 }
 
 // ---- start
@@ -2101,6 +2114,13 @@ static void direct_boot_apply(uint64_t h, uint64_t fsize, uint64_t off, void *bu
     plat_mutex_unlock_shared(&lock);
 }
 
+// After a read that reached end (fsize: the file's size) of handle h: when it is the archive the System page's pictures
+// come from (layout_row), the game has its bytes now (romfs_pads_live).
+static void read_end(uint64_t h, uint64_t end, uint64_t fsize) {
+    if (layout_row == UINT64_MAX || end < fsize || __atomic_load_n(&layout_read_ns, __ATOMIC_RELAXED)) return;
+    if (handles[h - ROMFS_HANDLE_BASE] - 1 == layout_row) __atomic_store_n(&layout_read_ns, plat_now_ns(), __ATOMIC_RELEASE);
+}
+
 uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uint64_t size) {
     PlatFile *f;
     uint64_t base, fsize;
@@ -2116,6 +2136,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
             direct_boot_apply(h, fsize, (uint64_t)offset, buffer, n);
             *out = n;
             fs_stat(fs_t0, n, 1);
+            read_end(h, (uint64_t)offset + n, fsize);
             return 0;
         }
     }
@@ -2132,6 +2153,7 @@ uint32_t romfs_read(uint64_t *out, uint64_t h, int64_t offset, void *buffer, uin
     direct_boot_apply(h, fsize, (uint64_t)offset, buffer, done);
     *out = done;
     fs_stat(fs_t0, done, 0);
+    read_end(h, (uint64_t)offset + done, fsize);
     return 0;
 }
 
