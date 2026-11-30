@@ -181,7 +181,7 @@ void vk_pass_marks_report(void);    // vk_device_fault_report: the AMD words and
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // vk_present_image split in two: vk_present_blit submits the blit and leaves the present waiting, vk_present_flip
 // queues it. The next blit or a swapchain rebuild queues a waiting present first.
-typedef struct { float row[3][4]; int valid; } VkGuestPq;
+typedef struct { float row[3][4], ui_scale, eotf; int valid; } VkGuestPq;
 int vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
                     const VkGuestPq *pq, const char *nvidia_scene_aa); // nonzero: DLSS-G inputs must survive the flip
 // FSR 1 on the present (vk_fsr.c): records EASU (+ RCAS) of src's crop rectangle {x, y, w, h} into the rectangle out
@@ -243,6 +243,9 @@ void vk_hdr_release(void);   // before the device goes away
 #define VK_HDR_PARAMS_AT 1440u
 #define VK_HDR_PARAMS 6u
 void vk_hdr_support(float out[4 * VK_HDR_PARAMS]);
+#ifdef GAME_OOT
+int vk_hdr_guest_output_settings(VkGuestPq *pq);
+#endif
 #ifdef GAME_OOT
 // Eye adaptation is available when the Vulkan device can atomically write the fragment meter.
 int vk_hdr_adaptation_supported(void);

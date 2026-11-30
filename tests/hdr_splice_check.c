@@ -525,7 +525,8 @@ int main(int argc, char **argv) {
     CHECK(sup[0] == 1000.0f && sup[1] == 203.0f && sup[2] == 203.0f && sup[3] == 9.0f, "PsychoV35 defaults");
     test_cfg_set("REKARINA_HDR_UI_NITS", "300");
     vk_hdr_support(sup);
-    CHECK(sup[2] == sup[1], "menu brightness does not rescale the guest scene");
+    CHECK(sup[0] == 1000.0f && sup[1] == 203.0f && sup[2] == 300.0f,
+          "changing UI white only changes the compositor's reference white");
     CHECK(sup[4] == 1.0f && sup[5] == 1.0f && sup[6] == 1.0f && sup[7] == 1.0f && sup[8] == 1.0f, "neutral grading");
     test_cfg_set("REKARINA_HDR_SATURATION", "0");
     vk_hdr_support(sup);
@@ -535,7 +536,7 @@ int main(int argc, char **argv) {
     CHECK(nits().ui_eotf == 1.0f, "UI EOTF defaults to 2.2 while Render EOTF is off");
     test_cfg_set("REKARINA_HDR_UI_EOTF", "2.4");
     vk_hdr_support(sup);
-    CHECK(nits().ui_eotf == 2.0f && sup[14] == 0.0f, "UI EOTF does not change the render shader");
+    CHECK(sup[19] == 2.0f && sup[14] == 0.0f, "UI and Render EOTF are passed independently");
     test_cfg_set("REKARINA_HDR_UI_EOTF", "off");
     CHECK(sup[20] == 1.0f, "bloom 50 is the game's (p5.x = 1)");
     CHECK(sup[21] == 0.0f, "PsychoV35 local exposure defaults to off");

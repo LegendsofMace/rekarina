@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "hdr_transfer.glsl"
 // build_shaders: keep functions
 //
 // Copyright (c) 2025 Carlos Lopez Jr.
@@ -27,7 +29,7 @@
 //   p1: exposure [1], highlights [1], shadows [1], contrast [1]
 //   p2: saturation [1], three unused
 //   p3: two unused, gamma correction (0 off, 1: 2.2, 2: 2.4) [1], tone slope [1]
-//   p4: hue clip emulation [0.5], mid grey (0 render, 1 vanilla, 2 eye adaptation) [1], match tone slope [1], unused
+//   p4: hue clip emulation [0.5], mid grey (0 render, 1 vanilla, 2 eye adaptation) [1], match tone slope [1], compositor EOTF
 //   p5: bloom scale [1], local exposure scale in stops [1], two unused. The splicer reads p5 in the game's shader.
 // main only keeps the entry point alive for glslc; tonemap_splice drops main and splices the helper functions.
 layout(location = 0) in vec4 a0;
@@ -75,13 +77,6 @@ vec3 copy_sign(vec3 mag, vec3 s) {
 float srgb_decode(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
 
 float gamma_to_srgb(float c, float g) { return srgb_decode(pow(c, 1.0 / g)); }
-
-vec3 render_eotf(vec3 linear, float mode) {
-    if (mode == 0.0) return linear;
-    vec3 c = abs(linear);
-    vec3 code = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
-    return copy_sign(pow(code, vec3(mode == 1.0 ? 2.2 : 2.4)), linear);
-}
 
 // Fit against the inverse EOTF peak so neutral highlights still reach the configured display peak.
 float peak_before_gamma(float peak, float gamma) {
@@ -291,9 +286,10 @@ vec3 nx_tonemap(vec3 x, vec4 scene, vec4 p0, vec4 p1, vec4 p2, vec4 p3, vec4 p4,
     if (p0.w == 8.0 || p0.w == 9.0) {
         if (!(scene.a > 0.0)) return vec3(0.0);
         float peak = peak_before_gamma(max(p0.x, p0.y) / p0.y, p3.z);
-        color = render_eotf(scene_tonemap(scene.rgb / scene.a, scene.a, peak, p1, p2, p3, p4, adaptation, p0.w == 9.0), p3.z);
+        color = hdr_eotf(scene_tonemap(scene.rgb / scene.a, scene.a, peak, p1, p2, p3, p4, adaptation, p0.w == 9.0), p3.z);
     }
     color *= p0.y / p0.z;   // picture white relative to HUD white
+    if (p0.w == 9.0) color = hdr_inverse_eotf(color, p4.w);
     return mix(color, vec3(0.0), isnan(color));
 }
 
