@@ -2552,6 +2552,17 @@ int vk_texture_scene_in_frame(void) {
     return (s && s >= f) || draw_checks >= DRAW_SUBMIT_MIN;
 }
 
+// romfs.c (the pause screen's controller pictures): the presents since a draw last bound a texture whose storage
+// starts at addr, UINT64_MAX when none has. Any thread, a lookup by address under the texture lock.
+uint64_t vk_texture_presents_since_drawn(uint64_t addr) {
+    uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), best = UINT64_MAX;
+    lock();
+    for (Tex *e = nvn_hm_get(&by_addr, &addr); e; e = e->next_at)
+        if (e->ever_drawn && f >= e->draw_frame && f - e->draw_frame < best) best = f - e->draw_frame;
+    unlock();
+    return best;
+}
+
 static int pool_lookup;             // the lookup under way is the texture pool's (pool_slot_locked; tex_lock)
 static void drawn(Tex *e) {
     e->draw_round = draw_round;
