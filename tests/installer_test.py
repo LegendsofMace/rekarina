@@ -832,7 +832,25 @@ class OotShaderStepsTest(unittest.TestCase):
         step = self.oot.Prompts()
         self.assertFalse(step.current(ctx, {}))
         step.run(ctx)
-        self.assertEqual([n for n, _ in self.calls], ['make_oot_prompts.py'] + ['make_ext_font.py'] * len(self.oot.STYLES))
+        self.assertEqual([n for n, _ in self.calls],
+                         ['make_oot_prompts.py'] + ['make_ext_font.py'] * len(self.oot.STYLES) + ['make_oot_pads.py'])
+
+    def test_prompts_go_on_when_the_pad_pictures_fail(self):
+        # the System page's controller pictures are optional: without them the game shows its own controller
+        build = self.base / 'temp' / 'build'
+        saved = self.oot.run_tool
+
+        def run(ctx, step, script, args, parse=None, env=None):
+            if script.name == 'make_oot_pads.py':
+                (build / 'prompts-pads.bin').write_bytes(b'half')
+                return 1, ctx.temp / 'tool.log'
+            return saved(ctx, step, script, args, parse, env)
+        self.oot.run_tool = run
+        ctx = self.ctx()
+        with mock.patch.object(ctx.reporter, 'log') as log:
+            self.oot.Prompts().run(ctx)
+        self.assertFalse((build / 'prompts-pads.bin').exists())
+        self.assertTrue(any('make_oot_pads.py failed' in c.args[0] for c in log.call_args_list))
 
     def test_the_package_follows_the_build_the_shaders_do_not(self):
         ctx = self.ctx()
