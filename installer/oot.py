@@ -927,9 +927,12 @@ class Prompts(Step):
     id = 'oot_prompts'
 
     TOOLS = ('make_oot_prompts.py', 'oot_hint_layout.py', 'button_icons.py', 'make_ext_font.py')
+    # the System page's controller pictures (prompts-pads.bin): the tool and our drawings
+    PAD_TOOLS = ('make_oot_pads.py', 'data/pads')
 
     def key(self, ctx):
-        return fingerprint('oot-prompts-3', ctx.keys['oot_extract'], code_stamp(*(ctx.layout.tools / n for n in self.TOOLS)))
+        return fingerprint('oot-prompts-3', ctx.keys['oot_extract'],
+                           code_stamp(*(ctx.layout.tools / n for n in self.TOOLS + self.PAD_TOOLS)))
 
     def adopts(self, ctx, record):
         """A record of the key's form before 1.2.8 ('oot-prompts-2': the tools by their bytes) stands when those bytes
@@ -963,6 +966,18 @@ class Prompts(Step):
                     raise InstallError('oot.prompts_failed', code=code, log=str(log))
         except Unstable as e:
             raise e.error() from None
+        # The System page's controller pictures (prompts-pads.bin). Without them the game shows its own controller, as
+        # before: a failure is logged and the setup goes on.
+        try:
+            code, log = tool_steady(ctx, self.id, layout.tools / 'make_oot_pads.py', ['--out', build, '--nup', ctx.nup])
+            if code:
+                (build / 'prompts-pads.bin').unlink(missing_ok=True)
+                rep.log(f'make_oot_pads.py failed (exit code {code}, its log is {log}): the System page keeps the '
+                        f'game\'s own controller picture')
+        except Unstable as e:
+            (build / 'prompts-pads.bin').unlink(missing_ok=True)
+            rep.log(f'make_oot_pads.py failed in different ways ({e}): the System page keeps the game\'s own '
+                    f'controller picture')
         return {}
 
 

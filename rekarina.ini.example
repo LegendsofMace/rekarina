@@ -465,6 +465,10 @@
 # sets both.
 # stick_dash = 0
 # dash_key = v
+# OoT: the pause screen's System page shows the controller in your hands (Xbox, Xbox Elite, DualSense, DualShock 4,
+# Steam Deck, Steam Controller) with the prompts that go with it. nintendo keeps the game's own picture whatever the pad;
+# xbox, ps5, ps4, deck, sc, sc1 or elite show that one. Default: unset (the pad's own).
+# pad_picture = nintendo
 # Write the input of this run to a file that replays as a script (docs/controls.md, "Scripted input"). Default: off.
 # input_record = input.txt
 # Remap buttons: the Controls tab of the settings menu (F1) writes these lines. One line per Switch button or stick

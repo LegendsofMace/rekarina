@@ -66,6 +66,9 @@ int input_pad_label(int pad);
 // The kind of labels the open gamepad has, as input_map.h PROMPTS_*: PROMPTS_PS (shapes), PROMPTS_NINTENDO (A on the
 // east button) or PROMPTS_XBOX (any other: A at the bottom, or labels SDL does not know); -1 without a gamepad. Any thread.
 int input_pad_family(void);
+// The System page's controller picture (input_map.h PAD_PIC_*) of the gamepad read last, kept when it goes away; -1
+// before any gamepad. Any thread.
+int input_pad_picture(void);
 // 1 when the gamepad is the device the player pressed something on last, 0 for the keyboard and mouse: a button press
 // or a stick pushed past 60 % on the pad, a key or mouse button the game binds (or Esc) on the other side. Mouse motion
 // does not count (a Steam Deck's trackpad as a mouse keeps the pad), and the other device takes over only after

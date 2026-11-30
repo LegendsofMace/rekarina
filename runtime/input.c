@@ -81,6 +81,7 @@ static struct {
     InputVibration hd[2];
 } snap;
 static volatile int32_t pad_layout_stale;   // the gamepad changed: pad_layout_get picks the layout again
+static volatile int32_t pad_picture = -1;    // PAD_PIC_* of the gamepad read last (pad_adopt), -1 before the first
 
 // The device the button prompts follow under REKARINA_PROMPTS = auto (input_pad_in_use, input_prompts_wanted): the one the
 // player pressed something on last. Only new presses count, so nothing held or resting decides: a gamepad button that
@@ -867,6 +868,18 @@ static void pad_adopt(SDL_Gamepad *g) {
     rt_log("input: gamepad type %s, vendor %04x product %04x: %s labels", type && *type ? type : "unknown",
            SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad),
            family == PROMPTS_PS ? "PlayStation" : family == PROMPTS_NINTENDO ? "Nintendo" : "Xbox");
+#ifdef GAME_OOT
+    // The System page's picture (romfs.c, the pad pictures): Valve's controllers by their ids, the others by their
+    // labels, a PlayStation pad by its type (DualShock 3 and 4 alike, DualSense and Edge alike). It stays when the pad
+    // goes: the keyboard's prompts then show the pad last used.
+    int pic = input_pad_picture_of_ids(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad));
+    if (pic < 0)
+        pic = family == PROMPTS_NINTENDO ? PAD_PIC_NINTENDO
+              : family == PROMPTS_PS ? (gt == SDL_GAMEPAD_TYPE_PS4 || gt == SDL_GAMEPAD_TYPE_PS3 ? PAD_PIC_PS4 : PAD_PIC_PS5)
+                                     : PAD_PIC_XBOX;
+    if (plat_xchg32(&pad_picture, pic) != pic)
+        rt_log("input: the System page's controller picture for this gamepad: %s", input_pad_picture_name(pic));
+#endif
     __atomic_store_n(&pad_layout_stale, 1, __ATOMIC_RELEASE);
     // A Switch Pro Controller or a Joy-Con with rumble gets the game's two bands per side (hd_send) until it refuses them.
     // Only Nintendo's own (vendor 057e: Joy-Con L 2006, R 2007, the pair SDL combines 2008, Pro Controller 2009,
@@ -929,7 +942,8 @@ static void binds_refresh(void) {
 
 // REKARINA_TEST_PAD=<lx>,<ly>,<rx>,<ry>[,<kind>] (test runs): an SDL virtual gamepad whose sticks rest at these raw SDL axis
 // values (-32768..32767, down is +y), attached before the first scan so it is the gamepad the game reads: drift and full
-// deflection go through the same mapping and dead zone as a real pad. kind (ps5, ps4, switch, xbox) gives it that
+// deflection go through the same mapping and dead zone as a real pad. kind (ps5, ps4, switch, xbox, and Valve's deck, sc
+// for the Steam Controller of 2026 and sc1 for the one of 2015) gives it that
 // controller's USB ids, so SDL reports its type and the automatic prompts follow it (a check of the prompt sets without
 // the pads). It takes rumble, trigger rumble and effect packets: each call is counted, and a line at most every 2 s says
 // what arrived (the calls, the strongest motor values, the Switch packets that were not at rest), so a run shows what a
@@ -1016,6 +1030,8 @@ static void test_pad_attach(void) {
     static const struct { const char *kind; Uint16 vendor, product; const char *name; } ids[] = {
         {"ps5", 0x054c, 0x0ce6, "DualSense Wireless Controller"}, {"ps4", 0x054c, 0x09cc, "PS4 Controller"},
         {"switch", 0x057e, 0x2009, "Pro Controller"}, {"xbox", 0x045e, 0x0b13, "Xbox Wireless Controller"},
+        {"deck", 0x28de, 0x1205, "Steam Deck"}, {"sc", 0x28de, 0x1302, "Steam Controller"},
+        {"sc1", 0x28de, 0x1102, "Steam Controller"},
     };
     for (size_t i = 0; i < sizeof ids / sizeof *ids; i++)
         if (!strcmp(kind, ids[i].kind)) d.vendor_id = ids[i].vendor, d.product_id = ids[i].product, d.name = ids[i].name;
@@ -1544,6 +1560,8 @@ int input_pad_label(int pad_id) {
 }
 
 int input_pad_family(void) { return (int)__atomic_load_n(&pad_family, __ATOMIC_RELAXED); }
+
+int input_pad_picture(void) { return (int)__atomic_load_n(&pad_picture, __ATOMIC_RELAXED); }
 
 int input_pad_in_use(void) {
     return input_pad_family() >= 0 && __atomic_load_n(&prompt_dev, __ATOMIC_RELAXED) != DEV_KBM;

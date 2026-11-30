@@ -60,6 +60,9 @@ FOLDERS = ('romfs-patches', 'romfs-patches-xbox', 'romfs-patches-xbox-label', 'r
            'shared-fonts-xbox-label')
 PROMPT_FILES = ('prompts-live.bin', 'prompt-previews.bin', 'prompts-keys.bin', 'prompts-hint.bin',
                 'prompts-ocarina.bin')   # the action hint's and the song screen's button images of every set
+# Prompt files a setup can lack, copied when there: the System page's controller pictures (prompts-pads.bin,
+# tools/make_oot_pads.py; without it the game's own controller)
+OPTIONAL_PROMPT_FILES = ('prompts-pads.bin',)
 # Overlay folders that are there only when the game's files were the ones their tool knows: the action hint's layout for a
 # pad mapped by label (make_oot_prompts.py hint_by_label)
 OPTIONAL_FOLDERS = ('romfs-patches-hint-label',)
@@ -245,7 +248,7 @@ def main():
     for f in STATE:
         if (build / f).exists() and newer(build / f, out / f):
             copy(build / f, out / f)
-    for f in PROMPT_FILES:
+    for f in PROMPT_FILES + tuple(f for f in OPTIONAL_PROMPT_FILES if (build / f).is_file()):
         copy(build / f, out / f)
     # The pipelines the release's makers met in play (runtime/vk_pipeline.c keys_seed): hashes and render state only.
     # The game builds them at its start, so a first run does not build each at its first draw.

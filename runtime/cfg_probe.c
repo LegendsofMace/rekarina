@@ -433,6 +433,25 @@ int probe_cfg(void) {
               EQ(input_prompts_device_folder(PROMPTS_PC, PAD_LAYOUT_NINTENDO), "romfs-patches-pc") &&
               EQ(input_prompts_device_folder(PROMPTS_PC, PAD_LAYOUT_XBOX), "romfs-patches-pc"),
           "prompts: auto names each face button by the label of the pad's button that presses it");
+    // the System page's controller picture (romfs.c, prompts-pads.bin)
+    CHECK(input_pad_picture_of_ids(0x28de, 0x1205) == PAD_PIC_DECK && input_pad_picture_of_ids(0x28de, 0x1302) == PAD_PIC_SC &&
+              input_pad_picture_of_ids(0x28de, 0x1305) == PAD_PIC_SC && input_pad_picture_of_ids(0x28de, 0x1102) == PAD_PIC_SC1 &&
+              input_pad_picture_of_ids(0x28de, 0x1142) == PAD_PIC_SC1 && input_pad_picture_of_ids(0x28de, 0x11ff) < 0 &&
+              input_pad_picture_of_ids(0x054c, 0x0ce6) < 0 && input_pad_picture_of_ids(0x045e, 0x0b00) == PAD_PIC_ELITE &&
+              input_pad_picture_of_ids(0x045e, 0x0b22) == PAD_PIC_ELITE && input_pad_picture_of_ids(0x045e, 0x0b12) < 0,
+          "pad picture: Valve's controllers and the Xbox Elite by their ids, Steam's virtual pad and others not");
+    CHECK(EQ(input_pad_picture_pick("nintendo", PAD_PIC_PS5, 1), "nintendo") &&
+              EQ(input_pad_picture_pick("playstation-label", PAD_PIC_PS4, 1), "ps4") &&
+              EQ(input_pad_picture_pick("playstation", PAD_PIC_XBOX, 0), "ps5") &&
+              EQ(input_pad_picture_pick("playstation", -1, 0), "ps5") &&
+              EQ(input_pad_picture_pick("xbox-label", PAD_PIC_DECK, 1), "deck") &&
+              EQ(input_pad_picture_pick("rekarina-label", PAD_PIC_SC1, 0), "sc1") &&
+              EQ(input_pad_picture_pick("xbox-label", PAD_PIC_PS5, 0), "xbox") &&
+              EQ(input_pad_picture_pick("xbox", PAD_PIC_NINTENDO, 1), "nintendo") &&
+              EQ(input_pad_picture_pick("xbox", PAD_PIC_NINTENDO, 0), "xbox") &&
+              EQ(input_pad_picture_pick("pc", -1, 1), "xbox") && EQ(input_pad_picture_pick("pc", PAD_PIC_PS4, 1), "ps4") &&
+              EQ(input_pad_picture_pick(NULL, PAD_PIC_XBOX, 1), "nintendo"),
+          "pad picture: the prompt set and the pad pick it");
     CHECK(input_prompts_of_folder(NULL) == PROMPTS_NINTENDO && input_prompts_of_folder("romfs-patches-pc") == PROMPTS_PC &&
               input_prompts_of_folder("romfs-patches-xbox") == PROMPTS_XBOX &&
               input_prompts_of_folder("romfs-patches-xbox-label") == PROMPTS_XBOX &&
