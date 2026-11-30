@@ -1427,7 +1427,7 @@ static void tab_screen(float scale, const MenuTarget *target) {
                 if (eye_adaptation && !strcmp(cfg_value("REKARINA_HDR_MIDGRAY"), "adaptation")) {
                     opt_slider("REKARINA_HDR_ADAPTATION_TARGET", UI_MENU_HDR_ADAPTATION_TARGET, 1, 100,
                                UI_MENU_HDR_ADAPTATION_TARGET_DESC, 1, "%.1f %%");
-                    opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN_STOPS, -8, 0,
+                    opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN_STOPS, -16, 0,
                                UI_MENU_HDR_ADAPTATION_MIN_STOPS_DESC, 0.5f, "%+.1f");
                     opt_slider("REKARINA_HDR_ADAPTATION_MAX_STOPS", UI_MENU_HDR_ADAPTATION_MAX_STOPS, 0, 8,
                                UI_MENU_HDR_ADAPTATION_MAX_STOPS_DESC, 0.5f, "%+.1f");
@@ -1984,6 +1984,7 @@ static void tab_advanced(float scale) {
     }
 #ifdef GAME_OOT   // the tracked models' lookup (tracked_model_cpu_impl.h); TotK's models are not tracked
     opt_toggle("REKARINA_DLAA_REVERSE_ONLY", UI_MENU_MOTION_REVERSE, UI_MENU_MOTION_REVERSE_DESC);
+    opt_toggle("REKARINA_DOF_FOCUS_INTERPOLATION", UI_MENU_DOF_FOCUS_INTERPOLATION, UI_MENU_DOF_FOCUS_INTERPOLATION_DESC);
 #endif
     static char rec_path[600];   // the recording goes beside the log
     if (!rec_path[0]) {

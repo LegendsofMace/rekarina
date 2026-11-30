@@ -1188,7 +1188,7 @@ NVN_API(nvnCommandBufferSetPolygonOffsetClamp) {
     *REC(cmd_of(c), OP_POLY_OFFSET, p_poly_offset) = (p_poly_offset){arg_s(c, 0), arg_s(c, 1), arg_s(c, 2)};
 }
 static unsigned recorded_draw_role(uint64_t return_address) {
-    return scene_bloom_draw_role(return_address) | scene_output_draw_role(return_address) |
+    return scene_bloom_draw_role(return_address) | scene_dof_draw_role(return_address) | scene_output_draw_role(return_address) |
            (scene_interface_draw_active() ? DRAW_ROLE_INTERFACE : 0);
 }
 

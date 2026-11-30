@@ -193,9 +193,13 @@ enum {
     DRAW_ROLE_SCENE_COMPOSITE = 1u << 9,
     DRAW_ROLE_SCENE_ENCODE = 1u << 10,
     DRAW_ROLE_SCENE_TONEMAP = 1u << 11,
+    DRAW_ROLE_DOF = 1u << 12,
+    DRAW_ROLE_DOF_LEVEL_SHIFT = 13,
+    DRAW_ROLE_DOF_MASK = DRAW_ROLE_DOF | (3u << DRAW_ROLE_DOF_LEVEL_SHIFT),
     DRAW_ROLE_SCENE_OUTPUT = DRAW_ROLE_SCENE_COMPOSITE | DRAW_ROLE_SCENE_ENCODE,
 };
 unsigned scene_bloom_draw_role(uint64_t return_address);
+unsigned scene_dof_draw_role(uint64_t return_address);
 unsigned scene_output_draw_role(uint64_t return_address);
 int scene_interface_draw_active(void);
 

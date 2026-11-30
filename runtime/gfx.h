@@ -104,6 +104,8 @@ const uint32_t *gfx_shader_spirv(const GfxShader *s, uint64_t *words);
 // A shader of the runtime's own (SPIR-V and a .res.json text as the translator writes them), outside the cache and
 // never freed; its key is the sha256 of both. NULL when the SPIR-V is malformed.
 const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const char *res_json);
+uint8_t gfx_shader_splice_id(const GfxShader *shader);
+const GfxShader *gfx_shader_restore_splice(const GfxShader *base, unsigned splice);
 // vk_hdr.c: when the HDR path is armed, splices (OoT) or replaces (TotK) the game's tonemap fragment shader SPIR-V
 // (malloc'd, *words long) and removes output clamps in its FSR pass; gfx_shader.c calls it as fragment shaders load.
 #ifdef GAME_OOT
@@ -116,6 +118,7 @@ const GfxShader *gfx_shader_renodx_aa(const GfxShader *s, unsigned role);
 int vk_hdr_aa_splice(uint32_t **spirv, uint64_t *words, unsigned binding, unsigned expected, int store);
 int vk_aa_mask_splice(uint32_t **spirv, uint64_t *words, unsigned binding);
 const GfxShader *gfx_shader_aa_mask(const GfxShader *shader);
+const GfxShader *gfx_shader_dof(const GfxShader *shader, int composite);
 #else
 int vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words);
 #endif

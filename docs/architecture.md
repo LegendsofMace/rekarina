@@ -136,6 +136,7 @@ Every guest thread is a host thread. TotK assumes Horizon's scheduler: three app
   before tone mapping. The replay reads completed samples at the submission fence and applies a weighted,
   trimmed luminance histogram and temporal smoothing (`vk_hdr_adaptation.inc`). It uses the scene projection to
   weight the samples, with a 60-degree vertical field of view when no recent projection is available.
+  The output anchor's minimum can be set from -16 to 0 stops relative to the adaptation target; it defaults to -4.
 - DLAA (`vk_dlaa.c`, `dlaa`, off by default). NVIDIA DLSS at the scene's own size, through the driver's NGX core loaded
   at run time (no SDK code compiled in). It runs on the R11G11B10F light target right before the bloom chain's first
   pass, so post effects and the HUD read the anti-aliased picture. The scene's draws get a sub-pixel Halton viewport

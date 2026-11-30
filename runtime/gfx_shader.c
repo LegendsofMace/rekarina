@@ -76,8 +76,12 @@ typedef struct UseEnt {                                    // code hash -> use m
     UseMask m;
 } UseEnt;
 
+// Stable IDs in pipeline records; zero means no runtime splice.
+enum { SPLICE_RENODX = 1, SPLICE_HDR_AA = 5, SPLICE_AA_MASK = 8, SPLICE_DOF = 9 };
+
 struct GfxShader {
     struct GfxShader *next;
+    uint8_t splice;
     uint8_t key[32];
     uint8_t iid[32];                                       // input id (see the keys at the top)
     uint32_t *spirv;
@@ -86,7 +90,9 @@ struct GfxShader {
     unsigned renodx_checked;
     struct GfxShader *renodx_aa[GFX_HDR_AA_ROLES];
     struct GfxShader *aa_mask;
+    GfxShader *dof_variant[2];
     int aa_mask_checked;
+    unsigned dof_checked;
     unsigned renodx_aa_checked;
 #endif
     uint8_t dbg;                   // DEBUG-UVDEBUG: the module was patched to write (u, v, alpha)
@@ -738,6 +744,7 @@ const GfxShader *gfx_shader_renodx_variant(const GfxShader *s, GfxRenodxVariant 
         GfxShader *variant = base->renodx[slot];
         if (variant) {
             memcpy(variant->iid, s->iid, sizeof s->iid);
+            variant->splice = SPLICE_RENODX + slot;
             if (meter_binding) {
                 int n = variant->nres[GFX_RES_SSBO];
                 GfxShaderRes *res = realloc(variant->res[GFX_RES_SSBO], (n + 1) * sizeof *res);
@@ -787,7 +794,10 @@ const GfxShader *gfx_shader_renodx_aa(const GfxShader *s, unsigned role) {
                 base->renodx_aa[role] = (GfxShader *)gfx_shader_own(code, words, s->reflection);
             free(code);
         }
-        if (base->renodx_aa[role]) memcpy(base->renodx_aa[role]->iid, s->iid, sizeof s->iid);
+        if (base->renodx_aa[role]) {
+            memcpy(base->renodx_aa[role]->iid, s->iid, sizeof s->iid);
+            base->renodx_aa[role]->splice = SPLICE_HDR_AA + role;
+        }
     }
     const GfxShader *variant = base->renodx_aa[role];
     plat_mutex_unlock(&cache_lock);
@@ -813,12 +823,162 @@ const GfxShader *gfx_shader_aa_mask(const GfxShader *s) {
                 base->aa_mask = (GfxShader *)gfx_shader_own(code, words, s->reflection);
             free(code);
         }
-        if (base->aa_mask) memcpy(base->aa_mask->iid, s->iid, sizeof s->iid);
+        if (base->aa_mask) {
+            memcpy(base->aa_mask->iid, s->iid, sizeof s->iid);
+            base->aa_mask->splice = SPLICE_AA_MASK;
+        }
         else rt_log("gfx_shader: could not repair the unsigned edge-mask sampler");
     }
     const GfxShader *variant = base->aa_mask;
     plat_mutex_unlock(&cache_lock);
     return variant;
+}
+
+static unsigned dof_focus_filter(uint32_t *code, unsigned at, uint32_t half, uint32_t threshold, uint32_t *result) {
+    enum { FLOAT = 4, VEC2 = 175, VEC4 = 5, INT2 = 233, BOOL = 179, GLSL = 192,
+           ZERO = 177, ONE = 150, INT_ZERO = 157 };
+    const unsigned start = at;
+#define EMIT(op, ...) do { \
+    const uint32_t operands[] = {__VA_ARGS__}; \
+    code[at++] = (uint32_t)((sizeof operands / sizeof *operands + 1) << 16) | (op); \
+    memcpy(code + at, operands, sizeof operands); at += sizeof operands / sizeof *operands; \
+} while (0)
+#define ID() (code[3]++)
+#define BIN(id, op, type, a, b) uint32_t id = ID(); EMIT(op, type, id, a, b)
+#define EXT(id, type, op, ...) uint32_t id = ID(); EMIT(12, type, id, GLSL, op, __VA_ARGS__)
+#define COMPONENT(id, type, value, index) uint32_t id = ID(); EMIT(81, type, id, value, index)
+    // The guest sample's normalized coordinates address mip 0 of the scene depth.
+    uint32_t image = ID(), size = ID(), extent = ID(), center = ID(), depth = ID();
+    EMIT(100, 20, image, 172);                         // OpImage
+    EMIT(103, INT2, size, image, INT_ZERO);              // OpImageQuerySizeLod
+    EMIT(111, VEC2, extent, size);                      // OpConvertSToF
+    EMIT(80, VEC2, center, half, half);                  // OpCompositeConstruct
+    BIN(pixel, 133, VEC2, 182, extent);
+    BIN(origin, 131, VEC2, pixel, center);
+    EXT(frac, VEC2, 10, origin);                        // Fract
+    EMIT(96, VEC4, depth, 172, 182, INT_ZERO);           // OpImageGather
+    COMPONENT(x, FLOAT, frac, 0);
+    COMPONENT(y, FLOAT, frac, 1);
+    BIN(left, 131, FLOAT, ONE, x);
+    BIN(top, 131, FLOAT, ONE, y);
+    BIN(w0, 133, FLOAT, left, y);
+    BIN(w1, 133, FLOAT, x, y);
+    BIN(w2, 133, FLOAT, x, top);
+    BIN(w3, 133, FLOAT, left, top);
+    COMPONENT(d0, FLOAT, depth, 0);
+    COMPONENT(d1, FLOAT, depth, 1);
+    COMPONENT(d2, FLOAT, depth, 2);
+    COMPONENT(d3, FLOAT, depth, 3);
+    BIN(right, 190, BOOL, x, half);                      // OpFOrdGreaterThanEqual
+    BIN(bottom, 190, BOOL, y, half);
+    uint32_t dn = ID(), up = ID(), nearest = ID();
+    EMIT(169, FLOAT, dn, right, d1, d0);                 // OpSelect
+    EMIT(169, FLOAT, up, right, d2, d3);
+    EMIT(169, FLOAT, nearest, bottom, dn, up);
+    uint32_t neg = ID(); EMIT(127, FLOAT, neg, nearest); // OpFNegate
+    EXT(ref, FLOAT, 50, neg, 189, 191);                  // Fma: reciprocal view depth
+    EXT(abs_ref, FLOAT, 4, ref);
+    BIN(tolerance, 133, FLOAT, abs_ref, threshold);
+    const uint32_t depths[] = {d0, d1, d2, d3}, weights[] = {w0, w1, w2, w3};
+    uint32_t sum = ZERO, weight = ZERO;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t z = ID(); EMIT(127, FLOAT, z, depths[i]);
+        EXT(inv_z, FLOAT, 50, z, 189, 191);
+        BIN(diff, 131, FLOAT, inv_z, ref);
+        EXT(distance, FLOAT, 4, diff);
+        BIN(accepted, 188, BOOL, distance, tolerance);   // OpFOrdLessThanEqual
+        uint32_t w = ID(); EMIT(169, FLOAT, w, accepted, weights[i], ZERO);
+        BIN(linear, 136, FLOAT, ONE, inv_z);
+        EXT(signed_radius, FLOAT, 50, linear, 197, 200);
+        EXT(radius, FLOAT, 43, signed_radius, ZERO, ONE);
+        uint32_t masked = ID(); EMIT(169, FLOAT, masked, accepted, radius, ZERO);
+        EXT(total, FLOAT, 50, masked, w, sum);
+        BIN(count, 129, FLOAT, weight, w);
+        sum = total;
+        weight = count;
+    }
+    BIN(valid, 186, BOOL, weight, ZERO);                 // OpFOrdGreaterThan
+    uint32_t divisor = ID(); EMIT(169, FLOAT, divisor, valid, weight, ONE);
+    BIN(filtered, 136, FLOAT, sum, divisor);
+    *result = ID(); EMIT(169, FLOAT, *result, valid, filtered, 202);
+#undef COMPONENT
+#undef EXT
+#undef BIN
+#undef ID
+#undef EMIT
+    return at - start;
+}
+
+const GfxShader *gfx_shader_dof(const GfxShader *s, int composite) {
+    if (!s || s->stage != GFX_STAGE_FS) return s;
+    GfxShader *base = (GfxShader *)s;
+    const unsigned slot = composite != 0, bit = 1u << slot;
+    if (!(__atomic_load_n(&base->dof_checked, __ATOMIC_ACQUIRE) & bit)) {
+        plat_mutex_lock(&cache_lock);
+        if (!(__atomic_load_n(&base->dof_checked, __ATOMIC_RELAXED) & bit)) {
+            uint64_t hash = UINT64_C(0xcbf29ce484222325);
+            const uint8_t *bytes = (const uint8_t *)s->spirv;
+            for (uint64_t i = 0; i < s->words * 4; ++i) hash = (hash ^ bytes[i]) * UINT64_C(0x100000001b3);
+            // The checked first-pass shader shares its snapped depth UV with four scene-color taps.
+            if (hash == (composite ? UINT64_C(0x47d20e98039540eb) : UINT64_C(0xb6454cc9e443d55a))) {
+                uint32_t *code = malloc((s->words + (composite ? 640 : 51)) * sizeof *code);
+                if (!code) rt_fatal("gfx_shader: out of memory preparing the DOF shader");
+                memcpy(code, s->spirv, 5 * sizeof *code);
+                uint32_t dx = code[3]++, dy = code[3]++, delta = code[3]++;
+                unsigned out = 5;
+                unsigned taps = 0;
+                for (uint64_t i = 5; i < s->words;) {
+                    const uint32_t *op = &s->spirv[i];
+                    uint32_t len = op[0] >> 16, uv = 0;
+                    if (composite && (op[0] & 0xffff) == 54 && op[2] == 37) {
+                        // Accept neighbors within five percent in reciprocal view depth, avoiding foreground bleed.
+                        const uint32_t constants[] = {(4u << 16) | 43, 4, dx, 0x3f000000,
+                                                      (4u << 16) | 43, 4, dy, 0x3d4ccccd};
+                        memcpy(code + out, constants, sizeof constants);
+                        out += 8;
+                    }
+                    if (composite && (op[0] & 0xffff) == 62 && len == 3 && op[1] == 51 && op[2] == 202) {
+                        out += dof_focus_filter(code, out, dx, dy, &uv);
+                        ++taps;
+                    }
+                    if (!composite && (op[0] & 0xffff) == 87 && len >= 5 &&
+                        (op[2] == 210 || op[2] == 436 || op[2] == 444 || op[2] == 452)) {
+                        if (!taps) {
+                            // Center the forward 2x2 color footprint, leaving depth and tap spacing intact.
+                            uint32_t x = code[3]++, y = code[3]++;
+                            const uint32_t offset[] = {(8u << 16) | 12, 4, x, 168, 50, 174, 167, 161,
+                                                       (8u << 16) | 12, 4, y, 168, 50, 190, 167, 183,
+                                                       (5u << 16) | 131, 4, dx, x, 175,
+                                                       (5u << 16) | 131, 4, dy, y, 191,
+                                                       (5u << 16) | 80, 195, delta, dx, dy};
+                            memcpy(code + out, offset, sizeof offset);
+                            out += sizeof offset / sizeof *offset;
+                        }
+                        uv = code[3]++;
+                        const uint32_t add[] = {(5u << 16) | 129, 195, uv, op[4], delta};
+                        memcpy(code + out, add, sizeof add);
+                        out += sizeof add / sizeof *add;
+                        ++taps;
+                    }
+                    memcpy(code + out, op, len * sizeof *code);
+                    if (uv) code[out + (composite ? 2 : 4)] = uv;
+                    out += len;
+                    i += len;
+                }
+                if (taps == (composite ? 1u : 4u)) base->dof_variant[slot] = (GfxShader *)gfx_shader_own(code, out, s->reflection);
+                free(code);
+                const char *name = composite ? "depth-aware pre-DOF composite" : "unsnapped pre-DOF color";
+                if (base->dof_variant[slot]) {
+                    memcpy(base->dof_variant[slot]->iid, s->iid, sizeof s->iid);
+                    base->dof_variant[slot]->splice = SPLICE_DOF + slot;
+                    rt_log("gfx_shader: built the %s variant", name);
+                } else rt_log("gfx_shader: could not build the %s variant", name);
+            }
+            __atomic_fetch_or(&base->dof_checked, bit, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&cache_lock);
+    }
+    return s->dof_variant[slot] ? s->dof_variant[slot] : s;
 }
 #endif
 
@@ -2945,6 +3105,28 @@ uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }
 void gfx_shader_counts(uint64_t *keys, uint64_t *translated) { *keys = (uint64_t)n_keys, *translated = (uint64_t)n_xlated; }
 
 const uint8_t *gfx_shader_key(const GfxShader *s) { return s->key; }
+uint8_t gfx_shader_splice_id(const GfxShader *s) { return s ? s->splice : 0; }
+
+const GfxShader *gfx_shader_restore_splice(const GfxShader *base, unsigned splice) {
+    if (!base || !splice) return base;
+#ifdef GAME_OOT
+    const GfxShader *variant = NULL;
+    if (base->stage == GFX_STAGE_FS) {
+        if (splice >= SPLICE_RENODX && splice < SPLICE_HDR_AA)
+            variant = gfx_shader_renodx_variant(base, (GfxRenodxVariant)(splice - SPLICE_RENODX));
+        else if (splice >= SPLICE_DOF && splice <= SPLICE_DOF + 1)
+            variant = gfx_shader_dof(base, splice - SPLICE_DOF);
+    } else if (base->stage == GFX_STAGE_CS) {
+        if (splice >= SPLICE_HDR_AA && splice < SPLICE_AA_MASK)
+            variant = gfx_shader_renodx_aa(base, splice - SPLICE_HDR_AA);
+        else if (splice == SPLICE_AA_MASK)
+            variant = gfx_shader_aa_mask(base);
+    }
+    if (variant && variant->splice == splice) return variant;
+#endif
+    rt_log("gfx_shader: cannot restore splice %u of %02x%02x%02x%02x", splice, base->iid[0], base->iid[1], base->iid[2], base->iid[3]);
+    return NULL;
+}
 
 const uint8_t *gfx_shader_input_id(const GfxShader *s) { return s->iid; }
 

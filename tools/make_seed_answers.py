@@ -10,7 +10,7 @@ whose shader the player's cache does not hold is dropped by the boot prewarm, so
 
 Each input is a game folder that gathered these files in play: shader-answers.bin (every variant resolved, by input
 id), pipeline-keys.bin and pipeline-keys-mesh.bin (the shaders of every graphics, mesh and geometry pipeline built)
-and compute-used.bin (every compute shader dispatched). The seed takes the answers records of the input ids those
+and the compute-used.bin and custom-pipelines.bin lists. The seed takes the answers records of the input ids those
 key files and the release's key seeds (tools/data) name, once per (stage, program hash, answers), with the input id cleared (the translator's use mask decides
 it) and the priority byte set to 1 (warm-up); the seed there already is is kept. Nothing of the game is in a record:
 the stage, the hash of the program and the answers, which are what the runtime knew of the draw. The setup's
@@ -20,6 +20,11 @@ import gzip
 import struct
 import sys
 from pathlib import Path
+
+if __package__:
+    from .make_seed_keys import records as pipeline_records
+else:
+    from make_seed_keys import records as pipeline_records
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'tools' / 'data' / 'shader-answers-oot.bin.gz'
@@ -35,7 +40,7 @@ def read(path, magic):
     return b, struct.unpack_from('<II', b, 8)
 
 
-def named_ids(folder, keys=None, mesh=None, cu=None):
+def named_ids(folder, keys=None, mesh=None, cu=None, custom=None):
     """The input ids the folder's key files name (or the given key files)."""
     ids = set()
     keys = keys or folder / 'pipeline-keys.bin'
@@ -54,13 +59,20 @@ def named_ids(folder, keys=None, mesh=None, cu=None):
                 if has & 1 << i:
                     ids.add(b[o + 32 * i:o + 32 * i + 32])
     p = cu or folder / 'compute-used.bin'
-    if p.is_file():   # "TOTKCUSE", a version, then 32-byte ids
-        c = p.read_bytes()
-        if c[:2] == bytes([0x1f, 0x8b]):
-            c = gzip.decompress(c)
-        if c[:8] == b'TOTKCUSE':
-            for o in range(12, len(c) - 31, 32):
-                ids.add(c[o:o + 32])
+    if p.is_file():
+        magic, _, _, recs = pipeline_records(p)
+        if magic != b'TOTKCUSE':
+            sys.exit(f'{p}: not a stock compute-use file')
+        ids.update(recs)
+    p = custom or folder / 'custom-pipelines.bin'
+    if p.is_file():
+        magic, _, _, recs = pipeline_records(p)
+        if magic != b'REKCPKEY':
+            sys.exit(f'{p}: not a custom pipeline key file')
+        for r in recs:
+            ids.add(r[1:33])
+            if r[0] == 1:
+                ids.add(r[33:65])
     ids.discard(bytes(32))
     return ids
 
@@ -78,7 +90,7 @@ def main():
         print(f'{OUT}: {len(out)} records kept')
     data = ROOT / 'tools' / 'data'   # the release's key seeds name shaders too
     seeded = named_ids(data, data / 'pipeline-keys-oot.bin.gz', data / 'pipeline-keys-mesh-oot.bin.gz',
-                       data / 'compute-used-oot.bin.gz')
+                       data / 'compute-used-oot.bin.gz', data / 'custom-pipelines-oot.bin.gz')
     for folder in map(Path, sys.argv[1:]):
         ids = named_ids(folder) | seeded
         b, shape = read(folder / 'shader-answers.bin', b'TOTKSANS')

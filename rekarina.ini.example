@@ -271,6 +271,12 @@
 # dlaa_pre_bloom = 0
 # OoT: checked reconstruction before bloom covers scenes that bypass the gameplay scaler.
 # dlss_prebloom = 1
+# OoT: run DLSS or temporal FSR before depth of field when the checked DOF chain is present. Set to 0 to
+# leave DOF at its original resolution without disabling pre-bloom reconstruction. Read at start.
+# dlss_predof = 1
+# OoT: blend blur radii across nearby depth samples in the pre-DOF composite. Set to 0 to compare with the
+# original focus calculation while keeping pre-DOF reconstruction. Changes take effect without restarting.
+# dof_focus_interpolation = 1
 # TotK only: the game's own FXAA after the post effects (fxaa = 0 leaves it out). OoT's own anti-aliasing is another
 # pass that this setting does not reach, so the settings menu has no such row there.
 # fxaa = 1

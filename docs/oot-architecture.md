@@ -375,8 +375,21 @@ otherwise the guest chain runs. The destination still feeds the HUD and need not
 reconstruction extent: the transfer fits the reconstructed color to the guest target without
 routing it through the render-size AA fallback or losing signed RenoDX color to a packed format.
 Frames that do not reach the early evaluation can still use the normal late DLSS path. The equipment
-view can skip the scaling dispatch altogether, so it needs the early route. Set `dlss_prebloom = 0`
-and restart to compare with the late path.
+view can skip the scaling dispatch altogether, so it needs the early route. Set both `dlss_prebloom = 0`
+and `dlss_predof = 0` and restart to compare with the late path.
+
+The default-on depth-of-field hook marks the guest blur pyramid and composite separately from bloom. When its
+first level matches the scene camera, color and depth, replay resolves the selected temporal backend
+and rebuilds the blur levels the guest actually records, at half, quarter and eighth of the reconstructed extent.
+The checked first-pass shader keeps its original depth gather but centers the forward 2x2 color footprint on
+the unsnapped UV in guest render-size texel units.
+The checked composite blends blur radii across neighboring depth samples on the same surface and keeps its
+depth test against a nearest-scaled depth attachment. It samples the private DOF pyramid without the upscaler's
+extra mip bias, preserving the guest sampler's blur-level selection. Bloom or tone mapping reads the completed DOF scene;
+frames without a tagged DOF chain retain the existing bloom or scaling-dispatch route. Set `dlss_predof = 0`
+or `REKARINA_DLSS_PREDOF=0` and restart to disable only the DOF hook.
+If the chain is rejected after temporal evaluation, replay does not evaluate twice on that frame. Subsequent
+frames for the rejected camera view use the normal reconstruction route during a short retry delay.
 A pause-menu capture shows the interface sampling cached 1120×1333 crops of a 2560×1440
 composite. The active tab was not the equipment screen, so this does not establish equipment
 scene ownership. The upstream lighting draw binds a camera block that does not match the pending
@@ -398,6 +411,10 @@ assign either role: the final shader pair is also used by intermediate draws.
 `REKARINA_DLAA_PATHLOG` also traces the guest AA prep, indirect weights, blend/pack and reconstruction
 by their OoT 1.1.1 CPU return sites. It logs sampled and written image serials and view formats for
 native dispatches that actually record, plus the display composite and window serials at final encode.
+Graphics and compute pipeline records identify runtime splices separately from their guest input IDs.
+Startup restores the recorded RenoDX tone-map, pre-DOF, and signed AA variants before building their
+pipelines. Legacy records still name the stock shaders. If a checked RenoDX HDR tone-map draw meets
+an unrecorded configuration, replay waits for its pipeline rather than letting AA read the cleared target.
 A DLSS-off RenoDX HDR capture linked the sampled scene color, the AA blend output, and the
 reconstruction destination to the final encode. All three color bindings used RGBA16F views; the
 stock packed RGB9E5 path is not the format contract for that capture. With the custom RenoDX mapper

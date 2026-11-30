@@ -1195,6 +1195,10 @@ def has_loose_shader_files(cache):
         return False
 
 
+PIPELINE_SEED_DATA = ('pipeline-keys-oot.bin.gz', 'pipeline-keys-mesh-oot.bin.gz', 'compute-used-oot.bin.gz',
+                      'custom-pipelines-oot.bin.gz')
+
+
 class Package(Step):
     id = 'oot_package'
 
@@ -1207,6 +1211,7 @@ class Package(Step):
         # its driver cache warmed; the pack tool: a changed pack layout is converted here)
         return fingerprint('oot-package-4', ctx.keys['oot_prepare'], ctx.keys.get('oot_prompts', ''), compile_base_key(ctx),
                            ctx.layout.tools / 'package_oot.py', ctx.layout.tools / 'pack_shader_cache.py',
+                           tree_stamp(*(ctx.layout.tools / 'data' / name for name in PIPELINE_SEED_DATA)),
                            ctx.layout.tools / 'oot_prepare_textures.py', 'textures-no' if getattr(opt, 'no_textures', False) else '',
                            str(opt.dlls or ''), *([built] if built != compile_base_key(ctx) else []))
 

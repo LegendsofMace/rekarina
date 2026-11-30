@@ -544,6 +544,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_DLSSG_UI_RECONSTRUCTION] = "DLSSG UI Reconstruction",
     [UI_MENU_DLSSG_UI_RECONSTRUCTION_DESC] = "Keeps the HUD and overlay separate from the scene for DLSS Frame Generation. Requires a supported scene and Streamline bridge.",
     [UI_MENU_MOTION_REVERSE] = "Find models by address",
+    [UI_MENU_DOF_FOCUS_INTERPOLATION] = "DOF focus interpolation",
+    [UI_MENU_DOF_FOCUS_INTERPOLATION_DESC] = "Blend nearby blur radii on the same surface. Off uses the game's original focus calculation without changing when upscaling runs.",
     [UI_MENU_MOTION_REVERSE_DESC] = "Character motion finds last frame's draw of a character by the addresses of its "
                                     "buffers only, not by the game's model records. For comparing the two lookups.",
     [UI_MENU_INPUT_RECORD] = "Input recording",
