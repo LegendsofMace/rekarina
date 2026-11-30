@@ -209,7 +209,7 @@ static const char *const known[] = {
     "RENDER_SCALE", "REPLAY_ASYNC",
     "REPLAY_CHECK", "RESOLVE_CHECK", "RESTART_WAIT", "ROMFS", "ROMFS_INDEX", "ROMFS_MMAP", "ROMFS_MODS", "ROMFS_PATCHES",
     "REPLAY_THREADS", "ROMFS_PROOF_DIR", "ROMFS_VERIFY", "RSTICK_DEADZONE", "RUMBLE", "RUMBLE_CURVE", "RUMBLE_GAP_MS", "RUMBLE_STRENGTH", "RUMBLE_TRIGGERS", "VIBRATION", "DUALSENSE_EXTRAS", "RH_TEST", "SECTIONS", "SHADER_CACHE",
-    "SHADER_MEMO", "SHADOW_RANGE", "SHADOW_RES", "SHADOW_SCALE", "SHARED_FONTS", "SHARPNESS", "SHOTS", "SHOTS_DIR",
+    "SHADER_MEMO", "SHADOW_RANGE", "SHADOW_RES", "SHADOW_SCALE", "SUNFIT_PATCH", "SUN_SHADOW", "SUN_STEADY", "SHARED_FONTS", "SHARPNESS", "SHOTS", "SHOTS_DIR",
 #ifdef GAME_OOT
     "TEXTURE_LOD_STRENGTH",
 #endif
@@ -246,7 +246,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"HUD_MINIMAP_X", "display"}, {"HUD_MINIMAP_Y", "display"}, {"HUD_MINIMAP_SCALE", "display"},
     {"DEVICE_PROFILE", "display"}, {"ASSUME_FOCUS", "display"},
     {"UPDATE_CHECK", "updates"}, {"DISCORD_RPC", "discord"}, {"DISCORD_APP_ID", "discord"}, {"DISCORD_IMAGE", "discord"},
-    {"SHADOW_SCALE", "display"}, {"SHADOW_RANGE", "display"}, {"CONTACT_SHADOWS", "display"},
+    {"SHADOW_SCALE", "display"}, {"SHADOW_RANGE", "display"}, {"CONTACT_SHADOWS", "display"}, {"SUN_SHADOW", "display"},
     {"PCSS", "display"},
     {"MODS_DIR", "mods"}, {"MODS_ORDER", "mods"}, {"MODS_DISABLED", "mods"}, {"MODS_REBUILD", "mods"},
     {"MENU_LANG", "language"}, {"LANG", "language"}, {"VOICE_LANG", "language"}, {"FAST_TEXT", "language"}, {"OPERATION_MODE", "language"},
@@ -340,6 +340,8 @@ static const CfgMeta metas[] = {
     {"SHADOW_RES", "game", "game|256|512|768|1024|1536|2048", RESTART},
 #ifdef GAME_OOT
     {"SHADOW_SCALE", "auto", "auto|1|2|3|4", RESTART},   // vk_texture.c vk_shadow_scale: auto is 4 or 1 by the card
+    // oot_sunfit.c: the sun cascades' size, the game's unless asked; read once, as shadow_scale's auto follows it
+    {"SUN_SHADOW", "game", "auto|game|2200|3072", RESTART},
 #else
     {"SHADOW_SCALE", "1", "1..4", RESTART},
 #endif

@@ -224,7 +224,13 @@
 # Read at start.
 # shadow_scale = 1
 # OoT's sun cascades are one 1600x1600 map of 3 layers, and its default is auto: 4 on a discrete GPU with 12 GiB or more
-# of video memory, which keeps leaf shadows from boiling while the camera moves, else 1.
+# of video memory, which keeps leaf shadows from boiling while the camera moves, else 1. With sun_shadow above the
+# game's, auto keeps about the same 6400 texels a side on such a card: 3 at 2200, 2 at 3072.
+# OoT: the size of the sun's shadow map for trees, bushes and grass (its three cascades): game (the game's 1600, the
+# default), 2200 or 3072, or auto (by the card's video memory: game under 7 GiB and on an integrated GPU, 2200 under
+# 11 GiB, 3072 from there). Larger draws those shadows finer and calmer while the camera moves; at 3072 the nearest
+# cascade also stays put in the world while the camera turns and the hero walks. Read at start.
+# sun_shadow = game
 # Sun shadow cascade range in percent of the game's (its cascades end at 20, 40, 80 and 160 m), 50 to 400: higher moves
 # the steps where shadows turn softer further away, and spreads the shadow map over more ground. Read at start.
 # shadow_range = 100

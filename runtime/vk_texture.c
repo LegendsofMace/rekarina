@@ -769,8 +769,12 @@ static void init_image(Tex *e, VkCommandBuffer cb) {
 // and their shadows boil while the hero strafes (as much in upstream 1.2.7 as in 1.2.8 and later). A grid four times
 // finer keeps the game's projection and gives each texel a sixteenth of the area. The array then grows from 15 to 234
 // MiB and its passes draw 16 times the texels, so auto takes 4 only on a discrete card with 12 GiB or more of
-// device-local memory.
+// device-local memory. With the Shadow resolution row (oot_sunfit.c) above the game's 1600, the game's own map is
+// larger and auto keeps about the same 6400 texels a side instead of multiplying them: the nearest whole factor of
+// 6400 over that size, at most 4 (2200: 3, 6600; 3072: 2, 6144), so 3072 does not make a 12288 array of 864 MiB. The
+// row's size is read once, as this factor is (oot_sun_shadow_size).
 #ifdef GAME_OOT
+uint32_t oot_sun_shadow_size(void);   // oot_sunfit.c: the sun cascades' size in effect, 0 while not known
 static int shadow_scale_auto(void) {
     const VkCtx *c = vk_ctx();
     uint64_t vram = 0;
@@ -779,8 +783,13 @@ static int shadow_scale_auto(void) {
             vram = c->mem_props.memoryHeaps[i].size;
     if (vk_mem_vram_cap() && vk_mem_vram_cap() < vram) vram = vk_mem_vram_cap();   // DEBUG-VRAMCAP: a smaller card
     int discrete = c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, s = discrete && vram >= 12ull << 30 ? 4 : 1;
-    rt_log("vk: shadow map scale %d (auto: %s gpu, %.1f GiB of video memory)", s, discrete ? "discrete" : "not a discrete",
-           (double)vram / 1073741824.0);
+    uint32_t sun = rt_patch_enabled(rt_patch_set("sunfit")) ? oot_sun_shadow_size() : 0;
+    if (s > 1 && sun > 1600) {
+        s = (int)((6400 + sun / 2) / sun);
+        s = s < 1 ? 1 : s > 4 ? 4 : s;
+    }
+    rt_log("vk: shadow map scale %d (auto: %s gpu, %.1f GiB of video memory, the sun's cascades at %u)", s,
+           discrete ? "discrete" : "not a discrete", (double)vram / 1073741824.0, sun > 1600 ? sun : 1600);
     return s;
 }
 #endif

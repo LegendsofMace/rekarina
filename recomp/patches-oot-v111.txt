@@ -530,3 +530,22 @@ set dash REKARINA_DASH_PATCH 1
 # the sites. REKARINA_DASH_PATCH=0 holds A as before.
 site dash main 4ae798 f940014a f940014a 9527c9aa   # ldr x10, [x10] -> the same; bl page+0xe40
 site dash main c07f3c 39400108 39400108 950a63bd   # ldrb w8, [x8] -> the same; bl page+0xe30
+
+set sunfit REKARINA_SUNFIT_PATCH 1
+
+# The sun's shadow (runtime/oot_sunfit.c, the Screen tab's Shadow resolution row). The sun's shadow object (vtable
+# main+0x4b8a0a8) picks its cascades' map size every frame from a table by quality level (1000/1400/1600,
+# 1600/2000/2200, 3072; the game runs level 1 and takes 1600), rounds it up to a multiple of 8 into w23 and stores it at
+# +0xe0 (main+0x4729f0, the object in x19). Each frame main+0x713120 fits each of the three cascades to the view (the
+# cascade in x19): the light basis, after the call at main+0x713188 (rows at cascade +0x158: two sideways axes that
+# follow the camera, and the sun's direction), then the tightest box around the cascade's slice of the view in that
+# basis (main+0x713be0, the cascade in x20; its two modes meet at main+0x713efc with the bounds in s5/s4 (x) and s2/s3
+# (y), before the projection is made from them; it also runs from main+0x712b9c while playing). Each site keeps its
+# instruction and calls the patch page after it (+0xe00 the size, +0xe10 the basis, +0xe20 the box;
+# upstream has +0xd80, +0xd90 and +0xda0, which other sets hold here); the host raises
+# w23, or writes the basis rows in the cascade or s2-s5, and only when the row or the test switches ask for it. All
+# three functions saved x30 in their prologue. Where the fit is and what it does was worked out by the Longshot project
+# (host/oot_shadow_fit.c and nx2/oot_shadow.py, GPL-3.0, read for what the game does).
+site sunfit main 4729f0 121d7117 121d7117 9528b904   # and w23, w8, #0xfffffff8 -> the same; bl page+0xe00
+site sunfit main 71318c 1e204120 1e204120 951e3721   # fmov s0, s9 -> the same; bl page+0xe10
+site sunfit main 713efc 2d401aa7 2d401aa7 951e33c9   # ldp s7, s6, [x21] -> the same; bl page+0xe20

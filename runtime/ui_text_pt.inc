@@ -53,6 +53,12 @@
                                 "um tamanho fixo mantém-nas estáveis e mais nítidas. Acima de 1024 as sombras custam mais "
                                 "tempo de GPU e memória de vídeo; 256 é mais grosseiro do que o do jogo e serve para GPU "
                                 "integradas com pouca largura de banda de memória.",
+    [UI_MENU_SUN_SHADOW] = "Resolução das sombras",
+    [UI_MENU_SUN_SHADOW_DESC] = "O tamanho do mapa de sombras do sol para árvores, arbustos e erva: maior desenha as sombras mais finas "
+                                "e mais calmas enquanto a câmara se move, por um pouco de memória de vídeo. Em 3072 as sombras mais "
+                                "próximas do herói também ficam fixas no mundo. Automático escolhe pela memória de vídeo da placa: "
+                                "o tamanho do jogo abaixo de 8 GB, 2200 com 8 ou 10 GB, 3072 a partir de 12 GB.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Automático", [UI_MENU_SUN_SHADOW_GAME] = "Jogo (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Jogo (variável)",
     [UI_MENU_ANISO] = "Filtragem anisotrópica",
     [UI_MENU_ANISO_DESC] = "Filtragem anisotrópica das texturas das superfícies: o chão, as estradas e as paredes vistos de um ângulo raso mantêm-se nítidos à distância em vez de ficarem desfocados. Jogo: o nível que o jogo pede, como na Switch.",

@@ -91,6 +91,12 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                 "near the ground, so leaf shadows look blocky and jump; a fixed size keeps them still and "
                                 "sharper. Above 1024 the shadows cost more GPU time and video memory; 256 is coarser than the "
                                 "game's own and is for integrated GPUs short of memory bandwidth.",
+    [UI_MENU_SUN_SHADOW] = "Shadow resolution",
+    [UI_MENU_SUN_SHADOW_DESC] = "The size of the sun's shadow map for trees, bushes and grass: larger draws their shadows finer and "
+                                "calmer while the camera moves, for a little video memory. At 3072 the shadows nearest the hero "
+                                "also stay in place in the world. Automatic picks by the card's video memory: the game's own "
+                                "under 8 GB, 2200 with 8 or 10 GB, 3072 from 12 GB.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Automatic", [UI_MENU_SUN_SHADOW_GAME] = "Game (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Game (changes)",
     [UI_MENU_ANISO] = "Anisotropic Filtering",
     [UI_MENU_ANISO_DESC] = "Anisotropic filtering of surface textures: ground, roads and walls seen at a shallow angle stay sharp into the distance instead of blurring. Game: the level the game asks for, as on the Switch.",
@@ -806,6 +812,12 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                 "примерно 400, поэтому тени листвы выглядят квадратными и дёргаются; постоянный размер делает "
                                 "их ровными и чётче. Выше 1024 тени требуют больше времени GPU и видеопамяти; 256 грубее "
                                 "собственного размера игры и предназначен для встроенных GPU с нехваткой пропускной способности памяти.",
+    [UI_MENU_SUN_SHADOW] = "Разрешение теней",
+    [UI_MENU_SUN_SHADOW_DESC] = "Размер карты теней от солнца для деревьев, кустов и травы: чем больше, тем тоньше их тени и тем "
+                                "спокойнее они, пока камера движется, ценой небольшой доли видеопамяти. При 3072 ближайшие к "
+                                "герою тени к тому же стоят на месте в мире. «Автоматически» выбирает по видеопамяти карты: "
+                                "размер игры при меньше чем 8 ГБ, 2200 при 8 или 10 ГБ, 3072 от 12 ГБ.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Автоматически", [UI_MENU_SUN_SHADOW_GAME] = "Игра (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Как в игре (меняется)",
     [UI_MENU_ANISO] = "Анизотропная фильтрация",
     [UI_MENU_ANISO_DESC] = "Анизотропная фильтрация текстур поверхностей: земля, дороги и стены под острым углом остаются чёткими вдали, а не размываются. Игра: уровень, который запрашивает игра, как на Switch.",
@@ -1834,6 +1846,12 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
                                 "tamanho fixo as deixa paradas e mais nítidas. Acima de 1024 as sombras custam mais "
                                 "tempo de GPU e memória de vídeo; 256 é mais grosseiro que o do jogo e serve para GPUs "
                                 "integradas com pouca largura de banda de memória.",
+    [UI_MENU_SUN_SHADOW] = "Resolução das sombras",
+    [UI_MENU_SUN_SHADOW_DESC] = "O tamanho do mapa de sombras do sol para árvores, arbustos e grama: maior deixa as sombras mais "
+                                "finas e mais calmas enquanto a câmera se move, por um pouco de memória de vídeo. Em 3072 as "
+                                "sombras mais próximas do herói também ficam paradas no mundo. Automático escolhe pela memória "
+                                "de vídeo da placa: o tamanho do jogo abaixo de 8 GB, 2200 com 8 ou 10 GB, 3072 a partir de 12 GB.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Automático", [UI_MENU_SUN_SHADOW_GAME] = "Jogo (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Do jogo (varia)",
     [UI_MENU_ANISO] = "Filtragem anisotrópica",
     [UI_MENU_ANISO_DESC] = "Filtragem anisotrópica das texturas de superfície: chão, estradas e paredes vistos em "
@@ -2663,6 +2681,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_SHADOW_RES] = "阴影贴图尺寸",
     [UI_MENU_SHADOW_RES_DESC] = "太阳阴影贴图的尺寸。游戏自身的尺寸随视角变化，靠近地面时降到约 400，因此树叶阴影显得块状并且跳动；固定尺寸能让阴影稳定、更清晰。高于 1024 时阴影会占用更多 "
                                 "GPU 时间和显存；256 比游戏自身的尺寸更粗糙，适合显存带宽不足的集成显卡。",
+    [UI_MENU_SUN_SHADOW] = "阴影分辨率",
+    [UI_MENU_SUN_SHADOW_DESC] = "树木、灌木和草所用的太阳阴影贴图尺寸：越大阴影越细腻，镜头移动时越稳定，只多占一点显存。"
+                                "3072 时主角附近的阴影还会固定在世界中。“自动”按显卡的显存选择：8 GB 以下为游戏原尺寸，"
+                                "8 或 10 GB 为 2200，12 GB 及以上为 3072。",
+    [UI_MENU_SUN_SHADOW_AUTO] = "自动", [UI_MENU_SUN_SHADOW_GAME] = "游戏 (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "游戏默认（会变化）",
     [UI_MENU_ANISO] = "各向异性过滤",
     [UI_MENU_ANISO_DESC] = "表面纹理的各向异性过滤：以小角度看到的地面、道路和墙壁在远处依然清晰，而不会模糊。游戏：使用游戏请求的级别，与 Switch 上相同。",

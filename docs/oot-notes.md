@@ -4681,6 +4681,77 @@ turning, 600 frames from 300 after the arrival, off / 80 / 80 / off): 6.2 and 6.
 6.3 and 6.1 with the filter (5.0 / 4.7), no FATAL, no lost device. So the filter is on by default in OoT;
 REKARINA_MASK_FILTER=0 is the old picture as a test value.
 
+## 2026-11-23: Shadow resolution (set `sunfit`)
+
+The Screen tab's Shadow resolution row sets the size of the sun's three cascades, the map of the foliage's shadows
+("foliage shadows" above): Automatic (upstream's default; this tree's is the game's, below), the game's 1600, or 2200 and 3072, the largest sizes of the game's
+two upper quality levels. The patch set `sunfit` (recomp/patches-oot-v111.txt) calls the host right after the
+instruction that rounds the size the sun's shadow object picks each frame (main+0x4729f0); runtime/oot_sunfit.c raises
+w23 to the row's size for that object only, so the game's own render target, the shaders' texel size, the filter and
+the culling follow, and nothing is written to the game's memory. The row is read again whenever a setting changes
+(cfg_version), so a change applies at the next frame: switched game, 3072, 2200, game, Automatic while the game ran at
+the field's drawbridge, by the settings and through the menu's row, each size came at once, with no lost device.
+
+Automatic goes by the card's own video memory (vk_memory.c vk_mem_card_gib, as Texture quality takes it): the game's
+below 7 GiB (cards of 4 and 6 GB) and on an integrated GPU, 2200 below 11 GiB (8 and 10 GB), 3072 from there (12 GB
+and up), the tiers the Longshot project chose. The row's note says the size Automatic took ("in use: 3072" on the RTX
+5070). REKARINA_SUN_SHADOW is the setting (rekarina.ini sun_shadow; any size from 1600 to 4096 for a test).
+
+At 3072 cascade 0 is also held still in the world (the Longshot project's steady fit, own code): a light basis carried
+with the sun and an anchor that moves by whole texels, a square box around the slice's bounding sphere in half-metre
+steps, shrinking only after 90 fits that could do with a fifth less. Below 3072 the square is coarser standing still
+than the game's own fit (30.1 against 42.7 texels a metre sideways at the drawbridge at 1600), so the game's fit stays
+there. REKARINA_SUN_STEADY=0 / 1 (a test switch): the game's fit at every size / the steady one at every size. The fit
+dump (REKARINA_SUNFIT_DUMP, tools of the 2026-11-23 boil lane) at the drawbridge, the share of frame pairs in which a
+world point's place in cascade 0 moves by more than 0.1 texel less whole texels: turning 73 % at 1600, 76 % at 2200, 0 %
+at 3072 (p50 0.001 texel); walking 76 %, 75 %, 0 %. Cascades 1 and 2 keep the game's fit at every size (72-87 %).
+
+The shadow mask's toggles (REKARINA_MASK_SERIES, its green warped by the shots' optical flow, 1080p base mode, a 1/30 s
+game step; still / turning / walking; lower 40 % of the picture | upper half):
+
+| place, size | still | turning | walking |
+|---|---|---|---|
+| the forest, 1600 | 0.16 % | 2.20 % (1.08 \| 2.95) | 1.91 % (1.83 \| 1.65) |
+| the forest, 2200 | 0.23 % | 2.15 % (1.01 \| 2.93) | 1.85 % (1.82 \| 1.56) |
+| the forest, 3072 | 0.18 % | 2.02 % (0.84 \| 2.83) | 1.64 % (1.53 \| 1.36) |
+| the drawbridge, 1600 | 0.03 % | 0.54 % (0.17 \| 0.72) | 0.40 % (0.43 \| 0.31) |
+| the drawbridge, 2200 | 0.14 % | 0.51 % (0.14 \| 0.66) | 0.32 % (0.39 \| 0.18) |
+| the drawbridge, 3072 | 0.06 % | 0.50 % (0.12 \| 0.65) | 0.30 % (0.33 \| 0.19) |
+
+At 3072 the near ground (the lower 40 %, cascade 0 and the start of 1) toggles 22-29 % less turning and 16-23 % less
+walking than at 1600; the far half, cascades 1 and 2, 4-10 % less turning and 18-39 % less walking. Standing still all
+sizes stay within the series' noise (wind).
+
+The texture heap: the game makes the sun's array anew every frame, at one place in its render target heap (600 arrays in
+600 frames, REKARINA_HEAP_USE_LOG, nvn_api_obj.c), 15.2 MiB at 1600, 29.1 at 2200, 54.0 at 3072, and every target
+placed after it moves up by the difference (the field's highest end +74 MiB handheld at the game's size, about 1000
+texels, +97 MiB at 2200). The room of pots, where the game's targets need the most of the heap (448 MiB played at 1440p
+and 384 ran out, 2026-11-20), walked in at 3072 with the heap as made (561 MiB) and twice with it cut to 448 MiB
+(REKARINA_TEX_HEAP_MIB; one of the two walks went in, the other missed the door): no crash, so the larger array fits
+the margin the heap has and it is not grown for it. Video memory: the array lies in the heap's part that every card backs,
+so a larger map costs no device memory of its own; on the 4 GB emulation (lane O5's settings, budget 3,360 MiB) the
+allocator's blocks at the end of the field stay were 3,562 / 3,609 / 3,621 MiB at the game's size / 2200 / 3072,
+within the run-to-run spread of its evictions (922-1,484 textures evicted in the stay).
+
+Still to come (no frame rate could be measured while another program used the GPU): the cascades' GPU time per size and
+the gate tour's frame rate at the game's size against Automatic. Lane BOIL measured 0.07-0.09 ms of GPU a frame for the
+cascades at each size and no frame rate lost (village and forest, RTX 5070).
+
+The update: a new patch set changes the lift's input, so every player's setup translates the game code again once
+(2-4 minutes) and compiles the three chunks whose code changed (main_0062, main_0063, main_0089) and the runtime; the
+shaders are not translated again (tools/update_cost.py).
+
+In this tree (brought over from upstream 2.0.0 on 2026-11-29) three things differ. The host functions sit on the patch
+page at +0xe00, +0xe10 and +0xe20 (upstream: +0xd80, +0xd90 and +0xda0, which the tracked models, the camera speed and
+the checked bloom hold here), and the set is the last in the file. The default is the game's size, so a player who
+changes nothing keeps the picture of 1.2.20. And the row is read once, at the start: this tree's own `shadow_scale =
+auto` (vk_texture.c shadow_scale_auto, 4 on a discrete card with 12 GiB or more) enlarges the same array on the Vulkan
+side, and the two would multiply (3072 at 4x is a 12288 array of three layers, 864 MiB). Auto now keeps about the 6400
+texels a side it gives the game's 1600: the nearest whole factor of 6400 over the row's size, at most 4 (2200: 3, 3072:
+2). That factor is fixed for the session, as are the lighting shaders' filter spacing that follows it
+(vk_exec_draw.c shadow_spread_params), so the row's size is fixed with it and a change waits for a restart. The row's
+note names the size and the factor in effect ("in use: 3072 x 2").
+
 ## 2026-11-25: the exposure step when the item bar closes (the bridge over a long gap)
 
 Upstream's notes (9f9cd9f's change, 960a5af), brought over with the change.

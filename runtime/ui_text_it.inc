@@ -55,6 +55,12 @@
                                 "dimensione fissa le mantiene ferme e più nitide. Oltre 1024 le ombre costano più tempo di GPU "
                                 "e memoria video; 256 è più grossolana di quella del gioco ed è pensata per le GPU integrate "
                                 "con poca banda di memoria.",
+    [UI_MENU_SUN_SHADOW] = "Risoluzione ombre",
+    [UI_MENU_SUN_SHADOW_DESC] = "La dimensione della mappa delle ombre del sole per alberi, cespugli ed erba: più grande disegna le "
+                                "loro ombre più fini e più calme mentre la telecamera si muove, per un po' di memoria video. A 3072 "
+                                "le ombre più vicine all'eroe restano anche ferme nel mondo. Automatica sceglie in base alla "
+                                "memoria video della scheda: la dimensione del gioco sotto 8 GB, 2200 con 8 o 10 GB, 3072 da 12 GB.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Automatica", [UI_MENU_SUN_SHADOW_GAME] = "Gioco (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Gioco (variabile)",
     [UI_MENU_ANISO] = "Filtro anisotropico",
     [UI_MENU_ANISO_DESC] = "Filtro anisotropico delle texture delle superfici: terreno, strade e pareti visti di sbieco restano nitidi in lontananza invece di sfocarsi. Gioco: il livello richiesto dal gioco, come su Switch.",

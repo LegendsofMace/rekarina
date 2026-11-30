@@ -55,6 +55,12 @@
                                 "verspringen; een vaste grootte houdt ze rustig en scherper. Boven 1024 kosten de "
                                 "schaduwen meer GPU-tijd en videogeheugen; 256 is grover dan die van het spel en "
                                 "bedoeld voor geïntegreerde GPU's met weinig geheugenbandbreedte.",
+    [UI_MENU_SUN_SHADOW] = "Schaduwresolutie",
+    [UI_MENU_SUN_SHADOW_DESC] = "De grootte van de shadow map van de zon voor bomen, struiken en gras: groter tekent hun schaduwen "
+                                "fijner en rustiger terwijl de camera beweegt, voor wat videogeheugen. Bij 3072 blijven de schaduwen "
+                                "het dichtst bij de held ook vast in de wereld staan. Automatisch kiest op het videogeheugen van de "
+                                "kaart: de grootte van het spel onder 8 GB, 2200 bij 8 of 10 GB, 3072 vanaf 12 GB.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Automatisch", [UI_MENU_SUN_SHADOW_GAME] = "Spel (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Spel (wisselt)",
     [UI_MENU_ANISO] = "Anisotrope filtering",
     [UI_MENU_ANISO_DESC] = "Anisotrope filtering van oppervlaktetexturen: grond, wegen en muren die je onder een vlakke hoek ziet, blijven tot in de verte scherp in plaats van te vervagen. Spel: het niveau dat het spel vraagt, zoals op de Switch.",

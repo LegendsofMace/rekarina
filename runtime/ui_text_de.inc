@@ -55,6 +55,12 @@
                                 "eine feste Größe hält sie ruhig und schärfer. Über 1024 kosten die Schatten mehr "
                                 "GPU-Zeit und Videospeicher; 256 ist gröber als im Spiel und für integrierte GPUs mit "
                                 "knapper Speicherbandbreite gedacht.",
+    [UI_MENU_SUN_SHADOW] = "Schattenauflösung",
+    [UI_MENU_SUN_SHADOW_DESC] = "Größe der Shadow Map der Sonne für Bäume, Büsche und Gras: größer zeichnet ihre Schatten feiner und "
+                                "ruhiger, während sich die Kamera bewegt, für etwas Videospeicher. Bei 3072 bleiben die Schatten "
+                                "nahe beim Helden außerdem fest in der Welt. Automatisch wählt nach dem Videospeicher der Karte: "
+                                "die Größe des Spiels unter 8 GB, 2200 bei 8 oder 10 GB, 3072 ab 12 GB.",
+    [UI_MENU_SUN_SHADOW_AUTO] = "Automatisch", [UI_MENU_SUN_SHADOW_GAME] = "Spiel (1600)",
     [UI_MENU_SHADOW_RES_GAME] = "Spiel (variabel)",
     [UI_MENU_ANISO] = "Anisotrope Filterung",
     [UI_MENU_ANISO_DESC] = "Anisotrope Filterung von Oberflächentexturen: Boden, Wege und Wände, die man in flachem Winkel sieht, bleiben bis in die Ferne scharf, statt zu verschwimmen. Spiel: die Stufe, die das Spiel anfordert, wie auf der Switch.",

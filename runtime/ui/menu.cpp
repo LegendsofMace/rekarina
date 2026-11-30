@@ -71,6 +71,10 @@ void cheats_frame(uint64_t frame);   // cheats.c
 bool tab_cheats(float scale);        // ui/cheats_tab.cpp; true: restart into the rebuild
 const char *vk_dlssg_off_why(void);  // vk_dlssg.c: why DLSS Frame Generation asked at start is not running
 int vk_dlssg_active(void);           // vk_dlssg.c: DLSS Frame Generation is actively generating frames
+#ifdef GAME_OOT
+uint32_t oot_sun_shadow_size(void);   // oot_sunfit.c: the map's size in effect, 0 while not known
+int vk_shadow_scale(void);            // vk_texture.c: the factor the sun's cascades are enlarged by
+#endif
 int vk_reflex_offered(void);         // vk_reflex.c: native VK_NV_low_latency2 or Streamline Reflex available
 const char *vk_fg_off_why(void);     // vk_fg.cpp: the same for AMD FSR frame generation
 int vk_dlssg_offered(const char **why);   // vk_dlssg.c: DLSS Frame Generation can run here
@@ -1006,6 +1010,27 @@ static void row_render_scale(void) {
     opt_choice_list("REKARINA_SHADOW_RES", UI_MENU_SHADOW_RES, vals, names, N, UI_MENU_SHADOW_RES_DESC);
 }
 
+#ifdef GAME_OOT
+// Shadow resolution (oot_sunfit.c). The note names the size in effect for Automatic, and the factor shadow_scale = auto
+// enlarges the map by on a large card (vk_texture.c shadow_scale_auto), with any choice.
+static void row_sun_shadow(void) {
+    static const char *const vals[] = {"auto", "game", "2200", "3072"};
+    const char *names[] = {menu_text(UI_MENU_SUN_SHADOW_AUTO), menu_text(UI_MENU_SUN_SHADOW_GAME), "2200", "3072"};
+    static char note[64];
+    uint32_t n = oot_sun_shadow_size();
+    int k = n ? vk_shadow_scale() : 1;
+    bool automatic = n && !strcmp(cfg_value("REKARINA_SUN_SHADOW"), "auto");
+    if (automatic || k > 1) {
+        char size[32];
+        if (k > 1) snprintf(size, sizeof size, "%u \xc3\x97 %d", (unsigned)n, k);
+        else snprintf(size, sizeof size, "%u", (unsigned)n);
+        snprintf(note, sizeof note, menu_text(UI_MENU_PAD_LAYOUT_IN_USE), size);
+    }
+    opt_choice_list("REKARINA_SUN_SHADOW", UI_MENU_SUN_SHADOW, vals, names, 4, UI_MENU_SUN_SHADOW_DESC, -1,
+                    automatic || k > 1 ? note : nullptr);
+}
+#endif
+
 [[maybe_unused]] static void row_shadow_scale(void) {
     static const char *const vals[] = {"1", "2", "3", "4"};
     static const char *const names[] = {"960 (1x)", "1920 (2x)", "2880 (3x)", "3840 (4x)"};
@@ -1275,6 +1300,7 @@ static void tab_screen(float scale, const MenuTarget *target) {
         static const UiTextId texq[] = {UI_MENU_TEX_QUALITY_AUTO, UI_MENU_TEX_QUALITY_FULL, UI_MENU_TEX_QUALITY_HALF,
                                         UI_MENU_TEX_QUALITY_QUARTER};
         opt_choice("REKARINA_TEX_QUALITY", UI_MENU_TEX_QUALITY, texq, 4, UI_MENU_TEX_QUALITY_DESC);
+        if (rt_patch_set("sunfit") >= 0) row_sun_shadow();
         if (rt_patch_set("fov") >= 0) opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC_OOT, 5, "%.0f %%");
 #endif
         static const char *const aniso[] = {"game", "2", "4", "8", "16"};

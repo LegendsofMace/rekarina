@@ -1251,6 +1251,20 @@ uint64_t vk_mem_vram_cap(void) {
     return (uint64_t)cap;
 }
 
+// The card's own size for a setting's Automatic, as the texture quality takes it (vk_texture.c texq_on): its
+// device-local heaps, the DEBUG-VRAMCAP cap where one is set. An integrated GPU's device-local heap is system memory
+// (and its GPU the slowest), so it counts as 0, as does a card without a device-local heap.
+double vk_mem_card_gib(void) {
+    VkCtx *c = vk_ctx();
+    if (!c) return -1;
+    if (vk_mem_vram_cap()) return (double)vk_mem_vram_cap() / 1073741824.0;
+    if (c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return 0;
+    uint64_t total = 0;
+    for (uint32_t h = 0; h < c->mem_props.memoryHeapCount && h < VK_MAX_MEMORY_HEAPS; h++)
+        if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) total += c->mem_props.memoryHeaps[h].size;
+    return (double)total / 1073741824.0;
+}
+
 // The device-local heaps' usage and budget as VK_EXT_memory_budget gives them (any thread).
 static void heap_budget(VkCtx *c, uint64_t *used, uint64_t *budget, uint64_t *size) {
     VkPhysicalDeviceMemoryBudgetPropertiesEXT b = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};

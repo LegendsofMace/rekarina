@@ -884,6 +884,9 @@ uint64_t vk_mem_vma_free(void);   // vk_memory.c: free room inside the allocator
 // bulk free (blocks emptied = memory back to the driver; the rest is holes)
 void vk_mem_vma_blocks(uint64_t *blocks, uint64_t *block_bytes, uint64_t *alloc_bytes);
 uint64_t vk_mem_vram_cap(void);   // DEBUG-VRAMCAP (vk_memory.c)
+// vk_memory.c: the card's own video memory in GiB for the settings that follow it (oot_sunfit.c); 0 on an integrated GPU
+// or where the size is not known, -1 before the device exists
+double vk_mem_card_gib(void);
 uint32_t vk_pipeline_compute_trim(void);   // vk_pipeline.c: drops the prebuilt compute pipelines nothing dispatched
 // vk_exec_draw.c for vk_texpool.c: a sampled view of a registered texture for a resource type (GfxShaderRes.type),
 // VK_NULL_HANDLE when the image cannot serve it (texture lock held); the replay's stand-in views and sampler.
