@@ -1,6 +1,29 @@
 {
  "releases": [
   {
+   "version": "2.0.6-rc.1",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.6-rc.1 (test build): the Steam Deck's GPU held at its peak clock\n\nWhat to test\n- Steam Deck: the forest and the field, your frame rate against 2.0.5 at the same spot. If you can, one walk with gpu_clock = 0 under [performance] in rekarina.ini and one without it. The log has a line starting \"vk: GPU clock:\" that says whether the clock is held.\n\nChanged\n- Steam Deck: the game asks the graphics driver to keep the Deck's GPU at its peak clock while it runs. Its automatic clock drops every time the frame waits on the GPU, and the next stretch of work then runs slow; another port measured +46% fps in the forest on a Deck from holding it, at the same power draw. When the game ends, the clock goes back to automatic by itself, and a clock you set yourself is left alone. gpu_clock = 0 turns it off; gpu_clock = 1 tries it on other AMD GPUs under Linux.\n- The log now says whether emulated plants take the narrow barriers (mesh_emu_barrier = narrow), which a Deck tester couldn't tell before (thanks GavlanWantSoul).\n- Linux: the launcher no longer says \"a source checkout is updated with git\" beside an update when it runs from an AppImage it can't replace.\n\nWindows plays as 2.0.5.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158058498,
+     "sha256": "4016401f7d1261d2e7fdd5e55ea6c3305a4eaa68255cb73bace1886ef6868116"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.6-rc.1-windows.zip",
+     "size": 157609562,
+     "sha256": "c91460e107c20ff565cd69e25901c4ce23006024ef8f1ccef1312509b369f72a"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "bfcfc25fff7d37104734decbbb6f16c01d1fe0e24cb55ec678dee511df9e26fc"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
    "version": "2.0.5-rc.8",
    "date": "2026-11-30",
    "notes": "## Rekarina 2.0.5-rc.8 (test build): faster Linux on AMD and on the Steam Deck\n\nWhat to test\n- Linux with an AMD card (desktop Radeon, Steam Deck, other handhelds): your frame rate against rc.7 at the same spot. The update compiles the game again in full once, which takes a little longer than usual.\n- Linux: the upscaler now offers FSR 1, and it works with the switch and the modes.\n- From rc.7: Radeon owners with AMD frame generation on Windows, fg_async = 1 in rekarina.ini against without it.\n\nChanged\n- Linux: the game's own code is now compiled with the same execution profile the Windows build uses (on Windows it raised the frame rate 20-30% where the processor sets it). Linux builds had been compiled without it.\n- Linux with AMD's Mesa driver: the game's memory now comes from the graphics driver by default, as on the Steam Deck. On an RX 9070 XT this took the forest from 14 to 41 fps and stopped the flickering lights in the trees (thanks Ashdeuzo, who tested it and two block sizes the same afternoon). linux_guest_memory = shadow under [performance] brings back the old way.\n- Linux: memory the game writes every frame is no longer trapped on every write, and the log now says what watching those writes costs.\n\nFixed\n- Linux: the upscaler row offered AMD FSR 3, which AMD ships for Windows only, so turning upscaling on did nothing (thanks Ashdeuzo). Linux now offers FSR 1 in its place, and the frame generation row says AMD's runs on Windows only.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",

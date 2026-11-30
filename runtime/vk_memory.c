@@ -3719,11 +3719,15 @@ void vk_mem_driver_memory(int placed) {
         rt_log("mem: no frozen regions with driver memory (REKARINA_FREEZE_IDLE=<submissions> freezes anyway)");
     }
     // Hot blocks (platform linux.c): a page written between every check of it for REKARINA_DIRTY_HOT checks in a row
-    // (default 3; 0 off) stays open and counts as written for the next 60, instead of a fault and two protections each
-    // time. vk_mem_census logs what the write watch cost.
+    // stays open and counts as written for the next 60, instead of a fault and two protections each time. Off by
+    // default since 2.0.6: on an RX 9070 XT under Linux (2.0.5, Ashdeuzo) the shadowed sides of rocks and stumps came
+    // out black with them and right with REKARINA_DIRTY_HOT=0. A page kept open is reported written at every check,
+    // also after the GPU drew into it in the same frame, and its copy in guest memory then goes over what the GPU
+    // wrote. They took that PC's frame prep from 20 to 10 ms: worth bringing back once such pages are left out.
+    // vk_mem_census logs what the write watch cost.
     if (driver_mem) {
         const char *h = cfg_get("REKARINA_DIRTY_HOT");
-        int after = h && *h ? atoi(h) : 3;
+        int after = h && *h ? atoi(h) : 0;
         plat_mem_dirty_hot(after, 60);
         if (after > 0) rt_log("mem: driver memory: pages written between every check stay open after %d checks in a row, "
                               "60 checks at a time (REKARINA_DIRTY_HOT, 0 off)", after);

@@ -42,9 +42,33 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.5">
-          <div class="head"><h2>Rekarina 2.0.5</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.6">
+          <div class="head"><h2>Rekarina 2.0.6</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.6: black shadows on Linux fixed</h3>
+            <p>Updating</p>
+            <ul>
+              <li>The launcher's home screen offers it; press "Update now", then "Restart". Your saves, settings and shader cache stay. From 2.0.5 it's quick: only the runtime is built again.</li>
+              <li>Linux and Steam Deck on 2.0.5: the launcher updates its AppImage itself. From 2.0.4, take the AppImage once from rekarina.dev.</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>Linux: the shadowed sides of rocks, stumps and other objects could come out pitch black in 2.0.5 (thanks Ashdeuzo for finding the setting behind it the same evening). 2.0.5 kept memory pages the game writes every frame marked as written, which made the frame preparation faster but could put an old copy over what the GPU had just drawn. That's off again; the speed-up comes back once it's safe. If you added dirty_hot = 0 to rekarina.ini for it, you can remove it.</li>
+            </ul>
+            <p>Windows plays as 2.0.5.</p>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.6/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.6/Rekarina-Setup-2.0.6-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.6/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.6</b><code>52430bb5f0f6ebeb4c57f8ebb85f80cb3ea97b9e7787ceca001a45b7b6322d6a</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.5">
+          <div class="head"><h2>Rekarina 2.0.5</h2><span class="meta">30 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.5: much faster Linux, faster plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck</h3>
             <p>Updating</p>

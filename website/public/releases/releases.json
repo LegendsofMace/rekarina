@@ -379,6 +379,29 @@
     }
    ],
    "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.6",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.6: black shadows on Linux fixed\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. From 2.0.5 it's quick: only the runtime is built again.\n- Linux and Steam Deck on 2.0.5: the launcher updates its AppImage itself. From 2.0.4, take the AppImage once from rekarina.dev.\n\nFixed\n- Linux: the shadowed sides of rocks, stumps and other objects could come out pitch black in 2.0.5 (thanks Ashdeuzo for finding the setting behind it the same evening). 2.0.5 kept memory pages the game writes every frame marked as written, which made the frame preparation faster but could put an old copy over what the GPU had just drawn. That's off again; the speed-up comes back once it's safe. If you added dirty_hot = 0 to rekarina.ini for it, you can remove it.\n\nWindows plays as 2.0.5.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158055876,
+     "sha256": "52430bb5f0f6ebeb4c57f8ebb85f80cb3ea97b9e7787ceca001a45b7b6322d6a"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.6-windows.zip",
+     "size": 157606928,
+     "sha256": "4678668c4d4cdd7c28854a03b37caa0161190ec94bf5106057e335ac11ca0a3c"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 178,
+     "sha256": "3c55820769c1fa3b1bcac61c77400f8cc06deddd72f1bea992067e0a8b9d777b"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
   }
  ]
 }
