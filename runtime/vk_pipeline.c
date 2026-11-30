@@ -2906,7 +2906,7 @@ static void prebuild_start(void) {
 // buffer. A kernel of translator patch 0045 has no markers: it takes the address from push constants (vk_exec_draw.c
 // mesh_emulate pushes it) and is used as it is, so the entry step builds it before the first emulated draw has made
 // the buffer (vk_pipeline_prewarm's compute list); asking for the address first made every such build there fail.
-static uint32_t *meshc_module(const uint32_t *code, uint64_t words) {
+static uint32_t *meshc_module(const uint32_t *code, uint64_t words, int *markers) {
     uint64_t a = vk_mesh_emu_address();
     uint32_t *c = malloc(words * 4);
     if (!c) return NULL;
@@ -2922,6 +2922,7 @@ static uint32_t *meshc_module(const uint32_t *code, uint64_t words) {
         i += n;
     }
     if (found && (found != 3 || !a)) free(c), c = NULL;   // markers: both, and the buffer's address for them
+    *markers = found == 3 && a;
     return c;
 }
 
@@ -2929,8 +2930,13 @@ static VkPipeline compute_create_v(const GfxShader *cs, const Layout *l, int pas
     uint64_t words;
     const uint32_t *code = gfx_shader_spirv(cs, &words);
     int emu = gfx_shader_stage(cs) == GFX_STAGE_MSC || gfx_shader_stage(cs) == GFX_STAGE_TSC;   // task kernels name it too
-    uint32_t *patched = emu ? meshc_module(code, words) : NULL;
+    int markers = 0;
+    uint32_t *patched = emu ? meshc_module(code, words, &markers) : NULL;
     if (emu && !patched) return VK_NULL_HANDLE;
+    if (markers) {   // vk_exec_draw.c: such a kernel ignores the argument slots
+        void vk_mesh_emu_fixed_seen(const uint8_t *key, int task);
+        vk_mesh_emu_fixed_seen(gfx_shader_key(cs), gfx_shader_stage(cs) == GFX_STAGE_TSC);
+    }
     if (patched) code = patched;
     uint64_t nw = 0;
     uint32_t *net = passthrough && !emu ? vk_movienet_module(cs, code, words, &nw) : NULL;   // the movies' pass 12 alone

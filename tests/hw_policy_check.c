@@ -115,7 +115,7 @@ int main(void) {
                                        .driver_info = "101.8136", .subtexel_bits = 8});
         CHECK(pc, intel, 1); CHECK(pc, intel_win, 1); CHECK(pc, intel_legacy, 0); CHECK(pc, nonuniform, 1);
         CHECK(pc, dyn_vertex, 1); CHECK(pc, import_grace_s, 30); CHECK(pc, mesh_gpl, 0); CHECK(pc, async_compute, 0);
-        CHECK(pc, mesh_whole, 1); CHECK(pc, gather_bias, 8); CHECK(pc, cache_reset_mb, 0);
+        CHECK(pc, mesh_whole, 1); CHECK(pc, gather_bias, 8); CHECK(pc, cache_reset_mb, 0); CHECK(pc, mesh_task_emu, 1);
     }
     {   // Intel's older integrated GPUs: Vulkan 1.3.215 and older, which draw nothing with dynamic vertex input
         const char *pc = "UHD 630";

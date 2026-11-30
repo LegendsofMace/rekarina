@@ -459,6 +459,11 @@ void vk_pipeline_dynamic_forget(void);   // vk_pipeline.c: the dynamic state the
 #define VK_MESH_EMU_COUNTER_OFFSET 48ull     // under a task: the meshlets taken
 #define VK_MESH_EMU_VERTEX_OFFSET (8ull << 20)
 #define VK_MESH_EMU_INDEX_OFFSET (48ull << 20)
+// vk_exec_draw.c mesh_emu_slot: each emulated draw's base moves on by a slot, so its arguments start in a head the
+// ring cleared ahead (one clear for VK_MESH_EMU_SLOTS draws); the buffer is that much longer than its regions
+#define VK_MESH_EMU_SLOT_BYTES 256ull
+#define VK_MESH_EMU_SLOTS 256u
+#define VK_MESH_EMU_RING_BYTES (VK_MESH_EMU_SLOT_BYTES * VK_MESH_EMU_SLOTS)
 void vk_mem_shadow_sync(void);
 void vk_mem_gpu_pending(uint64_t addr, uint64_t size);
 int vk_mem_shadow_on(void);

@@ -520,7 +520,7 @@ void cheats_init(void) {
     mods_scan();
     for (int k = 0; k < mods_count(); k++) {   // the Mods tab's order, top first
         const ModInfo *mod = mods_at(k);
-        if (!mod->enabled || mod->problem != MOD_OK || !mod->cheats[0] || !find_file(mod->cheats, path, sizeof path))
+        if (!mod->enabled || (mod->problem != MOD_OK && mod->problem != MOD_EXEFS_UNSUPPORTED) || !mod->cheats[0] || !find_file(mod->cheats, path, sizeof path))
             continue;
         char *text = read_text(path);
         if (!text) {

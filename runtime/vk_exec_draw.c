@@ -6221,8 +6221,8 @@ const char *vk_exec_crash_step(void) { return emu_step; }
 // patched into the module before came out with the high word lost on AMD's driver for RDNA 1 and 2: the mesh kernel's
 // first read of a task's launch count went to the buffer + 0x1000 with the high word all ones, and the device was lost
 // at the first emulated frame (an RX 5700 XT, the integrated Radeon with REKARINA_MESH_EMULATE=1; 2026-11-21).
-static void emu_push_address(VkExec *ex, const VkPipeInfo *pi) {
-    uint64_t a = __atomic_load_n(&emu_addr, __ATOMIC_ACQUIRE);
+static void emu_push_address(VkExec *ex, const VkPipeInfo *pi, VkDeviceSize slot) {
+    uint64_t a = __atomic_load_n(&emu_addr, __ATOMIC_ACQUIRE) + slot;
     uint32_t w[2] = {(uint32_t)a, (uint32_t)(a >> 32)};
     vkCmdPushConstants(ex->cb, pi->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, VK_MESH_EMU_PUSH_BYTES, w);
 }
@@ -6269,7 +6269,7 @@ static int mesh_emu_tasks(void) {
         on = !mesh_emu_wanted() && vk_ctx()->has_buffer_device_address && vk_pipeline_mesh_on() ? mode : 0;
         if (on == 2)
             rt_log("vk_exec: triangle mesh draws run emulated, with or without a task shader; point and line meshes on the card's "
-                   "mesh shaders (%s)", set ? "REKARINA_MESH_EMULATE=meshes" : "Navi 21 to 23; REKARINA_MESH_EMULATE=0: native");
+                   "mesh shaders (%s)", set ? "REKARINA_MESH_EMULATE=meshes" : "this GPU's driver (Navi 21 to 23, Intel's Windows driver); REKARINA_MESH_EMULATE=0: native");
         else if (on == 1)
             rt_log("vk_exec: draws through a task shader run emulated, other mesh draws on the card's mesh shaders "
                    "(REKARINA_MESH_EMULATE=tasks)");
@@ -6298,7 +6298,7 @@ int vk_exec_mesh_draw_emulated(const prog_t *p) { return mesh_emu_wanted() || me
 static int mesh_emu_buffer(void) {
     if (emu_addr || emu_failed) return emu_addr != 0;
     VkCtx *c = vk_ctx();
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = VK_MESH_EMU_BYTES,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = VK_MESH_EMU_BYTES + VK_MESH_EMU_RING_BYTES,
                              .usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                       VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                                       VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
@@ -6323,6 +6323,108 @@ static int mesh_emu_buffer(void) {
 // its marker constants is built with the buffer's address in them (vk_pipeline.c meshc_module), and without the buffer
 // every such build at the entry step failed and was made again in play.
 int vk_exec_mesh_emu_any(void) { return (mesh_emu_wanted() || mesh_emu_tasks()) && mesh_emu_buffer(); }
+
+// The barriers of an emulated draw (REKARINA_MESH_EMU_BARRIER=narrow; off by default until a Radeon RX 6000 and a Steam
+// Deck confirm it: the full barrier at each step otherwise, as before).
+// The full barrier (vk_exec_barrier, all commands to all commands) made each kernel wait for all the fragment work of
+// the passes before it, and each draw for it again: two drains of the GPU per emulated draw, where the RX 6600 to
+// 6950 and the Steam Deck draw every triangle mesh draw this way (the forest: 13 of a 27 ms frame were gaps between
+// marks on the Deck, 2026-11-29; an RX 6800 busy 19 of 28 ms in the Market). What the kernels need is narrower:
+// - before them: the previous emulated draw's reads of the buffer done (vertex input, index, indirect, vertex shader:
+//   a write after a read, no memory to make visible) and the writes of the game's dispatches, copies and clears since
+//   the last full barrier visible (compute and transfer). A native draw after a dispatch gets the dispatch's results
+//   from its pass's begin barrier; every other order the game asks of the mesh stage is a full barrier of its own
+//   (game_barrier keeps ORDER_PRIMITIVES full), recorded before this one. The fragment work before need not finish.
+// - before the draw: the kernel's writes visible to the vertex input, the index fetch, the indirect read and the
+//   vertex shader. The draw's pass begins on it with no barrier of its own (emu_ready_at), as after the full one; any
+//   other barrier asked in between is still recorded in full (barrier_at stays where the last full one was).
+// Where images wait in the feedback layout (ex->nfbl), the full barrier stays: it moves them back.
+static int mesh_emu_narrow(VkExec *ex) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_MESH_EMU_BARRIER");
+        on = e && !strcmp(e, "narrow");
+    }
+    return on && !ex->nfbl;
+}
+static void mesh_emu_barrier(VkExec *ex, VkPipelineStageFlags2 src, VkAccessFlags2 sa, VkPipelineStageFlags2 dst,
+                             VkAccessFlags2 da) {
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = src, .srcAccessMask = sa,
+                           .dstStageMask = dst, .dstAccessMask = da};
+    VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(ex->cb, &dep);
+    ex->recorded++;
+    vk_exec_frame.relaxed_barriers++;
+}
+#define EMU_VERTEX_READS (VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | \
+                          VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
+static void mesh_emu_before_kernels(VkExec *ex) {
+    if (!mesh_emu_narrow(ex)) return vk_exec_barrier(ex);
+    vk_exec_pass_end(ex);
+    // A transfer stage in the source waits for all fragment work on RADV (its copies may run as draws): only after
+    // a copy or clear of the game's since the last full barrier.
+    VkPipelineStageFlags2 xfer = ex->xfer_at > ex->barrier_at ? VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT : 0;
+    mesh_emu_barrier(ex, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | xfer | EMU_VERTEX_READS,
+                     VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                     VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+}
+static void mesh_emu_after_task(VkExec *ex) {
+    if (!mesh_emu_narrow(ex)) return vk_exec_barrier(ex);
+    mesh_emu_barrier(ex, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                     VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+}
+static void mesh_emu_before_draw(VkExec *ex) {
+    if (!mesh_emu_narrow(ex)) return vk_exec_barrier(ex);
+    mesh_emu_barrier(ex, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT, EMU_VERTEX_READS,
+                     VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+                         VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT);
+    ex->emu_ready_at = ex->recorded;   // the pass the draw begins needs no barrier of its own (vk_exec.c barrier_to_)
+}
+
+// The heads of the emulated draws' arguments. An indirect draw (or one under a task) starts its arguments at zero, so a
+// draw whose count is 0 draws nothing rather than the previous draw's meshlets; that clear (vkCmdFillBuffer) and its
+// transfer barrier came before every such draw, and a transfer stage in a barrier's source waits for all fragment work
+// on RADV. The kernels take the buffer's address from push constants, so each draw takes the next slot of a ring of
+// VK_MESH_EMU_SLOTS heads instead (its base, and with it its vertex and index regions, VK_MESH_EMU_SLOT_BYTES further
+// on), and the ring is cleared once for that many draws: at the first emulated draw of a command buffer (after a full
+// barrier: no earlier work still reads a head) and when it is used up. A kernel built with the address in constants
+// (an older translation, vk_pipeline.c meshc_module) keeps one place: slot 0 and the clear before each draw.
+static uint32_t emu_slot_next = VK_MESH_EMU_SLOTS;
+static VkCommandBuffer emu_slot_cb;
+static uint64_t emu_slot_fence, emu_ring_clears, emu_ring_draws;
+static volatile int emu_fixed;
+void vk_mesh_emu_fixed_seen(const uint8_t *key, int task) {
+    if (!__atomic_exchange_n(&emu_fixed, 1, __ATOMIC_RELAXED))
+        rt_log("vk_exec: an emulated %s kernel holds the buffer's address in constants (shader %02x%02x%02x%02x%02x%02x%02x%02x, "
+               "translated before patch 0045): one argument slot for all", task ? "task" : "mesh", key[0], key[1], key[2], key[3],
+               key[4], key[5], key[6], key[7]);
+}
+static int mesh_emu_ring(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_MESH_EMU_BARRIER");
+        on = e && !strcmp(e, "narrow");
+    }
+    return on && !__atomic_load_n(&emu_fixed, __ATOMIC_RELAXED);
+}
+static VkDeviceSize mesh_emu_slot(VkExec *ex) {
+    if (emu_slot_cb != ex->cb || emu_slot_fence != ex->fence || emu_slot_next >= VK_MESH_EMU_SLOTS) {
+        vk_exec_barrier(ex);
+        vkCmdFillBuffer(ex->cb, emu_buf, 0, VK_MESH_EMU_RING_BYTES, 0);
+        ex->recorded++;
+        mesh_emu_barrier(ex, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                         VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+        emu_slot_cb = ex->cb, emu_slot_fence = ex->fence, emu_slot_next = 0;
+        if (!emu_ring_clears++)
+            rt_log("vk_exec: emulated mesh draws take argument slots of a ring of %u, cleared once for that many draws",
+                   VK_MESH_EMU_SLOTS);
+    }
+    emu_ring_draws++;
+    return (VkDeviceSize)(emu_slot_next++) * VK_MESH_EMU_SLOT_BYTES;
+}
 
 static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind *di) {
     if (ex->render_disabled || !ex->prog) return;
@@ -6439,9 +6541,11 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
         // after a dispatch sees its results without a barrier from the game (a native draw gets that order from the
         // barrier at its pass's start, vk_exec_pass_begin). Without it the kernel could read the foliage's culling
         // results while the game's dispatch still wrote them: the grass flashing white in patches on RX 6600 to 6950,
-        // where every triangle mesh draw runs emulated, gone with REKARINA_MESH_EMULATE=0 (2026-11-27).
-        vk_exec_barrier(ex);
-        if (di || task) {
+        // where every triangle mesh draw runs emulated, gone with REKARINA_MESH_EMULATE=0 (2026-11-27). Narrowed to what the
+        // kernels need (mesh_emu_before_kernels).
+        mesh_emu_before_kernels(ex);
+        VkDeviceSize so = mesh_emu_ring() ? mesh_emu_slot(ex) : 0;
+        if (!mesh_emu_ring() && (di || task)) {
             emu_step = "clear the arguments";
             // An indirect count of 0 (the game's own culling hid the object) runs no workgroup, so nothing writes this draw's
             // arguments and the draw took the previous emulated draw's, with that draw's vertices read at this one's
@@ -6462,23 +6566,23 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
             twin_dispatch = 1;
             bind_resources(ex, tinfo);
             twin_dispatch = 0;
-            emu_push_address(ex, tinfo);
+            emu_push_address(ex, tinfo, so);
             if (di) vkCmdDispatchIndirect(ex->cb, ib, io);
             else vkCmdDispatch(ex->cb, d->count, 1, 1);
             ex->dispatch_end_at = ++ex->recorded;
-            vk_exec_barrier(ex);
+            mesh_emu_after_task(ex);
         }
         emu_step = "the mesh kernel";
         bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, cp);
         twin_dispatch = 1;
         bind_resources(ex, info);
         twin_dispatch = 0;
-        emu_push_address(ex, info);
-        if (task) vkCmdDispatchIndirect(ex->cb, emu_buf, VK_MESH_EMU_MESH_ARGS_OFFSET);
+        emu_push_address(ex, info, so);
+        if (task) vkCmdDispatchIndirect(ex->cb, emu_buf, VK_MESH_EMU_MESH_ARGS_OFFSET + so);
         else if (di) vkCmdDispatchIndirect(ex->cb, ib, io);
         else vkCmdDispatch(ex->cb, n, 1, 1);
         ex->dispatch_end_at = ++ex->recorded;
-        vk_exec_barrier(ex);   // the meshlets are written before the draw reads them as vertices, indices and arguments
+        mesh_emu_before_draw(ex);   // the meshlets are written before the draw reads them as vertices, indices and arguments
         emu_step = "the draw's pipeline and resources";
         prep_emu_vs = vs;
         int ok = prepare_stages(ex, 2, NVN_DRAW_PRIMITIVE_TRIANGLES, 0);
@@ -6488,10 +6592,10 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
             return;
         }
         emu_step = "the draw";
-        VkDeviceSize vo = VK_MESH_EMU_VERTEX_OFFSET;
+        VkDeviceSize vo = VK_MESH_EMU_VERTEX_OFFSET + so;
         vkCmdBindVertexBuffers2(ex->cb, 0, 1, &emu_buf, &vo, NULL, NULL);   // the recorder wraps this one (the stride is static)
-        vkCmdBindIndexBuffer(ex->cb, emu_buf, VK_MESH_EMU_INDEX_OFFSET, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexedIndirect(ex->cb, emu_buf, 0, 1, sizeof(VkDrawIndexedIndirectCommand));
+        vkCmdBindIndexBuffer(ex->cb, emu_buf, VK_MESH_EMU_INDEX_OFFSET + so, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(ex->cb, emu_buf, so, 1, sizeof(VkDrawIndexedIndirectCommand));
         ex->recorded++;
         B.vb_valid = 0, ibs_buf = VK_NULL_HANDLE;   // the next draw binds its own vertex and index buffers
         vk_pipeline_dynamic_forget();

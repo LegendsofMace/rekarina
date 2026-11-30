@@ -1484,11 +1484,32 @@ static VkImage sq_make(VkCtx *c, const VkImageCreateInfo *ci, VmaAllocation *out
     if (!(SQ.pooled & 63)) {
         VmaDetailedStatistics st;
         vmaCalculatePoolStatistics(c->vma, SQ.pool, &st);
+        // The squares the pool holds by state (an RX 6900 XT's pool grew from 1 to 66 blocks, 3.98 GiB, in half a minute
+        // in the desert with few releases, 2.0.2, 2026-11-29; not met here): live, released and waiting in sq_pend, or
+        // released among the rest; and how many sides there are among the live ones (the sun's map at another size
+        // every frame), with the lookups' age of the live ones.
+        uint32_t nl = 0, np = 0, nr = 0, sides = 0, old = 0;
+        uint64_t bl = 0, bp = 0, br = 0, now = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        uint32_t side[32];
+        for (uint32_t i = 0; i < by_key.cap; i++) {
+            const Tex *e = by_key.vals[i];
+            if (!e || !e->sq_own) continue;
+            if (!e->released) {
+                nl++, bl += e->bytes;
+                if (now - e->use_frame > 60) old++;
+                uint32_t w = e->pub.width, s = 0;
+                while (s < sides && side[s] != w) s++;
+                if (s == sides && sides < 32) side[sides++] = w;
+            } else if (e->sq_pending) np++, bp += e->bytes;
+            else nr++, br += e->bytes;
+        }
         rt_log("vk: square depth targets: %llu from the pool, %llu the old way; %.1f ms in all, %.2f ms the slowest; the "
                "pool %u blocks, %.1f MiB used; released beside a live one %llu (%llu of them gone after %d frames "
-               "untouched), alone %llu (REKARINA_SQ_MEM)", (unsigned long long)SQ.pooled, (unsigned long long)SQ.other,
+               "untouched), alone %llu (REKARINA_SQ_MEM); now live %u (%.0f MiB, %u sides%s, %u no lookup for 60 frames), "
+               "waiting %u (%.0f MiB), released %u (%.0f MiB)", (unsigned long long)SQ.pooled, (unsigned long long)SQ.other,
                SQ.ns / 1e6, SQ.max_ns / 1e6, st.statistics.blockCount, st.statistics.allocationBytes / 1048576.0,
-               (unsigned long long)sq_rel_live, (unsigned long long)sq_let_go, SQ_LET_GO, (unsigned long long)sq_rel_alone);
+               (unsigned long long)sq_rel_live, (unsigned long long)sq_let_go, SQ_LET_GO, (unsigned long long)sq_rel_alone,
+               nl, bl / 1048576.0, sides, sides == 32 ? " or more" : "", old, np, bp / 1048576.0, nr, br / 1048576.0);
     }
     return img;
 }

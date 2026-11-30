@@ -333,6 +333,29 @@
     }
    ],
    "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.4",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.4: button prompts on open screens, Intel Arc grass, mods with code patches\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay.\n- From 2.0.3 it's quick. From 2.0.0 to 2.0.2 the update also translates the game's code to C again and builds it (a few minutes), and from 1.2.10 it translates every shader again too, once.\n\nNew\n- Button prompts follow the device you pick up on screens that are already open: switch between keyboard and gamepad (or to another pad) with the pause screen open, and its tabs, its guide and the action hint show the new buttons at once, without closing and opening it again.\n\nFixed\n- Intel Arc: the grass, leaves and rocks that came out in one flat colour have their textures again. They now go through the same safe path as on Radeon RX 6000 (thanks DFTrucker).\n- A mod with a code patch Rekarina can't apply, like a translation that also patches the game's code, was switched off whole in 2.0. Its text, fonts and other files load again and only the code patch is left out, as in 1.2.10 (thanks AWR.zin).\n\nFor testers\n- Radeon RX 6600 to 6950, Steam Deck and Intel Arc: a faster way to draw the grass and plants on that safe path, off until it's confirmed on your cards. To try it, put a test.bat in the game folder with these two lines and start the game with it:\n  set \"REKARINA_MESH_EMU_BARRIER=narrow\"\n  Rekarina.exe\n  Then tell us the frame rate in the forest and in the field with and without it, and whether anything flickers. On Linux or a Deck, add the line mesh_emu_barrier = narrow to rekarina.ini in the game folder instead.\n- The log now says what the shadow memory holds, for the slowdown in the desert that grew it to 4 GB once (thanks Pazuzu).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158035463,
+     "sha256": "5f050d2db6bb967eae7b251570d58e4079495c491039962cbf842899244179bc"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.4-windows.zip",
+     "size": 157586515,
+     "sha256": "80b79fd6b83b0c11aa45fcc087e763fd1a4dba9b53de7b7dca420d2bd92833ac"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 178,
+     "sha256": "3e13a97e24bf05b8679fe40f643d62f943b7a53843e27c5a5fce47895a754147"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
   }
  ]
 }

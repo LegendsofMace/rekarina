@@ -42,9 +42,42 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.3">
-          <div class="head"><h2>Rekarina 2.0.3</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.4">
+          <div class="head"><h2>Rekarina 2.0.4</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.4: button prompts on open screens, Intel Arc grass, mods with code patches</h3>
+            <p>Updating</p>
+            <ul>
+              <li>The launcher's home screen offers it; press "Update now", then "Restart". Your saves, settings and shader cache stay.</li>
+              <li>From 2.0.3 it's quick. From 2.0.0 to 2.0.2 the update also translates the game's code to C again and builds it (a few minutes), and from 1.2.10 it translates every shader again too, once.</li>
+            </ul>
+            <p>New</p>
+            <ul>
+              <li>Button prompts follow the device you pick up on screens that are already open: switch between keyboard and gamepad (or to another pad) with the pause screen open, and its tabs, its guide and the action hint show the new buttons at once, without closing and opening it again.</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>Intel Arc: the grass, leaves and rocks that came out in one flat colour have their textures again. They now go through the same safe path as on Radeon RX 6000 (thanks DFTrucker).</li>
+              <li>A mod with a code patch Rekarina can't apply, like a translation that also patches the game's code, was switched off whole in 2.0. Its text, fonts and other files load again and only the code patch is left out, as in 1.2.10 (thanks AWR.zin).</li>
+            </ul>
+            <p>For testers</p>
+            <ul>
+              <li>Radeon RX 6600 to 6950, Steam Deck and Intel Arc: a faster way to draw the grass and plants on that safe path, off until it's confirmed on your cards. To try it, put a test.bat in the game folder with these two lines and start the game with it: set "REKARINA_MESH_EMU_BARRIER=narrow" Rekarina.exe Then tell us the frame rate in the forest and in the field with and without it, and whether anything flickers. On Linux or a Deck, add the line mesh_emu_barrier = narrow to rekarina.ini in the game folder instead.</li>
+              <li>The log now says what the shadow memory holds, for the slowdown in the desert that grew it to 4 GB once (thanks Pazuzu).</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.4/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.4/Rekarina-Setup-2.0.4-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.4/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.4</b><code>5f050d2db6bb967eae7b251570d58e4079495c491039962cbf842899244179bc</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.3">
+          <div class="head"><h2>Rekarina 2.0.3</h2><span class="meta">30 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.3: the mouse in the game's menus, and crash fixes</h3>
             <p>Updating</p>

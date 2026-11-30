@@ -140,6 +140,10 @@ other keys alone helps (10.6 and 10.7 fps); together they do. **The price: the e
 which come out darker than the mesh draw's.** It is on because 10 fps is not playable; set `mesh_emulate = 0` in `rekarina.ini` to
 get the original picture back at the old speed. The frame is then limited by the processor again (about 30 fps). `replay_async` adds
 up to a frame of latency. A key set in `rekarina.ini` or the menu wins over the profile.
+`mesh_emu_barrier = narrow` (2.0.4, off by default) gives the emulation narrow barriers and a ring of argument slots instead of
+two full barriers and a buffer clear per draw (`vk_exec_draw.c mesh_emu_*`): the same picture and speed on an RTX through that
+path; on RADV and AMD's driver, where a full barrier waits for all fragment work, it is the thing to measure in the forest and the
+field (frame rate with and without it, and any flicker in the grass and plants).
 Not settled: in the forest the GPU can still fault (amdgpu page fault, reading an address in the 0x8002... range; 0 of 5 runs
 on 1.2.10 with the stock profile, 1 of 2 with these keys), and the Deck is near its memory limit (GTT 7.4 of 8 GiB used).
 

@@ -1228,8 +1228,96 @@ static void prompt_sheets_build(uint64_t text) {
     plat_mutex_unlock(&glyph_lock);
 }
 
+// ---- texts the game keeps drawn: asked to be laid out again after a change of set
+// A screen the game keeps as a picture draws its texts no more (the pause screen after its opening, some 30 draws), nor
+// does the action hint while it shows the same action: their buttons stayed the old set's until the screen was made
+// again (2026-11-29). The game asks a text box to be laid out and built again through its status (text+8: word 0 the
+// requests, word 1 the requests the box takes; main+0x2d8ac0 and its likes: word 0 |= bits & word 1, then
+// main+0x15257d0 tells the UI). So every text with a button character that is drawn is kept here by address with the
+// vtable and status it had, and after each change of set the requests 0x20000 (layout) and 0x100000 (full build) are
+// set in the status of each that still has both: at the change and again some presents later (a request the game
+// clears in the same instant is otherwise lost). REKARINA_PROMPT_REDRAW=0 turns it off.
+enum { PBOX_N = 1024, PBOX_PROBE = 16, PBOX_RECHECK = 120 };
+static struct { uint64_t text, vt, st, checked; uint8_t button; } pbox[PBOX_N];
+static PlatMutex pbox_lock = PLAT_MUTEX_INIT;
+static int pbox_on = -1;
+static uint32_t pbox_seen_gen, pbox_step, pbox_said;
+static uint64_t pbox_start;
+static uint64_t pbox_marked, pbox_checked_n;
+
+static int pbox_wanted(void) {
+    if (pbox_on < 0) pbox_on = rt_knob("PROMPT_REDRAW", "1");
+    return pbox_on;
+}
+
+// At each text's draw (prompt_glyphs): the text kept or looked at again (a text's content changes: once every
+// PBOX_RECHECK presents, or at once when its status object is another).
+static void pbox_note(uint64_t text) {
+    uint64_t vt = 0, st = 0, now = frame_step_presents();
+    if (!plat_mem_read(text, &vt, 8) || !plat_mem_read(text + 8, &st, 8) || !vt || !st || (st & 3) || st >= RT_ADDRESS_LIMIT)
+        return;
+    uint32_t h = (uint32_t)((text >> 3) * 0x9E3779B1u) & (PBOX_N - 1), oldest = h;
+    plat_mutex_lock(&pbox_lock);
+    for (uint32_t k = 0; k < PBOX_PROBE; k++) {
+        uint32_t i = (h + k) & (PBOX_N - 1);
+        if (pbox[i].text == text) {
+            if (pbox[i].st == st && pbox[i].vt == vt && now - pbox[i].checked < PBOX_RECHECK) {
+                plat_mutex_unlock(&pbox_lock);
+                return;
+            }
+            oldest = i;
+            break;
+        }
+        if (!pbox[i].text) { oldest = i; break; }
+        if (pbox[i].checked < pbox[oldest].checked) oldest = i;
+    }
+    pbox[oldest].text = text, pbox[oldest].vt = vt, pbox[oldest].st = st, pbox[oldest].checked = now;
+    pbox[oldest].button = (uint8_t)text_has_button(text);
+    pbox_checked_n++;
+    plat_mutex_unlock(&pbox_lock);
+}
+
+// Each kept text with a button whose vtable and status are still the ones it was drawn with gets the two requests.
+static void pbox_mark_all(uint32_t step) {
+    uint32_t marked = 0, gone = 0, held = 0;
+    plat_mutex_lock(&pbox_lock);
+    for (uint32_t i = 0; i < PBOX_N; i++) {
+        if (!pbox[i].text || !pbox[i].button) continue;
+        uint64_t vt = 0, st = 0;
+        uint32_t w[2];
+        if (!plat_mem_read(pbox[i].text, &vt, 8) || !plat_mem_read(pbox[i].text + 8, &st, 8) || vt != pbox[i].vt ||
+            st != pbox[i].st || !plat_mem_read(st, w, 8)) {
+            pbox[i].text = 0, gone++;   // freed or made anew: dropped (a text made at its address is kept at its draw)
+            continue;
+        }
+        uint32_t bits = (0x20000u | 0x100000u) & w[1];
+        if (!bits) { held++; continue; }
+        __atomic_fetch_or((uint32_t *)(uintptr_t)st, bits, __ATOMIC_RELAXED);
+        marked++;
+    }
+    plat_mutex_unlock(&pbox_lock);
+    pbox_marked += marked;
+    if (pbox_said < 24) {
+        pbox_said++;
+        rt_log("prompt glyphs: change %u, step %u: %u kept texts with a button asked to be laid out again (%u gone, %u take "
+               "neither request; %llu asks and %llu looks so far)", pbox_seen_gen, step, marked, gone, held,
+               (unsigned long long)pbox_marked, (unsigned long long)pbox_checked_n);
+    }
+}
+
+// At each present: after a change of set, the kept texts asked again at 0, 4 and 20 presents.
+static void pbox_present(void) {
+    uint32_t gen = romfs_text_generation();
+    if (!gen || !pbox_wanted()) return;
+    uint64_t now = frame_step_presents();
+    if (gen != pbox_seen_gen) pbox_seen_gen = gen, pbox_step = 0, pbox_start = now;
+    static const uint32_t at[3] = {0, 4, 20};
+    if (pbox_step < 3 && now - pbox_start >= at[pbox_step]) pbox_mark_all(pbox_step), pbox_step++;
+}
+
 // At each present (nvn_api_obj.c nvnQueuePresentTexture): the sheets stamped before a full build, stamped again.
 void prompt_sheets_present(void) {
+    pbox_present();
     if (!__atomic_load_n(&sheet_nlater, __ATOMIC_RELAXED)) return;
     plat_mutex_lock(&glyph_lock);
     for (int i = 0; i < sheet_nlater;) {
@@ -1464,7 +1552,9 @@ static void prompt_trace(uint64_t text, uint32_t gen) {
 static void prompt_glyphs(Cpu *c) {
     uint32_t gen = romfs_text_generation();
     uint64_t text = c->x[0];
-    if (!gen || !text || (text & 7) || text >= RT_ADDRESS_LIMIT) return;
+    if (!text || (text & 7) || text >= RT_ADDRESS_LIMIT) return;
+    if (pbox_wanted()) pbox_note(text);   // kept before the first change too: the screens drawn then are the ones it is for
+    if (!gen) return;
     prompt_sheets_build(text);
     static int trace = -1;   // DEBUG-PROMPTTRACE
     if (trace < 0) trace = cfg_env("REKARINA_PROMPT_TRACE") != NULL;

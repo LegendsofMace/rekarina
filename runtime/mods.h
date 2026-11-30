@@ -24,7 +24,9 @@ typedef enum {
                         // whole mod stays off (its RomFS files may expect that code)
     MOD_EXEFS_LATER,    // has ExeFS patches for this game's main that the game was built without: the rebuild at the
                         // next start builds them in; the whole mod stays off until then
-    MOD_EXEFS_UNSUPPORTED,   // an ExeFS patch file the port cannot apply (note says why): the whole mod stays off
+    MOD_EXEFS_UNSUPPORTED,   // an ExeFS patch file the port cannot apply (note says why): its ExeFS patches are left
+                             // out, its RomFS files and cheats are used (a translation mod that 1.2.10 ran without
+                             // its code patch kept working there)
     MOD_EXEFS_OTHER,    // only ExeFS patches, all for another game version
     MOD_BAD_NAME,       // its folder name holds '|', the separator of the order keys
 } ModProblem;

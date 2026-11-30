@@ -1855,4 +1855,9 @@ void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload) {
 #endif
     default: rt_fatal("vk: op %s is not a transfer", nvn_op_name(op));
     }
+    // a copy or clear recorded after the last full barrier: what an emulated mesh draw's kernels wait for then too
+    // (vk_exec_draw.c mesh_emu_before_kernels)
+    if (op == OP_COPY_B2B || op == OP_COPY_B2T || op == OP_COPY_T2B || op == OP_COPY_T2T || op == OP_CLEAR_TEX ||
+        op == OP_CLEAR_BUF)
+        ex->xfer_at = ex->recorded;
 }

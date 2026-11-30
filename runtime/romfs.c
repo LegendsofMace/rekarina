@@ -525,7 +525,7 @@ static void mods_overlay_init(void) {
     for (int k = 0; k < n; k++) {
         const ModInfo *m = mods_at(k);
         // a mod with ExeFS patches waits for the rebuild that applies them: half of a mod is worse than none
-        if (m->enabled && (m->kind & MOD_ROMFS) && m->problem == MOD_OK) mod_walk(k, 2 + (n - k), m->romfs, "");
+        if (m->enabled && (m->kind & MOD_ROMFS) && (m->problem == MOD_OK || m->problem == MOD_EXEFS_UNSUPPORTED)) mod_walk(k, 2 + (n - k), m->romfs, "");
     }
 }
 

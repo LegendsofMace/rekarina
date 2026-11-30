@@ -1,29 +1,29 @@
 {
- "tag_name": "v2.0.3",
- "name": "Rekarina 2.0.3",
+ "tag_name": "v2.0.4",
+ "name": "Rekarina 2.0.4",
  "html_url": "https://rekarina.dev/",
- "body": "## Rekarina 2.0.3: the mouse in the game's menus, and crash fixes\n\nUpdating\n- From 2.0.0 to 2.0.2: the launcher's home screen offers it; press \"Update now\", then \"Restart\". The update translates the game's code to C again and builds it (a few minutes); shaders are not translated again, and your saves, settings and shader cache stay.\n- From 1.2.10: the update also translates every shader again, once.\n\nNew\n- The mouse in the game's own menus: once the mouse or the keyboard was used last, the pointer shows on the pause screen, the title's lists, the options, the save dialogs and the talk choices. Hovering selects, a left click confirms, a right click goes back, the wheel turns the pause screen's pages and scrolls lists, and the tabs, the L and R signs and the Back prompt take a click. With a gamepad the menus stay as they are. Windows only for now. menu_cursor = 0 in rekarina.ini turns it off (thanks alabeo for the idea).\n\nFixed\n- Closing the game with NVIDIA frame generation on could end in a crash message, and the next start then left frame generation off (thanks Revenge).\n- Radeon RX 6600 to 6950 under Linux could lose the graphics device at the grass and plants; they now take the same safe path as on Windows (thanks MozkoMor).\n- A switch between keyboard and gamepad with the pause screen open left the old device's button on its guide (Back) after the screen opened again.\n- Shader preparation went on one program at a time after the game had been closed from outside during its first step; only real crashes count toward that now (thanks MozkoMor).\n- An update could stop with \"Rekarina.exe is in use\" while an older launcher's shader preparation still ran in the background; the setup now ends that preparation itself (thanks Meow).\n\nFor testers\n- A graphics card that stops finishing its work is written into the log at once (\"GPU hang\", with where it stopped), even when the system ends the game before it can report a lost device; the next start then marks the draws. This is for the Steam Deck's forest crash (thanks GavlanWantSoul): one forest run with REKARINA_DRAW_CRUMBS=1 has the marks from the start.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+ "body": "## Rekarina 2.0.4: button prompts on open screens, Intel Arc grass, mods with code patches\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay.\n- From 2.0.3 it's quick. From 2.0.0 to 2.0.2 the update also translates the game's code to C again and builds it (a few minutes), and from 1.2.10 it translates every shader again too, once.\n\nNew\n- Button prompts follow the device you pick up on screens that are already open: switch between keyboard and gamepad (or to another pad) with the pause screen open, and its tabs, its guide and the action hint show the new buttons at once, without closing and opening it again.\n\nFixed\n- Intel Arc: the grass, leaves and rocks that came out in one flat colour have their textures again. They now go through the same safe path as on Radeon RX 6000 (thanks DFTrucker).\n- A mod with a code patch Rekarina can't apply, like a translation that also patches the game's code, was switched off whole in 2.0. Its text, fonts and other files load again and only the code patch is left out, as in 1.2.10 (thanks AWR.zin).\n\nFor testers\n- Radeon RX 6600 to 6950, Steam Deck and Intel Arc: a faster way to draw the grass and plants on that safe path, off until it's confirmed on your cards. To try it, put a test.bat in the game folder with these two lines and start the game with it:\n  set \"REKARINA_MESH_EMU_BARRIER=narrow\"\n  Rekarina.exe\n  Then tell us the frame rate in the forest and in the field with and without it, and whether anything flickers. On Linux or a Deck, add the line mesh_emu_barrier = narrow to rekarina.ini in the game folder instead.\n- The log now says what the shadow memory holds, for the slowdown in the desert that grew it to 4 GB once (thanks Pazuzu).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
  "assets": [
   {
-   "name": "Rekarina-Setup-2.0.3-windows.zip",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.3/Rekarina-Setup-2.0.3-windows.zip",
-   "size": 157581824,
-   "digest": "sha256:27af58ce29de8445411b5ab50380a6add2396fc767064a46cc03850c001bd28a"
+   "name": "Rekarina-Setup-2.0.4-windows.zip",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/Rekarina-Setup-2.0.4-windows.zip",
+   "size": 157586515,
+   "digest": "sha256:80b79fd6b83b0c11aa45fcc087e763fd1a4dba9b53de7b7dca420d2bd92833ac"
   },
   {
    "name": "Rekarina.exe",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.3/Rekarina.exe",
-   "size": 158030772,
-   "digest": "sha256:ccb6c035d86b9f8d36e5eb6f0e64bcaa236d25bc953dfafb9347d2c00e656233"
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/Rekarina.exe",
+   "size": 158035463,
+   "digest": "sha256:5f050d2db6bb967eae7b251570d58e4079495c491039962cbf842899244179bc"
   },
   {
    "name": "SHA256SUMS",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.3/SHA256SUMS",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/SHA256SUMS",
    "size": 178
   },
   {
    "name": "SHA256SUMS.sig",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.3/SHA256SUMS.sig",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/SHA256SUMS.sig",
    "size": 129
   }
  ]

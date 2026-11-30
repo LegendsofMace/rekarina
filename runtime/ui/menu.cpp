@@ -2220,7 +2220,8 @@ static void tab_mods(float scale) {
         const char *parts[] = {over, other, cheat, code, problem, menu_text(UI_MENU_MODS_MOVE_HINT)};
         for (const char *part : parts)
             if (*part && k >= 0 && k < (int)sizeof desc) k += snprintf(desc + k, sizeof desc - k, "\n\n%s", part);
-        const char *note = m->enabled && m->problem != MOD_OK ? menu_text(UI_MENU_MODS_UNUSED) : after;
+        const char *note = m->enabled && m->problem != MOD_OK && m->problem != MOD_EXEFS_UNSUPPORTED   // (its files used)
+                               ? menu_text(UI_MENU_MODS_UNUSED) : after;
         int s = opt_text_row(id, m->name, menu_text(m->enabled ? UI_MENU_ON : UI_MENU_OFF), note, desc, true);
         if (s == 2 || s == -1 || s == 1) {
             mods_set_enabled(i, !m->enabled);

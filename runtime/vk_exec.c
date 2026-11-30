@@ -492,7 +492,7 @@ static void state_reset(VkExec *ex) {
     ex->st_vmask[0] = ex->st_vmask[1] = ex->st_wmask[0] = ex->st_wmask[1] = 0xff;
     ex->depth_range[1] = 1.0f;
     vk_pipe_state_defaults(&ex->pipe);
-    ex->barrier_at = -1;
+    ex->barrier_at = ex->emu_ready_at = -1, ex->xfer_at = 0;
     ex->pass_end_at = -1;
     ex->dispatch_end_at = -1;
     ex->relaxed_at = -1;
@@ -1002,6 +1002,7 @@ static void barrier_to_(VkExec *ex, const VkImage *want, const VkImageAspectFlag
         if (exp && !n && !barrier_game_now) { vk_exec_frame.skipped_barriers++; return; }
     }
     if (pass && !n && ex->relaxed_at == ex->recorded) return;   // a game barrier ordered the fragments just now
+    if (pass && !n && ex->emu_ready_at == ex->recorded) return;   // an emulated mesh draw's own barrier (mesh_emu_before_draw)
     if (pass && !n && ex->pass_end_at == ex->recorded && relaxed_passes()) {   // pass after pass, no layout change
         relaxed_pass_barrier(ex);
         return;
@@ -1782,7 +1783,7 @@ static void par_run(ParJob *j) {
     ex->in_pass = 1;
     ex->fb_dirty = 0;
     ex->fb_fs = NULL;
-    ex->barrier_at = ex->pass_end_at = ex->dispatch_end_at = ex->relaxed_at = -1;
+    ex->barrier_at = ex->pass_end_at = ex->dispatch_end_at = ex->relaxed_at = ex->emu_ready_at = -1, ex->xfer_at = 0;
     int was_worker = vk_par_worker;
     uint64_t was_fence = par_fence;
     vk_par_worker = 1, par_fence = ex->fence;
@@ -2598,7 +2599,7 @@ static void ctx_swap(VkExec *ex, VkExec *other) {
     ex->mark_passes = cur.mark_passes, ex->mark_dispatches = cur.mark_dispatches;
     ex->rt_resolved = 0;
     ex->views = cur.views, ex->nviews = cur.nviews, ex->cap_views = cur.cap_views;
-    ex->barrier_at = cur.barrier_at, ex->pass_end_at = cur.pass_end_at;
+    ex->barrier_at = cur.barrier_at, ex->pass_end_at = cur.pass_end_at, ex->emu_ready_at = -1, ex->xfer_at = 0;
     ex->dispatch_end_at = cur.dispatch_end_at, ex->relaxed_at = cur.relaxed_at;
     memcpy(ex->fbl_img, cur.fbl_img, sizeof ex->fbl_img), memcpy(ex->fbl_aspect, cur.fbl_aspect, sizeof ex->fbl_aspect);
     ex->nfbl = cur.nfbl, ex->fbl_mask = cur.fbl_mask, ex->fb_dirty = cur.fb_dirty;
@@ -2678,7 +2679,7 @@ static void held_resume(VkExec *ex, int k, int force) {
         g = *ex;
         ccb = vk_sync_ac_begin(&vk_exec_ac_value);
         ex->cb = ccb;
-        ex->barrier_at = ex->pass_end_at = ex->dispatch_end_at = ex->relaxed_at = -1;
+        ex->barrier_at = ex->pass_end_at = ex->dispatch_end_at = ex->relaxed_at = ex->emu_ready_at = -1, ex->xfer_at = 0;
         ex->nfbl = 0, ex->fbl_mask = ex->fb_dirty = 0, ex->mark = NULL;
         vk_exec_draw_new_cb();
         hst.ac_rests++;
@@ -2701,6 +2702,7 @@ static void held_resume(VkExec *ex, int k, int force) {
     if (ac) {   // the graphics command buffer again; the part so far goes now and signals what the rest waits for
         vk_exec_pass_end(ex);
         ex->cb = g.cb, ex->recorded = g.recorded, ex->barrier_at = g.barrier_at, ex->pass_end_at = g.pass_end_at;
+        ex->emu_ready_at = -1, ex->xfer_at = 0;
         ex->dispatch_end_at = g.dispatch_end_at, ex->relaxed_at = g.relaxed_at, ex->mark = g.mark;
         memcpy(ex->fbl_img, g.fbl_img, sizeof ex->fbl_img), memcpy(ex->fbl_aspect, g.fbl_aspect, sizeof ex->fbl_aspect);
         ex->nfbl = g.nfbl, ex->fbl_mask = g.fbl_mask, ex->fb_dirty = g.fb_dirty;
@@ -2865,7 +2867,7 @@ static int exec_record_(VkCommandBuffer cb, const uint64_t *handles, int n, uint
     ex->dirty = VK_EXEC_DIRTY_ALL;
     ex->rt_resolved = 0;   // images may have changed since the last command buffer
     ex->nviews = 0;
-    ex->barrier_at = -1;
+    ex->barrier_at = ex->emu_ready_at = -1, ex->xfer_at = 0;
     ex->pass_end_at = -1;
     ex->dispatch_end_at = -1;
     ex->relaxed_at = -1;

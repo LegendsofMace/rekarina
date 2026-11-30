@@ -127,7 +127,8 @@ static const char *problem_name(ModProblem p) {
     case MOD_EMPTY: return "empty";
     case MOD_PLUGIN: return "has a code module (subsdk or main), not supported; the whole mod stays off";
     case MOD_EXEFS_LATER: return "ExeFS patches wait for a rebuild of the game code; the whole mod stays off";
-    case MOD_EXEFS_UNSUPPORTED: return "an ExeFS patch file cannot be applied; the whole mod stays off";
+    case MOD_EXEFS_UNSUPPORTED: return "an ExeFS patch file cannot be applied; its ExeFS patches are left out, its "
+                                       "other files are used";
     case MOD_EXEFS_OTHER: return "its ExeFS patches are for another game version";
     case MOD_BAD_NAME: return "its folder name holds '|', which the order list uses; rename the folder";
     default: return "ok";
@@ -325,7 +326,9 @@ static int scan_cb(const char *name, int kind, uint64_t size, void *ctx) {
     if (m->exefs[0]) plat_fs_list(m->exefs, exefs_cb, &m->kind);
     if (m->cheats[0]) plat_fs_list(m->cheats, cheats_cb, &m->kind);
     int unsupported = exefs_check(m, path);
-    // a mod whose code part the port cannot use is off as a whole: its RomFS files may expect that code
+    // a mod with a code module of its own is off as a whole: its RomFS files may expect that code. One with an ExeFS
+    // patch the port cannot apply keeps its RomFS files and cheats without its patches: an Arabic translation mod ran
+    // that way on 1.2.10 (which applied no ExeFS patch), and 2.0 turned it off whole (a player, 2026-11-29)
     m->problem = strchr(m->name, '|')                                ? MOD_BAD_NAME
                : m->kind & MOD_SUBSDK                                ? MOD_PLUGIN
                : unsupported                                         ? MOD_EXEFS_UNSUPPORTED

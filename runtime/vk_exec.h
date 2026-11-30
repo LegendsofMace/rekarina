@@ -118,6 +118,10 @@ typedef struct VkExec {
     int pass_end_at;                     // recorded right after the last pass end, when nothing followed it (-1: none)
     int dispatch_end_at;                 // recorded right after the last dispatch (-1: none; vk_exec_dispatch_barrier)
     int relaxed_at;                      // recorded right after a game barrier that orders fragments only (-1: none)
+    int xfer_at;                         // recorded right after the game's last copy or clear (vk_exec_xfer.c; 0 at a
+                                         // command buffer's start: one may have come in the one before)
+    int emu_ready_at;                    // recorded right after an emulated mesh draw's narrow barrier before its draw
+                                         // (vk_exec_draw.c mesh_emu_before_draw): the pass it begins needs none (-1: none)
 
     // Feedback loops (vk.h VkCtx.feedback, vk_exec_draw.c feedback_prepare). Learned targets are attached in
     // ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT; they stay in it across consecutive passes and go back to GENERAL at the next
