@@ -48,9 +48,6 @@
 #include "nvn_ctl.h"
 #include "prep.h"
 #include "platform/platform.h"
-#ifdef GAME_OOT
-#include "dof_unsnap.h"   // gfx_shader_dof: any pre-DOF first pass by its shape
-#endif
 
 #define CONTROL_SIZE 0x880
 #define CODE_SKIP 0x30                                     // graphics code starts after the first 0x30 bytes of the program
@@ -922,26 +919,8 @@ const GfxShader *gfx_shader_dof(const GfxShader *s, int composite) {
             uint64_t hash = UINT64_C(0xcbf29ce484222325);
             const uint8_t *bytes = (const uint8_t *)s->spirv;
             for (uint64_t i = 0; i < s->words * 4; ++i) hash = (hash ^ bytes[i]) * UINT64_C(0x100000001b3);
-            if (!composite) {
-                // Every first pass by its shape (dof_unsnap.h): the game draws several (seen in the forest and the field),
-                // and ShortFuse's splice below knew one of them by its ids. On that one the result is the same words.
-                uint32_t *unsnapped;
-                uint64_t unsnapped_words;
-                char why[96] = "the variant could not be made";
-                if (dof_unsnap(s->spirv, s->words, &unsnapped, &unsnapped_words, why, sizeof why)) {
-                    base->dof_variant[slot] = (GfxShader *)gfx_shader_own(unsnapped, unsnapped_words, s->reflection);
-                    free(unsnapped);
-                }
-                if (base->dof_variant[slot]) {
-                    memcpy(base->dof_variant[slot]->iid, s->iid, sizeof s->iid);
-                    base->dof_variant[slot]->splice = SPLICE_DOF + slot;
-                    rt_log("gfx_shader: built the unsnapped pre-DOF color variant of fs %016llx", (unsigned long long)hash);
-                } else
-                    rt_log("gfx_shader: the pre-DOF first pass fs %016llx keeps its snapped color taps (%s)",
-                           (unsigned long long)hash, why);
-            }
             // The checked first-pass shader shares its snapped depth UV with four scene-color taps.
-            else if (hash == (composite ? UINT64_C(0x47d20e98039540eb) : UINT64_C(0xb6454cc9e443d55a))) {
+            if (hash == (composite ? UINT64_C(0x47d20e98039540eb) : UINT64_C(0xb6454cc9e443d55a))) {
                 uint32_t *code = malloc((s->words + (composite ? 640 : 51)) * sizeof *code);
                 if (!code) rt_fatal("gfx_shader: out of memory preparing the DOF shader");
                 memcpy(code, s->spirv, 5 * sizeof *code);
@@ -994,9 +973,7 @@ const GfxShader *gfx_shader_dof(const GfxShader *s, int composite) {
                     base->dof_variant[slot]->splice = SPLICE_DOF + slot;
                     rt_log("gfx_shader: built the %s variant", name);
                 } else rt_log("gfx_shader: could not build the %s variant", name);
-            } else   // another composite than the one the depth-aware splice knows: the game's focus, said once a shader
-                rt_log("gfx_shader: the pre-DOF composite fs %016llx keeps the game's focus (not the shader the depth-aware "
-                       "splice knows)", (unsigned long long)hash);
+            }
             __atomic_fetch_or(&base->dof_checked, bit, __ATOMIC_RELEASE);
         }
         plat_mutex_unlock(&cache_lock);
