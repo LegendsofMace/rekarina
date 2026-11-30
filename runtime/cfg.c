@@ -475,7 +475,10 @@ static const CfgMeta metas[] = {
     {"DLAA_PRE_BLOOM", "0", "0|1", RESTART},   // vk_dlaa.c vk_dlaa_init
 #ifdef GAME_OOT
     {"DLSS_PREBLOOM", "1", "0|1", RESTART},   // patches.c: checked reconstruction before the guest bloom
-    {"DLSS_PREDOF", "1", "0|1", RESTART},   // patches.c: checked reconstruction before guest depth of field
+    // patches.c: checked reconstruction before guest depth of field. Off by default since 1.2.21: the draws the game makes
+    // into the scene after its DOF composite (glow sprites, a haze layer) never reach bloom or the screen on that route
+    // (vk_dlaa.c vk_dlaa_prebloom_view gives bloom and the tone map the private dof_color), which turns glows white.
+    {"DLSS_PREDOF", "0", "0|1", RESTART},
     {"DOF_FOCUS_INTERPOLATION", "1", "0|1", LIVE},
 #endif
 #ifdef GAME_OOT

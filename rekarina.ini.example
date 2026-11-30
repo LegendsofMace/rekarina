@@ -281,9 +281,10 @@
 # dlaa_pre_bloom = 0
 # OoT: checked reconstruction before bloom covers scenes that bypass the gameplay scaler.
 # dlss_prebloom = 1
-# OoT: run DLSS or temporal FSR before depth of field when the checked DOF chain is present. Set to 0 to
-# leave DOF at its original resolution without disabling pre-bloom reconstruction. Read at start.
-# dlss_predof = 1
+# OoT: run DLSS or temporal FSR before depth of field when the checked DOF chain is present. Off by default: on
+# that route the glows and haze the game draws after its depth of field are lost (white glows). 1 turns it on,
+# without changing pre-bloom reconstruction. Read at start.
+# dlss_predof = 0
 # OoT: blend blur radii across nearby depth samples in the pre-DOF composite. Set to 0 to compare with the
 # original focus calculation while keeping pre-DOF reconstruction. Changes take effect without restarting.
 # dof_focus_interpolation = 1

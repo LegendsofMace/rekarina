@@ -378,7 +378,9 @@ Frames that do not reach the early evaluation can still use the normal late DLSS
 view can skip the scaling dispatch altogether, so it needs the early route. Set both `dlss_prebloom = 0`
 and `dlss_predof = 0` and restart to compare with the late path.
 
-The default-on depth-of-field hook marks the guest blur pyramid and composite separately from bloom. When its
+The depth-of-field hook (off by default since 1.2.21: the draws the game makes into the scene after its DOF composite,
+glow sprites and a haze layer, are left out of what bloom and the tone map read, and glows turn white) marks the guest
+blur pyramid and composite separately from bloom. When its
 first level matches the scene camera, color and depth, replay resolves the selected temporal backend
 and rebuilds the blur levels the guest actually records, at half, quarter and eighth of the reconstructed extent.
 The checked first-pass shader keeps its original depth gather but centers the forward 2x2 color footprint on
