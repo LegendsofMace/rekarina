@@ -12,7 +12,7 @@ This repository is a public fork of Rekarina (`origin`: `https://github.com/arna
 - **Performance**: Vulkan renderer fixes and tuning for frame pacing and temporal image stability.
 - **Releases and support** use this fork's GitHub Releases and Issues. Keep Windows launcher identity and update state separate from upstream (`installer/fork.py`, `runtime/update_note.h`). For packaging, upgrade tests, or drafting a release, read [docs/distribution.md](docs/distribution.md). The maintainer publishes locally built Windows launcher releases.
 - **Upstream imports** start with a maintainer request naming the change to bring over. Keep the original `upstream` remote and review the requested change against the fork before merging it.
-- **ShortFuse's renderer work** (`https://github.com/clshortfuse/rekarina`, his integration branch) comes in by merge, verbatim: his lines stay as he wrote them, except a line his rebase broke, restored in its own commit. Performance or correctness concerns go to him ([ADR-0003](docs/adr/0003-merge-shortfuse-renderer-work-verbatim.md)).
+- **ShortFuse's renderer work** (`https://github.com/clshortfuse/rekarina`, his integration branch) comes in by merge, verbatim: his lines stay as he wrote them, except a line his rebase broke, restored in its own commit, and a bug confirmed here, fixed narrowly in its own commit until his own fix replaces it. Performance concerns and suspected bugs go to him ([ADR-0003](docs/adr/0003-merge-shortfuse-renderer-work-verbatim.md)).
 
 ## No game is named
 
@@ -63,7 +63,7 @@ its notice is kept in `THIRD_PARTY_NOTICES.md`.
   - `python tools/check_platform.py` and `python tools/check_content.py --staged`
   - `build\oot\rekarina.exe --selftest`, `--probe-cfg`, `--probe-color`
   - `python -m installer.launcher_test` for launcher/updater changes
-  - Fork C unit checks (`tests/hdr_splice_check.c`, `tests/scene_motion_projection_check.c`, `tests/skin_pair_check.c`, `tests/tracked_model_cpu_check.c`) when touching those modules
+  - Fork C unit checks (`tests/hdr_splice_check.c`, `tests/scene_motion_projection_check.c`, `tests/skin_pair_check.c`, `tests/tracked_model_cpu_check.c`) when touching those modules; `tests/dof_unsnap_check.c` on DOF first-pass modules from a shader cache (`*.spv` paths, kept outside the repository) after changing `runtime/dof_unsnap.h`
   - Every lifter change passes the differential tests against Unicorn ([docs/building.md](docs/building.md), "Checks"). After changing `recomp/jumptables.py`, `tests\jumptables_check.py` reports 0 disagreements on 1.2.1 and 1.4.3.
 - `recomp/layout.py` alone decides module bases.
 - Graphics bugs: [docs/maxwell.md](docs/maxwell.md) lists the Maxwell behaviour the Vulkan path must match and the TotK bugs other ports fixed.
