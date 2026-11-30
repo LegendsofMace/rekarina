@@ -11,6 +11,7 @@ shader. Needs glslc and spirv-val from MSYS2 UCRT64 (package mingw-w64-ucrt-x86_
 import argparse
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,11 @@ STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment'}
 
 
 def source_hash(src):
-    return hashlib.sha256(src.read_bytes().replace(b'\r\n', b'\n')).hexdigest()   # the same on a CRLF checkout
+    data = src.read_bytes().replace(b'\r\n', b'\n')
+    digest = hashlib.sha256(data)
+    for include in re.findall(rb'^\s*#include\s+"([^"]+)"', data, re.MULTILINE):
+        digest.update(bytes.fromhex(source_hash(src.parent / os.fsdecode(include))))
+    return digest.hexdigest()
 
 
 def header_of(src, words):

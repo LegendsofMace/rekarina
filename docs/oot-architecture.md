@@ -197,11 +197,13 @@ direct uniform gain and the other adds local exposure. Bloom scales the guest te
 mappers, without changing pre-bloom reconstruction. Vanilla keeps the guest tone curve and honors the INI-only local
 exposure setting; PsychoV35 always bypasses local exposure and optionally meters the scene for eye adaptation on devices with
 fragment storage writes. PsychoV35 fits to BT.2020 but returns signed
-BT.709 for the game-owned float compositor. The guest's final HDR encoder and its matrix are left unchanged in both
-modes. HUD-less capture uses the matrix from that draw to match its PQ output. An unrecognized scene
+BT.709 for the game-owned float compositor. PsychoV35 fits against the inverse Render EOTF peak in scene-white units,
+then applies the Render EOTF, scales by scene white divided by UI white, and inverts the UI EOTF before the HUD blend.
+The checked final draw applies the UI EOTF to the blend and normalizes the guest matrix to UI white before PQ encoding.
+HUD-less capture uses the same transform; Vanilla retains the guest encoder. An unrecognized scene
 shader uses the guest mapper. The frame settings snapshot carries the typed mapper choice for replay.
-Render EOTF Emulation changes only PsychoV35's scene output; UI EOTF Emulation decodes the host menu before it is
-blended into the guest compositor. Both offer Off, 2.2, and 2.4, and neither changes the guest's PQ encoding.
+Render EOTF Emulation changes PsychoV35's scene response; UI EOTF Emulation changes the response of the composited
+interface without changing the selected scene white or peak. Both offer Off, 2.2, and 2.4.
 Draws consume those choices without reading the settings table for shader selection. The host's HDR Reference White and
 peak are reported through the guest-facing display queries.
 

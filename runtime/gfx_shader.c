@@ -77,7 +77,7 @@ typedef struct UseEnt {                                    // code hash -> use m
 } UseEnt;
 
 // Stable IDs in pipeline records; zero means no runtime splice.
-enum { SPLICE_RENODX = 1, SPLICE_HDR_AA = 5, SPLICE_AA_MASK = 8, SPLICE_DOF = 9 };
+enum { SPLICE_RENODX = 1, SPLICE_HDR_AA = 5, SPLICE_AA_MASK = 8, SPLICE_DOF = 9, SPLICE_GUEST_OUTPUT = 11 };
 
 struct GfxShader {
     struct GfxShader *next;
@@ -91,6 +91,7 @@ struct GfxShader {
     struct GfxShader *renodx_aa[GFX_HDR_AA_ROLES];
     struct GfxShader *aa_mask;
     GfxShader *dof_variant[2];
+    GfxShader *guest_output;
     int aa_mask_checked;
     unsigned dof_checked;
     unsigned renodx_aa_checked;
@@ -712,12 +713,38 @@ const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const cha
 }
 
 #ifdef GAME_OOT
+#include "hdr_guest_output_spv.h"
+
 int gfx_shader_guest_pq(const GfxShader *s) {
     static const uint8_t pq[32] = {
         0x8e, 0x36, 0x68, 0xf6, 0x70, 0x5e, 0x56, 0x87, 0x1f, 0xd7, 0x69, 0x7c, 0x69, 0x6d, 0xad, 0xd5,
         0xf2, 0x8d, 0xe1, 0x84, 0xd1, 0xca, 0x20, 0x8b, 0x5b, 0xee, 0x96, 0x36, 0x37, 0xc3, 0xd5, 0xe7,
     };
     return s && s->stage == GFX_STAGE_FS && !memcmp(s->iid, pq, sizeof pq);
+}
+
+const GfxShader *gfx_shader_guest_output(const GfxShader *s) {
+    if (!gfx_shader_guest_pq(s) || s->nres[GFX_RES_TEX] != 1) return NULL;
+    const GfxShaderRes *tex = s->res[GFX_RES_TEX];
+    if (tex->type != 3 || tex->count != 1 || tex->separate || tex->slot < 0) return NULL;
+    GfxShader *base = (GfxShader *)s;
+    GfxShader *variant = __atomic_load_n(&base->guest_output, __ATOMIC_ACQUIRE);
+    if (variant) return variant;
+    plat_mutex_lock(&cache_lock);
+    if (!(variant = base->guest_output)) {
+        char reflection[256];
+        snprintf(reflection, sizeof reflection,
+                 "{\"stage\":\"ps\",\"cbufs\":[{\"binding\":2,\"slot\":3}],\"textures\":[{\"binding\":1,\"type\":3,"
+                 "\"handle\":%u,\"cbuf_slot\":%d,\"array\":1}],\"frag_out_map\":15}",
+                 (unsigned)tex->handle, (int)tex->cbuf_slot);
+        variant = (GfxShader *)gfx_shader_own(hdr_guest_output_spv, sizeof hdr_guest_output_spv / 4, reflection);
+        if (!variant) rt_fatal("gfx_shader: invalid built-in HDR output shader");
+        memcpy(variant->iid, s->iid, sizeof s->iid);
+        variant->splice = SPLICE_GUEST_OUTPUT;
+        __atomic_store_n(&base->guest_output, variant, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&cache_lock);
+    return variant;
 }
 
 const GfxShader *gfx_shader_renodx_variant(const GfxShader *s, GfxRenodxVariant kind) {
@@ -3116,6 +3143,8 @@ const GfxShader *gfx_shader_restore_splice(const GfxShader *base, unsigned splic
             variant = gfx_shader_renodx_variant(base, (GfxRenodxVariant)(splice - SPLICE_RENODX));
         else if (splice >= SPLICE_DOF && splice <= SPLICE_DOF + 1)
             variant = gfx_shader_dof(base, splice - SPLICE_DOF);
+        else if (splice == SPLICE_GUEST_OUTPUT)
+            variant = gfx_shader_guest_output(base);
     } else if (base->stage == GFX_STAGE_CS) {
         if (splice >= SPLICE_HDR_AA && splice < SPLICE_AA_MASK)
             variant = gfx_shader_renodx_aa(base, splice - SPLICE_HDR_AA);

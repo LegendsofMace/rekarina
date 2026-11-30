@@ -4258,6 +4258,24 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
 #endif
     const VkTexImage *output = scene_output_draw(ex, &s, info, count);
 #ifdef GAME_OOT
+    if (output && ex->output_encoding == GFX_OUTPUT_PQ && vk_hdr_renodx_scene()) {
+        VkGuestPq pq = ex->output_pq;
+        const GfxShader *encoder = gfx_shader_guest_output(s.fs);
+        VkPipeState corrected = s;
+        corrected.fs = encoder;
+        const VkPipeInfo *corrected_info = NULL;
+        VkPipeline corrected_pipe = encoder && vk_hdr_guest_output_settings(&pq) ?
+            vk_pipeline_graphics(&corrected, &corrected_info) : VK_NULL_HANDLE;
+        if (corrected_pipe && corrected_info) {
+            s = corrected;
+            p = corrected_pipe;
+            info = corrected_info;
+            ex->output_pq = pq;
+        } else {
+            static int logged;
+            if (!logged++) rt_log("hdr: checked PQ output could not apply the compositor white and EOTF");
+        }
+    }
     if (output) vk_present_guest_menu(ex, output, ex->color[0].image);
 #endif
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
@@ -6756,6 +6774,16 @@ static void scene_aa_probe_done(void *arg) {
             green_leak = fmax(green_leak, fmax(fabs(r), fabs(b)) / fmax(g, 1e-8));
             green_min = fmin(green_min, g);
             green_max = fmax(green_max, g);
+        }
+        if (probe->pq.ui_scale > 0.0f) {
+            for (unsigned j = 0; j < 3; ++j) {
+                double a = fabs(rgb[j]);
+                if (probe->pq.eotf != 0.0f) {
+                    double code = a <= 0.0031308 ? 12.92 * a : 1.055 * pow(a, 1.0 / 2.4) - 0.055;
+                    a = pow(code, probe->pq.eotf == 1.0f ? 2.2 : 2.4);
+                }
+                rgb[j] = (float)copysign(a * probe->pq.ui_scale, rgb[j]);
+            }
         }
         double error = 0;
         for (unsigned j = 0; j < 3; ++j) {

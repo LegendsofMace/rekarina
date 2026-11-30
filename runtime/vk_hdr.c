@@ -129,7 +129,7 @@ static void nits_read(Nits *n) {
     float pct[sizeof keys / sizeof *keys];
     for (unsigned i = 0; i < sizeof keys / sizeof *keys; i++) pct[i] = clampf((float)cfg_double(keys[i]), 0.0f, 100.0f);
     float *t = n->tm;
-    t[0] = n->peak, t[1] = n->game, t[2] = n->game, t[3] = mapper;
+    t[0] = n->peak, t[1] = n->game, t[2] = mapper == 9.0f ? n->ui : n->game, t[3] = mapper;
     t[4] = clampf((float)cfg_double("REKARINA_HDR_EXPOSURE"), 0.0f, 800.0f) / 100.0f;
     t[5] = pct[0] / 50.0f, t[6] = pct[1] / 50.0f, t[7] = pct[2] / 50.0f;
     t[8] = pct[3] / 50.0f;
@@ -140,7 +140,7 @@ static void nits_read(Nits *n) {
     n->adaptation_target = clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_TARGET"), 1.0f, 100.0f) / 100.0f;
     n->adaptation_min = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MIN_STOPS"), -16.0f, 0.0f));
     n->adaptation_max = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MAX_STOPS"), 0.0f, 8.0f));
-    t[18] = cfg_bool("REKARINA_HDR_MATCH_SLOPE") ? 1.0f : 0.0f, t[19] = 0.0f;
+    t[18] = cfg_bool("REKARINA_HDR_MATCH_SLOPE") ? 1.0f : 0.0f, t[19] = n->ui_eotf;
     t[20] = clampf((float)cfg_double("REKARINA_HDR_BLOOM"), 0.0f, 100.0f) / 50.0f;   // 50: the game's bloom
     t[21] = mapper == 0.0f ? clampf((float)cfg_double("REKARINA_HDR_LOCAL_EXPOSURE"), 0.0f, 100.0f) / 50.0f : 0.0f;
 #else
@@ -189,8 +189,21 @@ void vk_hdr_support(float out[4 * VK_HDR_PARAMS]) {
         out[3] = -1.0f;
         out[21] = 1.0f;
     }
+
 #endif
 }
+
+#ifdef GAME_OOT
+int vk_hdr_guest_output_settings(VkGuestPq *pq) {
+    if (!vk_hdr_renodx_scene() || !pq->valid) return 0;
+    float white = pq->row[0][0] + pq->row[0][1] + pq->row[0][2];
+    if (!isfinite(white) || white <= 0.0f) return 0;
+    Nits n = nits();
+    pq->ui_scale = n.ui / white;
+    pq->eotf = n.ui_eotf;
+    return 1;
+}
+#endif
 
 // ---- 1. SPIR-V helpers and tonemap splicing / FSR unclamp
 
@@ -2311,7 +2324,11 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
     struct { int32_t offset[2], size[2]; float p[4], adj[4], q[4], rows[3][4]; } pc = {
         {crop[0], crop[1]}, {crop[2], crop[3]}, {n.ui, n.peak, decode ? 1.0f : 0.0f, n.gamma},
         {adj[0], adj[1], adj[2], adj[3]}, {grade ? 1.0f : 0.0f, n.game / n.ui, 0, pq ? 1.0f : 0.0f}, {{0}}};
-    if (pq) memcpy(pc.rows, pq->row, sizeof pc.rows);
+    if (pq) {
+        memcpy(pc.rows, pq->row, sizeof pc.rows);
+        pc.q[1] = pq->ui_scale > 0.0f ? pq->ui_scale : 1.0f;
+        pc.q[2] = pq->eotf;
+    }
     vkCmdPushConstants(cb, H.enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, ((uint32_t)crop[2] + 7) / 8, ((uint32_t)crop[3] + 7) / 8, 1);
     barrier(cb, src, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, CS, 0, ALL, 0);
@@ -2436,8 +2453,10 @@ int vk_hdr_ui_guest_compose(VkCommandBuffer cb, const VkTexImage *source, VkImag
         float white = pq->row[0][0] + pq->row[0][1] + pq->row[0][2];
         if (!isfinite(white) || white <= 0.0f) return 0;
         Nits n = nits();
-        white_scale = n.ui / white;
-        if (!vk_hdr_native()) eotf = n.ui_eotf;
+        if (!(pq->ui_scale > 0.0f)) {
+            white_scale = n.ui / white;
+            if (!vk_hdr_native()) eotf = n.ui_eotf;
+        }
     }
     VkCtx *c = vk_ctx();
     const uint32_t w = source->width, h = source->height;

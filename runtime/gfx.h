@@ -112,6 +112,7 @@ const GfxShader *gfx_shader_restore_splice(const GfxShader *base, unsigned splic
 typedef enum { GFX_RENODX_HDR, GFX_RENODX_EFFECTS, GFX_RENODX_SDR, GFX_RENODX_GRADE } GfxRenodxVariant;
 const GfxShader *gfx_shader_renodx_variant(const GfxShader *s, GfxRenodxVariant variant);
 int gfx_shader_guest_pq(const GfxShader *s);
+const GfxShader *gfx_shader_guest_output(const GfxShader *s);
 int vk_hdr_scene_splice(uint32_t **spirv, uint64_t *words, GfxRenodxVariant variant, int *meter_binding);
 enum { GFX_HDR_AA_PREP, GFX_HDR_AA_BLEND, GFX_HDR_AA_STORE, GFX_HDR_AA_ROLES };
 const GfxShader *gfx_shader_renodx_aa(const GfxShader *s, unsigned role);
