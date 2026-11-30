@@ -601,6 +601,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_BG_MUTE] = "Mute in the background",
     [UI_MENU_BG_MUTE_DESC] = "No sound while another window is in front (after Alt+Tab, for example). The sound comes "
                              "back when the game window is in front again.",
+    [UI_MENU_MIC] = "Microphone",
+    [UI_MENU_MIC_DESC] = "The microphone the game hears when you play an instrument by voice (the game's own option): hum a song and it plays. It is used only while the game listens. Off: the game hears silence.",
+    [UI_MENU_MIC_DEFAULT] = "System default",
     [UI_MENU_PAD_FOLLOW] = "Use the controller pressed last",
     [UI_MENU_PAD_FOLLOW_DESC] = "With several controllers connected, the game reads the one you pressed something on "
                                 "last; its button labels, rumble and gyro follow it. Off: only the first controller found "
@@ -1286,6 +1289,9 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_BG_MUTE] = "Без звука в фоне",
     [UI_MENU_BG_MUTE_DESC] = "Звука нет, пока впереди другое окно (например, после Alt+Tab). Он возвращается, когда "
                              "окно игры снова впереди.",
+    [UI_MENU_MIC] = "Микрофон",
+    [UI_MENU_MIC_DESC] = "Микрофон, который слышит игра, когда вы играете на инструменте голосом (собственная настройка игры): напойте мелодию, и она прозвучит. Используется, только пока игра слушает. «Выкл.»: игра слышит тишину.",
+    [UI_MENU_MIC_DEFAULT] = "Системный по умолчанию",
     [UI_MENU_PAD_FOLLOW] = "Контроллер, нажатый последним",
     [UI_MENU_PAD_FOLLOW_DESC] = "Если подключено несколько контроллеров, игра читает тот, на котором вы что-то нажали "
                                 "последним; подписи кнопок, вибрация и гироскоп следуют за ним. Выкл.: читается только "
@@ -1996,6 +2002,9 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_UNLIMITED] = "Sem limite (240 FPS)",
     [UI_MENU_BG_MUTE] = "Sem som em segundo plano",
     [UI_MENU_BG_MUTE_DESC] = "Nenhum som enquanto outra janela estiver na frente (depois de Alt+Tab, por exemplo). O som volta quando a janela do jogo ficar na frente de novo.",
+    [UI_MENU_MIC] = "Microfone",
+    [UI_MENU_MIC_DESC] = "O microfone que o jogo ouve quando você toca um instrumento com a voz (opção do próprio jogo): cantarole uma música e ela toca. Ele só é usado enquanto o jogo escuta. Desligado: o jogo ouve silêncio.",
+    [UI_MENU_MIC_DEFAULT] = "Padrão do sistema",
     [UI_MENU_PAD_FOLLOW] = "Usar o último controle pressionado",
     [UI_MENU_PAD_FOLLOW_DESC] = "Com vários controles conectados, o jogo lê aquele em que você pressionou algo por último; os rótulos dos botões, a vibração e o giroscópio o acompanham. Desligado: só o primeiro controle encontrado é lido. Ajuda quando um receptor, o controle virtual da Steam ou uma segunda cópia do mesmo controle aparece mas não envia nada.",
     [UI_MENU_PAD_DRIVER] = "Driver do controle",
@@ -2766,6 +2775,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_UNLIMITED] = "不限制 (240 FPS)",
     [UI_MENU_BG_MUTE] = "后台时静音",
     [UI_MENU_BG_MUTE_DESC] = "其他窗口在前台时不发出声音（例如按 Alt+Tab 之后）。游戏窗口回到前台时声音恢复。",
+    [UI_MENU_MIC] = "麦克风",
+    [UI_MENU_MIC_DESC] = "用声音演奏乐器时游戏听到的麦克风（游戏自带的选项）：哼唱旋律即可演奏。仅在游戏聆听时使用。关闭：游戏只听到静音。",
+    [UI_MENU_MIC_DEFAULT] = "系统默认",
     [UI_MENU_PAD_FOLLOW] = "使用最后按下的手柄",
     [UI_MENU_PAD_FOLLOW_DESC] = "连接了多个手柄时，游戏读取你最后按过按键的那个；按键标识、振动和陀螺仪随之切换。关闭：只读取找到的第一个手柄。适用于接收器、Steam 虚拟手柄或同一手柄的第二个副本出现却不发送任何输入的情况。",
     [UI_MENU_PAD_DRIVER] = "手柄驱动",

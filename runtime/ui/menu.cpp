@@ -46,6 +46,9 @@ extern "C" {
 #include "fs.h"
 #include "input.h"
 #include "input_map.h"
+#ifdef GAME_NS2
+#include "mic.h"
+#endif
 #include "mods.h"
 #include "perfmon.h"
 #include "report.h"
@@ -1539,12 +1542,38 @@ static void tab_game(float scale) {
     opt_end();
 }
 
+#ifdef GAME_NS2
+// The Microphone row: off, the system's default, or one of the PC's recording devices (listed again once a second, so a
+// microphone plugged in while the menu is open shows up). A device named in rekarina.ini but not plugged in now keeps its
+// entry, so opening the menu does not change the setting.
+static void row_microphone(void) {
+    static const char *devs[14];
+    static int ndev;
+    static uint64_t asked;
+    uint64_t now_ns = plat_now_ns();
+    if (!asked || now_ns - asked > 1000000000ull) ndev = mic_device_names(devs, 14), asked = now_ns;
+    const char *values[16], *names[16];
+    int k = 0, cur = -1;
+    values[k] = "off", names[k++] = menu_text(UI_MENU_OFF);
+    values[k] = "default", names[k++] = menu_text(UI_MENU_MIC_DEFAULT);
+    for (int i = 0; i < ndev && k < 15; i++) values[k] = devs[i], names[k++] = devs[i];
+    const char *now = cfg_value("REKARINA_MIC");
+    for (int i = 0; i < k; i++)
+        if (!strcmp(values[i], now)) cur = i;
+    if (cur < 0 && strcmp(now, "none")) values[k] = now, names[k] = now, cur = k++;   // a device not plugged in now
+    opt_choice_list("REKARINA_MIC", UI_MENU_MIC, values, names, k, UI_MENU_MIC_DESC, cur, nullptr);
+}
+#endif
+
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
     opt_slider("REKARINA_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
     static const UiTextId channels[] = {UI_MENU_CHANNELS_AUTO, UI_MENU_CHANNELS_STEREO, UI_MENU_CHANNELS_51};
     opt_choice("REKARINA_AUDIO_CHANNELS", UI_MENU_AUDIO_CHANNELS, channels, 3, UI_MENU_AUDIO_CHANNELS_DESC);
     opt_toggle("REKARINA_BG_MUTE", UI_MENU_BG_MUTE, UI_MENU_BG_MUTE_DESC);
+#ifdef GAME_NS2
+    row_microphone();
+#endif
     opt_end();
 }
 

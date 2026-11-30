@@ -361,6 +361,10 @@
 # 1: no sound while another window is in front (after Alt+Tab, say); it comes back with the game window. Changes while
 # the game runs.
 # bg_mute = 0
+# OoT: the microphone the game hears when its own option to play the instrument by voice is on (humming a song plays
+# it): default (the system's), off (silence), or a recording device's name as the Sound tab's Microphone row lists
+# it. It opens only while the game listens. Changes take effect the next time the game starts to listen.
+# mic = default
 
 [input]
 # Gamepad motion controls (0 = off) and vibration (0 = off).

@@ -271,6 +271,7 @@ typedef enum {
     // Added 2026-11-16 (QoL rows and the description pane's pictures, ui/menu_pictures.cpp)
     UI_MENU_FPS_UNLIMITED,
     UI_MENU_BG_MUTE, UI_MENU_BG_MUTE_DESC,
+    UI_MENU_MIC, UI_MENU_MIC_DESC, UI_MENU_MIC_DEFAULT,   // the Sound tab's Microphone row (mic.c)
     UI_MENU_PAD_FOLLOW, UI_MENU_PAD_FOLLOW_DESC,
     UI_MENU_PAD_DRIVER, UI_MENU_PAD_DRIVER_DESC, UI_MENU_PAD_DRIVER_AUTO, UI_MENU_PAD_DRIVER_COMPAT,
     UI_MENU_CURSOR_HIDE, UI_MENU_CURSOR_HIDE_DESC,
