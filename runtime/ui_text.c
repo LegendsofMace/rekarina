@@ -349,11 +349,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_SCALE] = "Walk scale",
     [UI_MENU_WALK_SCALE_DESC] = "The tilt the keyboard's sticks get while the walk key is held. Half is a walk, the "
                                 "full tilt a run.",
-    [UI_MENU_STICK_DASH] = "Dash on the left stick's press",
+    [UI_MENU_STICK_DASH] = "Dash (sprint) on the left stick's press",
     [UI_MENU_STICK_DASH_DESC] = "The game dashes while its A button is held; a press of A does the action at hand. On: "
                                 "a press of the left stick while it is tilted dashes until the stick comes back to the "
-                                "middle, and the dash key does the same on the keyboard while held. The game's button "
-                                "works as before, also during such a dash.",
+                                "middle or is pressed again, and the dash key does the same on the keyboard while held. "
+                                "The game's button works as before, also during such a dash.",
     [UI_MENU_DASH_KEY] = "Dash key",
     [UI_MENU_DASH_KEY_DESC] = "Held while a direction is held, the hero dashes. Works while dash on the left stick's "
                               "press is on.",
@@ -1038,7 +1038,8 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DASH] = "Рывок нажатием левого стика",
     [UI_MENU_STICK_DASH_DESC] = "В игре рывок идёт, пока удерживается кнопка A, а нажатие A — действие рядом "
                                 "(поговорить, открыть). Вкл.: нажатие левого стика при наклоне даёт рывок, пока стик "
-                                "не вернётся в центр; клавиша рывка делает то же на клавиатуре, пока удерживается. "
+                                "не вернётся в центр или не будет нажат снова; клавиша рывка делает то же на "
+                                "клавиатуре, пока удерживается. "
                                 "Кнопка игры работает как раньше, и во время такого рывка тоже.",
     [UI_MENU_DASH_KEY] = "Клавиша рывка",
     [UI_MENU_DASH_KEY_DESC] = "Удерживайте вместе с направлением: персонаж делает рывок. Работает, когда включён "
@@ -1922,7 +1923,8 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_STICK_DASH] = "Disparada ao apertar o analógico esquerdo",
     [UI_MENU_STICK_DASH_DESC] = "O jogo dispara enquanto o botão A é segurado; um toque em A faz a ação do momento "
                                 "(falar, abrir). Ligado: apertar o analógico esquerdo inclinado dispara até ele voltar "
-                                "ao centro, e a tecla de disparada faz o mesmo no teclado enquanto segurada. O botão "
+                                "ao centro ou ser apertado de novo, e a tecla de disparada faz o mesmo no teclado "
+                                "enquanto segurada. O botão "
                                 "do jogo funciona como antes, também durante essa disparada.",
     [UI_MENU_DASH_KEY] = "Tecla de disparada",
     [UI_MENU_DASH_KEY_DESC] = "Segurada junto com uma direção, o herói dispara. Funciona com a disparada ao apertar o "
@@ -2718,7 +2720,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_WALK_SCALE_DESC] = "按住步行键时键盘摇杆的推动幅度。一半为走路，推满为奔跑。",
     [UI_MENU_STICK_DASH] = "按下左摇杆冲刺",
     [UI_MENU_STICK_DASH_DESC] = "游戏中按住 A 键为冲刺，单按 A 为当前动作（交谈、打开等）。开启后：推动左摇杆时按下它即冲刺，"
-                                "直到摇杆回到中间；键盘上按住冲刺键效果相同。游戏原本的按键照常使用，冲刺途中也一样。",
+                                "直到摇杆回到中间或再次按下；键盘上按住冲刺键效果相同。游戏原本的按键照常使用，冲刺途中也一样。",
     [UI_MENU_DASH_KEY] = "冲刺键",
     [UI_MENU_DASH_KEY_DESC] = "与方向一同按住时，主角冲刺。需开启“按下左摇杆冲刺”。",
     [UI_MENU_OV_SCALE_DOWN] = "双线性（FSR 只能放大）",

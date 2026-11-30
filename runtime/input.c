@@ -453,15 +453,20 @@ static void walk_get(void) {
 
 // ---- dash on an input of its own (REKARINA_STICK_DASH, off by default; REKARINA_DASH_KEY; both live)
 // OoT dashes while its A button is held as the hero moves, and a press of A does the action at hand (the pause menu's
-// controller guide names A "Actions" and "Dash (Hold)"; E on the keyboard). With the option on, a press of the
-// gamepad's left stick while the stick is tilted, or the dash key held while a stick is tilted, holds A for the game:
-// L3 latches until the stick comes back near the middle, the key dashes while held. The press of the stick that starts
-// a dash does not reach the game as its own button. A hold ends no sooner than DASH_MIN_NS after it began, so a quick
-// tap of the key cannot become the game's tap (an action). The button itself keeps working as before: a press or a
-// release of it while a dash holds it lets go of it for DASH_GAP_NS first, so the game sees that press and release of
-// its own. A script's LCLICK counts as the stick's press and its DASH as the key (input scripts drive no physical
-// button). Until 1.2.2 the hold went to B, which does not dash: the hero kept a run's 4.1-4.5 m/s with B held, and
-// 5.0-5.6 m/s with the stick's press or the key on A, at the same height (run dash3, 2026-11-19).
+// controller guide names A "Actions" and "Dash (Hold)"; E on the keyboard), a roll while the hero runs. With the
+// option on, a press of the gamepad's left stick while the stick is tilted, or the dash key held while a stick is
+// tilted, wants a dash: L3 latches until the stick comes back near the middle or the stick is pressed again (a toggle,
+// as the players' L3 sprint mods for other ports have it), the key dashes while held. A press of the stick that starts
+// or ends a dash does not reach the game as its own button. A script's LCLICK counts as the stick's press and its DASH
+// as the key (input scripts drive no physical button).
+// With the patch set dash (recomp/patches-oot-v111.txt, on unless REKARINA_DASH_PATCH=0) no button is held for it:
+// input_dash_wanted says so, and runtime/oot_dash.c puts the game's dash input into the hero's flags at the game's own
+// dash tests. Holding A had made every such dash begin with the roll of A's press (players' reports, 2026-11-21).
+// Without the set (a build without it, the set switched off) A is held for the game as before: a hold ends no sooner
+// than DASH_MIN_NS after it began, so a quick tap of the key cannot become the game's tap (an action), and a press or
+// a release of the button itself while a dash holds it lets go of it for DASH_GAP_NS first, so the game sees that
+// press and release of its own. Until 1.2.2 the hold went to B, which does not dash: the hero kept a run's 4.1-4.5 m/s
+// with B held, and 5.0-5.6 m/s with the stick's press or the key on A, at the same height (run dash3, 2026-11-19).
 #define DASH_BUTTON B_A
 #define DASH_TILT_ON 16384           // a press of the stick counts while the stick is past half way
 #define DASH_TILT_OFF 8192           // a latched dash ends when the stick comes back under a quarter
@@ -470,6 +475,16 @@ static void walk_get(void) {
 #define SCRIPT_DASH_BIT 62           // a script's DASH, carried in the buttons word until dash_apply takes it out
 static int dash_opt, dash_key = KEY_NONE;
 static unsigned dash_seen = ~0u;
+static int dash_wanted;   // the set dash's input (input_dash_wanted), written by dash_apply only
+
+int input_dash_wanted(void) { return __atomic_load_n(&dash_wanted, __ATOMIC_RELAXED); }
+
+// 1 while the patch set dash runs (its sites call runtime/oot_dash.c): the dash needs no button then.
+static int dash_by_patch(void) {
+    static int set = -2;
+    if (set == -2) set = rt_patch_set("dash");
+    return rt_patch_enabled(set);
+}
 
 static void dash_get(void) {
     unsigned ver = cfg_version();
@@ -488,22 +503,42 @@ static void dash_get(void) {
     dash_opt = on, dash_key = key;
 }
 
-// Under lock, after every source of input is merged: the dash's hold of DASH_BUTTON in *b. l3: the gamepad's left stick
-// pressed (or a script's LCLICK); key: the dash key (or a script's DASH) held; sl: the left stick as the game gets it.
+// Under lock, after every source of input is merged: the dash, as input_dash_wanted with the set dash, else as the
+// hold of DASH_BUTTON in *b. l3: the gamepad's left stick pressed (or a script's LCLICK); key: the dash key (or a
+// script's DASH) held; sl: the left stick as the game gets it.
 static void dash_apply(uint64_t *b, const int32_t sl[2], int l3, int key) {
-    static int latched, l3_was, real_was, holding, told;
+    static int latched, l3_was, l3_ours, real_was, holding, told, wanted_was, stopped;
     static uint64_t since, gap_until;
     if (!dash_opt) {
-        latched = holding = 0;
+        latched = holding = wanted_was = l3_ours = 0;
+        __atomic_store_n(&dash_wanted, 0, __ATOMIC_RELAXED);
         return;
     }
     uint64_t now = plat_now_ns();
     int32_t m = abs(sl[0]) > abs(sl[1]) ? abs(sl[0]) : abs(sl[1]);
-    if (l3 && !l3_was && m >= DASH_TILT_ON) latched = 1;   // a press while tilted: a dash until the stick comes back
+    if (l3 && !l3_was) {
+        if (latched) latched = 0, l3_ours = 1, stopped = 1;   // a second press: the dash ends, the hero runs on
+        else if (m >= DASH_TILT_ON) latched = 1, l3_ours = 1;  // a press while tilted: a dash until the stick comes back
+    }
     l3_was = l3;
+    if (!l3) l3_ours = 0;
     if (m < DASH_TILT_OFF) latched = 0;
-    if (latched && l3) *b &= ~(1ull << B_STICK_L);   // the press that dashes is not the game's stick press
+    if (l3_ours) *b &= ~(1ull << B_STICK_L);   // a press that starts or ends a dash is not the game's stick press
+    if (stopped) {
+        stopped = 0;
+        if (told++ < 8) rt_log("input: dash: a second press of the left stick ended it");
+    }
     int want = latched || (key && m >= DASH_TILT_OFF);
+    if (dash_by_patch()) {
+        // the settings menu holds the game's input back (input_menu): so does the dash
+        int give = want && !menu_is_open();
+        __atomic_store_n(&dash_wanted, give, __ATOMIC_RELAXED);
+        if (give && !wanted_was && told++ < 8)
+            rt_log("input: dash: %s wants the dash (set dash: no button held)", latched ? "the left stick's press" : "the dash key");
+        wanted_was = give, holding = 0;
+        return;
+    }
+    __atomic_store_n(&dash_wanted, 0, __ATOMIC_RELAXED);
     int real = (int)(*b >> DASH_BUTTON & 1);
     if (want && !holding) {
         holding = 1, since = now, gap_until = 0;

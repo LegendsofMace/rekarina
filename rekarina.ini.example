@@ -453,9 +453,10 @@
 # reads as a partial tilt only.
 # walk_key = lshift
 # walk_scale = 0.51
-# OoT dashes while its button is held and jumps when it is pressed. 1: a press of the gamepad's left stick while it is
-# tilted dashes until the stick comes back near the middle, and dash_key held with a direction dashes, both without a
-# jump first; the game's button works as before. Off by default. The Controls tab sets both.
+# OoT dashes while its button is held, and the press that begins the hold rolls. 1: a press of the gamepad's left
+# stick while it is tilted dashes until the stick comes back near the middle, and dash_key held with a direction
+# dashes, both at once, without a roll first; the game's button works as before. Off by default. The Controls tab
+# sets both.
 # stick_dash = 0
 # dash_key = v
 # Write the input of this run to a file that replays as a script (docs/controls.md, "Scripted input"). Default: off.

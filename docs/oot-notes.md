@@ -4395,6 +4395,26 @@ Checked in the game: the setup's own prompts tool drew the button pictures with 
 under the keyboard prompts at 1440p and 1080p shows Back with the arrow key in place of the tiny SHIFT, the key as
 large as the other keys; Sort (the mouse) and Select (A D) are the same pictures as before.
 
+## 2026-11-21: the dash without the roll (set `dash`)
+
+A player reported that the dash on the left stick's press still rolled first. The dash on its own input held the
+game's A button (`runtime/input.c` dash_apply), and the game's own dash is A held: the press that begins the hold is
+also A's action, a roll while the hero runs, so every such dash began with a roll. The hero dashes while his input
+flags (the 64-bit word at `*(hero +0x50)`) hold bit 4. Two places read it (checked in the lifted C and in main's
+words): the hero's movement update (`main+0x4aaa80`) loads the flags at `main+0x4ae798` and tests bit 20 of `+0x2c`
+(a dash under way: the keep test at `main+0x4afa90`, bit 4 again) and then bit 4 (the start at `main+0x4aed50`, only
+from state id 1, the walk); the stance and camera update (`main+0xc025d0`) loads their low byte at `main+0xc07f3c`
+and tests bit 4 next. The set `dash` (REKARINA_DASH_PATCH, on) keeps both loads and calls `runtime/oot_dash.c` after
+them, which ORs bit 4 into the loaded register while dash_apply wants a dash (`input_dash_wanted`), for the hero the
+player controls (the class's vtable `main+0x4b4dfc0`, and the actor manager's player object at `+0x470` names the same
+actor). No button is held and no memory is written: the dash starts from the walk at once, and A stays the game's.
+The host functions are on the patch page at `+0xe40` and `+0xe30` (upstream: `+0xd70` and `+0xd60`, which the
+tracked models hold in this tree); the set is the last in the file, so the existing
+sets keep their numbers and only the two functions' chunks change. A new set changes the patch file's code, so an
+update with it makes the setup translate the game code again (the lift step). `REKARINA_DASH_LOG=1` logs the hero's
+flags, dash, state id and the given input at each change (`DASHLOG`), for a run with A held beside one with the
+stick's press.
+
 ## 2026-11-22: leaf shadows boiling on a lit ledge while the hero strafes (`shadow_scale = auto`)
 
 The report: on the lit rock face below a wooden fence, the fern shadows shimmer in bands when the hero strafes left and

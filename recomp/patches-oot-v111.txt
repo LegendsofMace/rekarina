@@ -511,3 +511,22 @@ set voiceopt REKARINA_VOICE_OPT 1
 # previous update. What the game does here is from the Longshot project (PR #970, GPL-3.0, read for what the game does;
 # the runtime implementation is our own).
 site voiceopt main a7ca98 940001ca 95109086   # bl main+0xa7d1c0 -> bl page+0xcb0
+
+set dash REKARINA_DASH_PATCH 1
+
+# The dash on an input of its own (runtime/input.c dash_apply, the host halves in runtime/oot_dash.c). The hero dashes
+# while his input flags, the 64-bit word at *(hero +0x50), hold bit 4. The game's own dash is its A button held, and
+# the press that begins the hold is also the button's action, a roll while the hero runs: a dash made by holding A for
+# the player began with a roll. The hero's movement update (main+0x4aaa80, the hero in x19) loads the flags at
+# main+0x4ae798 into x10 (after ldr x10, [x19, #0x50] and ldr w9, [x19, #0x2c]); right after, bit 20 of w9, a dash
+# under way, sends it to the keep test at main+0x4afa90, which reads bit 4 of x10 again, and otherwise bit 4 of x10
+# starts a dash at main+0x4aed50 when the hero's state id ([[[[hero +0x18] +0x270] +0x188] +0x1c0] +0x28, or +0x4c
+# when that reads 0x11a) is 1, the walk. The stance and camera update (main+0xc025d0, the hero in x19) loads the flags'
+# low byte at main+0xc07f3c into w8 and tests bit 4 in the next instruction. Each site keeps its load and calls the
+# patch page after it (+0xe40, +0xe30; upstream has +0xd70 and +0xd60, which the tracked models hold here), where the
+# host ORs bit 4 into the loaded register while the player's dash input wants a dash, for the hero the player controls:
+# the game's own dash runs and no press of a button reaches the game. Nothing is written to memory, so every other
+# reader of the flags sees the game's own. Both functions saved x30 in their prologue and call others before and after
+# the sites. REKARINA_DASH_PATCH=0 holds A as before.
+site dash main 4ae798 f940014a f940014a 9527c9aa   # ldr x10, [x10] -> the same; bl page+0xe40
+site dash main c07f3c 39400108 39400108 950a63bd   # ldrb w8, [x8] -> the same; bl page+0xe30

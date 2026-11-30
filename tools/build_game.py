@@ -209,8 +209,9 @@ LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-luser32', '-lgdi32', '-ldwmapi', '-li
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c and ov_zstd.c
 # the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
-# functions sit on it). mouse_direct.c, oot_fps.c and wide_ui.c also register host callbacks relative to that page.
-INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'oot_fps.c', 'wide_ui.c'}
+# functions sit on it). mouse_direct.c, oot_fps.c, wide_ui.c and oot_dash.c also register host callbacks relative to that
+# page.
+INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'oot_fps.c', 'wide_ui.c', 'oot_dash.c'}
 LIB_NAME = 'librekarina.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/rekarina.rc: the manifest of rekarina.exe
