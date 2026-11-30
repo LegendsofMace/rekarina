@@ -63,7 +63,7 @@ its notice is kept in `THIRD_PARTY_NOTICES.md`.
   - `python tools/check_platform.py` and `python tools/check_content.py --staged`
   - `build\oot\rekarina.exe --selftest`, `--probe-cfg`, `--probe-color`
   - `python -m installer.launcher_test` for launcher/updater changes
-  - Fork C unit checks (`tests/hdr_splice_check.c`, `tests/scene_motion_projection_check.c`, `tests/skin_pair_check.c`, `tests/tracked_model_cpu_check.c`) when touching those modules; `tests/dof_unsnap_check.c` on DOF first-pass modules from a shader cache (`*.spv` paths, kept outside the repository) after changing `runtime/dof_unsnap.h`
+  - Fork C unit checks (`tests/hdr_splice_check.c`, `tests/scene_motion_projection_check.c`, `tests/skin_pair_check.c`, `tests/tracked_model_cpu_check.c`) when touching those modules
   - Every lifter change passes the differential tests against Unicorn ([docs/building.md](docs/building.md), "Checks"). After changing `recomp/jumptables.py`, `tests\jumptables_check.py` reports 0 disagreements on 1.2.1 and 1.4.3.
 - `recomp/layout.py` alone decides module bases.
 - Graphics bugs: [docs/maxwell.md](docs/maxwell.md) lists the Maxwell behaviour the Vulkan path must match and the TotK bugs other ports fixed.
