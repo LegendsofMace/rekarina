@@ -60,6 +60,12 @@ uint32_t plat_spin_count(uint32_t ref);
 // the process's other threads on the rest. Returns the core's index, or -1 where the system has no such placement
 // (one core, or no CPU sets).
 int plat_thread_own_core(void);
+// On a processor with slower cores (platform.h plat_cpu_fast): 1 when the calling thread runs on one of them now, 0 on
+// a fast one; -1 where it cannot tell (one kind of core, no way to ask). REKARINA_CPU_SLOW fakes the slow ones as well.
+int plat_thread_on_slow_core(void);
+// The calling thread keeps to the fastest cores from now on (Windows: its selected CPU sets; the process's other
+// threads go on as before). 1 when placed, 0 where there is nothing to do or no way.
+int plat_thread_fast_cores(void);
 int plat_process_affinity(uint64_t mask);   // every thread of the process to the processors in mask; 1 on success
 
 // Interrupting a thread (kernel.c's asynchronous preemption). A thread makes its own handle; another thread stops it
@@ -274,6 +280,17 @@ int plat_mem_unback(uint64_t addr, uint64_t n, int (*release)(void *ctx), void *
 // Linux: driver-backed pages opened by whole runs and closings that failed, both at the process's limit of memory
 // mappings (linux.c bk_open_wide). Not on Windows.
 void plat_mem_map_limit_events(uint64_t *wide_opens, uint64_t *close_fails);
+// Linux: the write watch of driver-backed pages since the last call (linux.c, "Hot blocks" and the ds_ counters): write
+// faults and the time in their handler, closing protections and the pages they closed, resets' scans and their time,
+// pages reported while kept open, pages that turned hot; and the settings. Not on Windows.
+typedef struct {
+    uint64_t faults, fault_ns, closes, closed_pages, scans, scan_ns, kept_pages, heated_pages;
+    int hot_after, hot_keep, block_pages;
+} PlatDirtyStats;
+void plat_mem_dirty_stats(PlatDirtyStats *s);
+// Linux: a driver-backed page reported written at `after` resets in a row stays open and reported written for `keep`
+// checks (0 after: every reset closes what it reports, as before 2.0.5-rc.8). Not on Windows.
+void plat_mem_dirty_hot(int after, int keep);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));

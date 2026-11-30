@@ -2243,8 +2243,23 @@ static void park_pressure(uint64_t used, uint64_t budget) {
 
 // e was just made for t and nothing has used its image yet (entry_of, tex_lock held). 1: e holds its texels now.
 static int adopt_released(Tex *e, const tex_t *t) {
+    // REKARINA_TEX_ADOPT: 1 on, 0 off; unset: on under Windows, off under Linux. A ROG Ally X under Linux (Bazzite,
+    // RADV, driver memory, 2.0.3 to 2.0.5-rc.5; Sean, 2026-11-30) had whole buildings and other textures turn black
+    // after loading screens and the moment night began, in most places, until a restart; with REKARINA_TEX_ADOPT=0 none
+    // went black over several nights and loads. An adopted image is right only while the storage still holds the
+    // bytes it was hashed from or a later write is seen (e->wgen): under Linux the writes are told by other means (the
+    // platform's dirty bits under driver memory, page protection under shadow storage), and a texture filled after
+    // its hash kept the image it adopted. Our Windows tours of 13 loads with adoption on and off showed no difference,
+    // so Windows keeps it (up to 1.6 GiB a session not uploaded again).
     static int on = -1;
-    if (on < 0) { const char *v = cfg_env("REKARINA_TEX_ADOPT"); on = !v || *v != '0'; }
+    if (on < 0) {
+        const char *v = cfg_env("REKARINA_TEX_ADOPT");
+#ifdef _WIN32
+        on = !v || *v != '0';
+#else
+        on = v && *v == '1';
+#endif
+    }
     e->has_chash = 0;
     if (!on || !e->pub.mirrored || e->pub.gpu_owned || !e->alloc || e->bound_to || !t->mem || t->L.size < 4096) return 0;
     VkMemGen gen;

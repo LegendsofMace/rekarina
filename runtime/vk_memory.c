@@ -1516,6 +1516,9 @@ static void dirty_frame(uint64_t frame);
 static void mirror_log(uint64_t frame);
 static void snap_log(uint64_t frame, double frames);   // vk_mem_mirror_prologue section
 static void shadow_log(uint64_t frame);
+#ifndef _WIN32
+static void dirty_log(uint64_t frame);
+#endif
 static int dead_pending(void);
 
 static void vram_log(uint64_t frame);
@@ -1537,6 +1540,9 @@ void vk_mem_census(uint64_t frame) {
     if (every < 0) { const char *e = cfg_get("REKARINA_VRAM_LOG_EVERY"); every = e && atoi(e) >= 60 ? atoi(e) : 600; }
     if ((rt_trace & RT_TRACE_PERF) && frame % (uint64_t)every == 0) vram_log(frame);
     if (frame % 600 == 0) mem_result_log(frame);   // REKARINA_RESULT_WATCH
+#ifndef _WIN32
+    if (driver_mem && frame % 600 == 0) dirty_log(frame);
+#endif
     if ((rt_trace & RT_TRACE_PERF) && !vk_mirror_on) dirty_frame(frame);
     if ((rt_trace & RT_TRACE_PERF) ? frame % 60 == 0 : frame == 600 || frame == 1800)
         mirror_log(frame), shadow_log(frame);   // mirror_log also logs the write-watch line
@@ -3692,12 +3698,14 @@ static void guest_memory_log(void) {
 // a tester's forest walk): 78.3 fps against 54.7 under shadow storage, 47 frames over 25 ms against 931, 4,536 pools
 // backed and none refused, the early results on again (shadow storage needs them off: vk_sync.c vk_sync_results_on),
 // and the frames that alternated brighter and darker under shadow storage gone (steps of more than two levels between
-// neighbouring frames of the clip: 15 against 300 to 369). AMD and Intel keep shadow storage until it is played there;
-// the Steam Deck and handheld device profiles ask for driver memory (cfg.c DECK and HANDHELD: played on both).
+// neighbouring frames of the clip: 15 against 300 to 369). AMD under Mesa (RADV) takes it too: the Steam Deck and the
+// handheld profiles had asked for it (cfg.c DECK and HANDHELD: played on both), and a desktop RX 9070 XT (CachyOS,
+// Mesa, 2.0.4, Ashdeuzo, 2026-11-30) went from 14 fps with the trees' lights flickering under shadow storage to 41 with
+// linux_guest_memory = driver. Intel keeps shadow storage until it is played there.
 void vk_mem_driver_memory(int placed) {
     const char *want = cfg_get("REKARINA_LINUX_GUEST_MEMORY");
     const char *sh = cfg_get("REKARINA_SHADOW");
-    int automatic = (!want || !*want || !strcmp(want, "auto")) && hw_pol.nvidia;
+    int automatic = (!want || !*want || !strcmp(want, "auto")) && (hw_pol.nvidia || (hw_pol.amd && hw_pol.mesa));
     driver_mem = placed && ((want && !strcmp(want, "driver")) || automatic) && !(sh && *sh && strcmp(sh, "0"));
     if (driver_mem) shadow_on = 0;
     // No frozen regions with driver memory (REKARINA_FREEZE_IDLE sets them anyway). A driver-backed page's write watch is
@@ -3710,6 +3718,32 @@ void vk_mem_driver_memory(int placed) {
         freeze_idle = 0;
         rt_log("mem: no frozen regions with driver memory (REKARINA_FREEZE_IDLE=<submissions> freezes anyway)");
     }
+    // Hot blocks (platform linux.c): a page written between every check of it for REKARINA_DIRTY_HOT checks in a row
+    // (default 3; 0 off) stays open and counts as written for the next 60, instead of a fault and two protections each
+    // time. vk_mem_census logs what the write watch cost.
+    if (driver_mem) {
+        const char *h = cfg_get("REKARINA_DIRTY_HOT");
+        int after = h && *h ? atoi(h) : 3;
+        plat_mem_dirty_hot(after, 60);
+        if (after > 0) rt_log("mem: driver memory: pages written between every check stay open after %d checks in a row, "
+                              "60 checks at a time (REKARINA_DIRTY_HOT, 0 off)", after);
+        else rt_log("mem: driver memory: every check closes what it reports (REKARINA_DIRTY_HOT=0)");
+    }
+}
+
+// What the write watch of driver-backed pages cost since the last line, per frame (platform linux.c ds_ counters).
+static void dirty_log(uint64_t frame) {
+    static uint64_t last;
+    PlatDirtyStats s;
+    plat_mem_dirty_stats(&s);
+    double f = frame > last ? (double)(frame - last) : 1.0;
+    last = frame;
+    rt_log("mem: driver memory write watch, frames %.0f to %llu, per frame: %.1f write faults (%.3f ms in the handler), "
+           "%.1f resets taking %.3f ms with %.1f closings of %.1f pages, %.1f pages reported while kept open, %.2f turned "
+           "hot (blocks of %d pages; hot after %d, kept %d)",
+           (double)frame - f, (unsigned long long)frame, s.faults / f, s.fault_ns / f / 1e6, s.scans / f,
+           s.scan_ns / f / 1e6, s.closes / f, s.closed_pages / f, s.kept_pages / f, s.heated_pages / f, s.block_pages,
+           s.hot_after, s.hot_keep);
 }
 #endif
 

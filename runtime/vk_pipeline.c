@@ -2974,6 +2974,19 @@ static VkPipeline compute_create_v(const GfxShader *cs, const Layout *l, int pas
     }
     VkPipeline pipe = VK_NULL_HANDLE;
     if (pipestats_on()) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
+    {   // REKARINA_MESH_EMU_OPT=0 (a test, off by default): the mesh emulation's kernels without the driver's optimizer.
+        // The game shades its plants with EQUAL against a depth pass drawn by another mesh shader; the two compute the
+        // position with the same operations, which the translation keeps in order, so where the optimizer reorders them
+        // in one kernel and not the other (AMD's compilers: vk_exec_draw.c mesh_emu_depth_relax) both compute it as
+        // written without it, bit for bit, and EQUAL holds with no tolerance. Slower kernels, and an unoptimized task
+        // program once ran long enough on RADV to reset the GPU (mesh_noopt): for the testers' A/B first.
+        static int noopt = -1;
+        if (noopt < 0) {
+            noopt = !rt_knob("MESH_EMU_OPT", "1");
+            if (noopt) rt_log("vk_pipeline: the mesh emulation's kernels are built without the driver's optimizer (REKARINA_MESH_EMU_OPT=0)");
+        }
+        if (emu && noopt) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    }
     if (vk_create_compute(P.device, build_cache(), &ci, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     build_cache_give();
     { const GfxShader *ps[1] = {cs}; VkShaderStageFlags pst[1] = {VK_SHADER_STAGE_COMPUTE_BIT}; pipestats_log(pipe, ps, pst, 1); }
@@ -5777,6 +5790,7 @@ enum { DY_CULL, DY_FF, DY_TOPO, DY_DT, DY_DW, DY_DOP, DY_ST, DY_SOPF, DY_SOPB, D
 // A pipeline with this state static was bound (vk_exec_draw.c mesh_emulate): the next draw sets every dynamic state.
 void vk_pipeline_dynamic_forget(void) { DS.have = 0; }
 
+_Thread_local int vk_pipeline_emu_relax;   // vk_exec_draw.c mesh_emulate: an emulated draw's EQUAL depth test, relaxed
 void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
     if (!ensure_init()) return;
     static int shadow = -1;
@@ -5808,6 +5822,7 @@ void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
         if (alt < 0) alt = cfg_env("REKARINA_DEPTH_EQ_ALT") != NULL;
         int eq_now = eq && (!alt || (__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) & 1));
         if (op == VK_COMPARE_OP_EQUAL && eq_now) op = eq == 1 ? VK_COMPARE_OP_LESS_OR_EQUAL : eq == 2 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_ALWAYS;
+        if (op == VK_COMPARE_OP_EQUAL && vk_pipeline_emu_relax) op = VK_COMPARE_OP_LESS_OR_EQUAL;   // (with its bias, below)
         static int probe = -1;   // DEBUG-PROBE (vk_exec_xfer.c copy_t2t): EQUAL draws write their own depth, nearest first
         if (probe < 0) probe = cfg_env("REKARINA_DEPTH_PROBE") != NULL;
         if (probe && op == VK_COMPARE_OP_EQUAL) op = VK_COMPARE_OP_LESS, dw = VK_TRUE;
@@ -5830,7 +5845,7 @@ void vk_pipeline_set_dynamic(VkCommandBuffer cb, const VkPipeState *s) {
     }
     // NVN_POLYGON_OFFSET_ENABLE_* bit of the polygon mode in use: point 1, line 2, fill 4
     unsigned mode = pl->mode <= NVN_POLYGON_MODE_FILL ? pl->mode : NVN_POLYGON_MODE_FILL;
-    VkBool32 dbe = (pl->offset_en >> mode & 1) != 0, rd = s->raster_discard != 0, pr = s->prim_restart != 0;
+    VkBool32 dbe = (pl->offset_en >> mode & 1) != 0 || vk_pipeline_emu_relax, rd = s->raster_discard != 0, pr = s->prim_restart != 0;
     if (DY_NEW(DY_DBE, dbe, dbe)) vkCmdSetDepthBiasEnable(cb, dbe);
     if (DY_NEW(DY_RD, rd, rd)) vkCmdSetRasterizerDiscardEnable(cb, rd);
     if (DY_NEW(DY_PR, pr, pr)) vkCmdSetPrimitiveRestartEnable(cb, pr);

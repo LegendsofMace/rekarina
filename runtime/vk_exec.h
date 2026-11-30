@@ -181,6 +181,11 @@ void vk_exec_oq_worker_close(VkExec *ex);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(void);
+// vk_exec.c: render pass instances ended so far (vk_exec_pass_end), on the replay thread.
+extern uint64_t vk_exec_pass_ends;
+// vk_exec_draw.c: the command buffers that hold the kernels of a batch of emulated mesh draws get their last barriers
+// and are ended (REKARINA_MESH_EMU_BATCH); vk_exec_par_join calls it, so before every part is submitted.
+void vk_exec_draw_emu_seal(void);
 // vk_exec_draw.c: the vertex and fragment shader of the last draw recorded into this command buffer (NULL: none yet).
 void vk_exec_draw_shaders(const GfxShader **vs, const GfxShader **fs);
 VkBuffer vk_exec_inline_buffer(VkDeviceSize size);

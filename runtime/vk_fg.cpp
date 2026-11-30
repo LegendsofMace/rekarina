@@ -36,6 +36,7 @@ extern "C" {
 #include "vk_dlaa.h"
 #include "vk_ffx.h"
 #include "vk_fg.h"
+#include "hw_policy.h"
 #include "ui/menu.h"
 }
 
@@ -47,6 +48,9 @@ struct {
     int instead = 0;             // running in place of DLSS Frame Generation (vk_fg_take_over)
     const char *why = nullptr;   // why it is not running although asked, for the menu's row (vk_fg_off_why)
     VkQueue present = VK_NULL_HANDLE, acquire = VK_NULL_HANDLE;
+    uint32_t present_family = 0;   // the present queue's family: the graphics one, or the compute-only one (vk_fg_present_compute)
+    VkQueue async = VK_NULL_HANDLE;   // the async compute queue of the generation work (vk_fg_async_wanted), or none
+    uint32_t async_family = 0;
     ffxContext sc = nullptr;   // the swapchain context
     VkSwapchainKHR handle = VK_NULL_HANDLE;   // AMD's swapchain, the window's while it exists (vk_fg_swapchain)
     int remake_failed = 0;     // its re-creations that failed in a row
@@ -304,6 +308,10 @@ extern "C" int vk_fg_instead(void) { return F.instead; }
 // (the FidelityFX loader with its frame generation library, or the single library of an older install); else NULL
 // and why. It runs on any card with the device features the game needs anyway.
 extern "C" int vk_fg_offered(const char **why) {
+#ifndef _WIN32
+    *why = "AMD frame generation runs on Windows only";   // its libraries are Windows ones (vk_ffx.cpp vk_ffx_load)
+    return 0;
+#endif
     static int ok = -1;   // the files do not change while the game runs: looked at once
     if (ok < 0) {
         char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 64];
@@ -324,7 +332,37 @@ extern "C" int vk_fg_offered(const char **why) {
     return ok;
 }
 
-extern "C" void vk_fg_queues(VkQueue present, VkQueue acquire) { F.present = present, F.acquire = acquire; }
+extern "C" void vk_fg_queues(VkQueue present, uint32_t present_family, VkQueue acquire, VkQueue async, uint32_t async_family) {
+    F.present = present, F.present_family = present_family, F.acquire = acquire;
+    F.async = async, F.async_family = async_family;
+}
+
+// REKARINA_FG_ASYNC=1 (a test, off by default): the generation work runs on a compute queue of its own
+// (allowAsyncWorkloads) instead of beside the game's frames. The PresentMon capture of an RX 9070 XT showed the generated
+// frame presented 0.7-0.9 ms before the real one, then a gap of 13-14 ms, with the present queue on the graphics family
+// (2.0.5-rc.5) and on the compute-only one (rc.6) alike: if the generated frame is ready late, behind the next frame's
+// work, the swapchain can only present it right before the real one.
+extern "C" int vk_fg_async_wanted(void) { return rt_knob("FG_ASYNC", "0"); }
+
+// The queue AMD's swapchain presents on (REKARINA_FG_PRESENT_QUEUE = auto | compute | graphics). It presents the
+// generated frame and, half a frame later, the real one from a queue of its own. A second queue of the graphics family
+// runs beside the game's on NVIDIA, but on a Radeon the graphics queues share one hardware ring: the generated frame's
+// present waited behind the next frame's drawing and went out with the real one. PresentMon on an RX 9070 XT (2.0.5-rc.5,
+// 280 Hz, FSR 4 frame generation, hazenkun, 2026-11-30): half the intervals between presents under 2 ms (0.7 typical),
+// the rest 13-14 ms, 1221 of 1296 alternating short and long: the counter doubled and the motion stayed at the game's
+// rate. AMD's samples present from a compute queue, which runs beside the graphics ring. auto: compute on AMD's cards
+// under Windows when the compute-only family can present to the window; graphics elsewhere, as before.
+extern "C" int vk_fg_present_compute(int presentable) {
+    const char *e = cfg_get("REKARINA_FG_PRESENT_QUEUE");
+    int want = e && !strcmp(e, "compute") ? 1 : e && !strcmp(e, "graphics") ? 0 :
+#ifdef _WIN32
+                                                                          hw_pol.amd;
+#else
+                                                                          0;
+#endif
+    if (want && !presentable) rt_log("fg: the compute-only queue family cannot present to the window: frame generation presents on a graphics queue");
+    return want && presentable;
+}
 
 extern "C" int vk_fg_active(void) { return F.handle != VK_NULL_HANDLE && !F.failed; }
 
@@ -396,8 +434,8 @@ extern "C" VkResult vk_fg_create_swapchain(const VkSwapchainCreateInfoKHR *ci, V
     d.createInfo = *ci;
     d.createInfo.oldSwapchain = VK_NULL_HANDLE;
     d.gameQueue = {c->gfx_queue, c->gfx_family, submit_game};
-    d.asyncComputeQueue = {VK_NULL_HANDLE, c->gfx_family, nullptr};
-    d.presentQueue = {F.present, c->gfx_family, nullptr};
+    d.asyncComputeQueue = {F.async, F.async ? F.async_family : c->gfx_family, nullptr};
+    d.presentQueue = {F.present, F.present_family, nullptr};
     d.imageAcquireQueue = {F.acquire, c->gfx_family, nullptr};
     // FSR SDK 2: the version of the API this structure is; without it the swapchain is the SDK 1 one
     ffxCreateContextDescFrameGenerationSwapChainVersionVK api = {};
@@ -519,7 +557,12 @@ extern "C" void vk_fg_frame(VkCommandBuffer cb, VkSwapchainKHR sc, VkFormat fmt,
     cfg.frameGenerationCallbackUserContext = &F.fg;
     if (cap_on()) cfg.presentCallback = present_cb;   // DEBUG-FGCAPTURE
     cfg.frameGenerationEnabled = on != 0;
-    cfg.allowAsyncWorkloads = false;
+    cfg.allowAsyncWorkloads = F.async != VK_NULL_HANDLE;
+    {   // REKARINA_FG_PACING_LINES=1 (a test): AMD's pacing lines drawn on the generated frames
+        static int lines = -1;
+        if (lines < 0) lines = rt_knob("FG_PACING_LINES", "0");
+        if (lines) cfg.flags |= FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_PACING_LINES;
+    }
     // the picture's rectangle: with black bars beside or below it (a window of another shape) a generation over the
     // whole swapchain warped the picture's edges into the bars
     cfg.generationRect = pic && pic[2] > 0 && pic[3] > 0 ? FfxApiRect2D{pic[0], pic[1], pic[2], pic[3]}

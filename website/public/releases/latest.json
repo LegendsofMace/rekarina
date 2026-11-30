@@ -1,29 +1,29 @@
 {
- "tag_name": "v2.0.4",
- "name": "Rekarina 2.0.4",
+ "tag_name": "v2.0.5",
+ "name": "Rekarina 2.0.5",
  "html_url": "https://rekarina.dev/",
- "body": "## Rekarina 2.0.4: button prompts on open screens, Intel Arc grass, mods with code patches\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay.\n- From 2.0.3 it's quick. From 2.0.0 to 2.0.2 the update also translates the game's code to C again and builds it (a few minutes), and from 1.2.10 it translates every shader again too, once.\n\nNew\n- Button prompts follow the device you pick up on screens that are already open: switch between keyboard and gamepad (or to another pad) with the pause screen open, and its tabs, its guide and the action hint show the new buttons at once, without closing and opening it again.\n\nFixed\n- Intel Arc: the grass, leaves and rocks that came out in one flat colour have their textures again. They now go through the same safe path as on Radeon RX 6000 (thanks DFTrucker).\n- A mod with a code patch Rekarina can't apply, like a translation that also patches the game's code, was switched off whole in 2.0. Its text, fonts and other files load again and only the code patch is left out, as in 1.2.10 (thanks AWR.zin).\n\nFor testers\n- Radeon RX 6600 to 6950, Steam Deck and Intel Arc: a faster way to draw the grass and plants on that safe path, off until it's confirmed on your cards. To try it, put a test.bat in the game folder with these two lines and start the game with it:\n  set \"REKARINA_MESH_EMU_BARRIER=narrow\"\n  Rekarina.exe\n  Then tell us the frame rate in the forest and in the field with and without it, and whether anything flickers. On Linux or a Deck, add the line mesh_emu_barrier = narrow to rekarina.ini in the game folder instead.\n- The log now says what the shadow memory holds, for the slowdown in the desert that grew it to 4 GB once (thanks Pazuzu).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+ "body": "## Rekarina 2.0.5: much faster Linux, faster plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay.\n- From 2.0.3 or 2.0.4 the game is built again (a few minutes). From 2.0.0 to 2.0.2 the update also translates the game's code to C again, and from 1.2.10 it translates every shader again too, once.\n- Linux and Steam Deck: the launcher of 2.0.4 can't install a new version itself, so take the 2.0.5 AppImage once from the front page or from https://dl.rekarina.dev/releases/2.0.5/Rekarina-2.0.5-x86_64.AppImage and start it (your game folder, saves and settings stay). From 2.0.5 on the launcher updates its AppImage itself. The first build compiles the game in full once, a bit longer than usual.\n\nFaster\n- Linux and Steam Deck: the game's own code is now compiled with the same execution profile the Windows build uses. Linux builds never had it; on Windows it raised the frame rate 20-30% where the processor sets it.\n- Linux with an AMD card: the game's memory comes straight from the graphics driver, as it already did on the Steam Deck, instead of a copy synced both ways every frame. An RX 6800 went from about 35 to 80-90 fps in the Market (thanks MozkoMor), an RX 9070 XT from 14 to 41 in the forest (thanks Ashdeuzo), and the flickering lights in the trees are gone with it. linux_guest_memory = shadow under [performance] brings back the old way.\n- Radeon RX 7000 / 9000 no longer prepare most shaders again at every start (thanks RunicBear).\n\nFixed\n- Plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck: plants the game had culled or swapped for another level of detail were drawn anyway, and whole leaves of some plants flashed white (thanks MozkoMor, Jin and the_artspear). Small bits of grass can still flash on some of these cards; that one is still open.\n- Linux: buildings and other textures could turn black after loading screens or when night began, until a restart (thanks Sean).\n- Linux: the upscaler offered AMD FSR 3, which AMD ships for Windows only, so turning upscaling on did nothing. Linux offers FSR 1 in its place, and the frame generation row says AMD's runs on Windows only (thanks Ashdeuzo).\n- Linux: the launcher updates its AppImage itself, and the Versions page installs from it (thanks MozkoMor).\n- With FSR 1 and nothing to scale, the picture's history was reset every frame, frame generation's too (thanks Roze).\n- The full overlay's GPU load now reads the driver's own number, the one RTSS shows; on some laptops it showed half (thanks Laxander).\n\nAlso in it\n- Radeon RX 5000 / 6000, Intel Arc and the Steam Deck draw grass and plants through our own path, and each such plant stops the frame's drawing and starts it again. mesh_emu_batch = 4 under [performance] prepares them four at a time so the drawing goes on unbroken (about 200 MB more video memory). It is off by default: on an RX 6600 it cost 3-5 fps (thanks the_artspear). If you try it, tell us your numbers with and without.\n- AMD frame generation on Radeon presents from a compute queue, as AMD's samples do, and the log names its queues. fg_async = 1 is a test switch for the uneven pacing some Radeon owners still see (thanks hazenkun).\n- The log says how the frame's drawing is shared between threads (thanks Akira), and on Linux what watching the game's memory writes costs.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
  "assets": [
   {
-   "name": "Rekarina-Setup-2.0.4-windows.zip",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/Rekarina-Setup-2.0.4-windows.zip",
-   "size": 157586515,
-   "digest": "sha256:80b79fd6b83b0c11aa45fcc087e763fd1a4dba9b53de7b7dca420d2bd92833ac"
+   "name": "Rekarina-Setup-2.0.5-windows.zip",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.5/Rekarina-Setup-2.0.5-windows.zip",
+   "size": 157606726,
+   "digest": "sha256:6a040d4f9e57facf30c53192aded19b43bfcc3941499b407f8cfdb8c355b04d7"
   },
   {
    "name": "Rekarina.exe",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/Rekarina.exe",
-   "size": 158035463,
-   "digest": "sha256:5f050d2db6bb967eae7b251570d58e4079495c491039962cbf842899244179bc"
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.5/Rekarina.exe",
+   "size": 158055674,
+   "digest": "sha256:bbb6d34210dab5024b9ad149b24029c1b59f41604ae719f220370adf28ca455d"
   },
   {
    "name": "SHA256SUMS",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/SHA256SUMS",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.5/SHA256SUMS",
    "size": 178
   },
   {
    "name": "SHA256SUMS.sig",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.4/SHA256SUMS.sig",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.5/SHA256SUMS.sig",
    "size": 129
   }
  ]

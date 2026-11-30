@@ -75,6 +75,12 @@ static volatile uint64_t cur_frame; // last presented frame
 static volatile LONG hang_now;      // REKARINA_PROFILE_HANG (hang_main): the hang is being sampled
 static int hang_s;
 static uint64_t frame_lo, frame_hi; // REKARINA_PROFILE_FRAMES=<lo>-<hi>: sample only while presents lo..hi-1 are pending
+// DEBUG-PROFARRIVE: REKARINA_PROFILE_FRAMES=a<n>:<lo>-<hi>: the window counts presents from the n-th scene begun after a
+// loading screen (vk_texture.c scene_since; the title is one), for an arrival's first seconds whatever its frame
+static int arr_n, arr_seen;
+static uint64_t arr_since;
+static volatile uint64_t win_frame;
+uint64_t vk_texture_scene_since(void);
 static int64_t world_lo, world_hi;  // REKARINA_PROFILE_FRAMES=w<lo>-<hi>: only while the world clock is in [lo, hi) s (us)
 
 #define SLOW_RING (1u << 15)        // REKARINA_PROFILE_SLOW: about 0.5 s of samples of every thread
@@ -252,7 +258,7 @@ static DWORD WINAPI sampler_main(void *arg) {
         }
         if (tick % 64 == 0) refresh_threads(self);
         if (dump_hi) slow_dump();
-        if (frame_hi && (cur_frame < frame_lo || cur_frame >= frame_hi)) continue;
+        if (frame_hi && (win_frame < frame_lo || win_frame >= frame_hi)) continue;
         if (hang_s && !hang_now) continue;   // REKARINA_PROFILE_HANG: only the hang is sampled
         {   // DEBUG-SLOWSUB: REKARINA_PROFILE_SLOWSUB=<ms>: samples only while a submission has been recording for that long
             extern volatile uint64_t vk_spike_sub_t0;
@@ -416,6 +422,12 @@ int prof_sampler_start(void) {
     double wl, wh;
     if (fr && fr[0] == 'w' && sscanf(fr + 1, "%lf-%lf", &wl, &wh) == 2 && wl >= 0 && wl < wh)
         world_lo = (int64_t)(wl * 1e6), world_hi = (int64_t)(wh * 1e6);
+    else if (fr && fr[0] == 'a' && sscanf(fr + 1, "%d:%llu-%llu", &arr_n, (unsigned long long *)&frame_lo,
+                                          (unsigned long long *)&frame_hi) == 3 && arr_n > 0) {
+        win_frame = UINT64_MAX - 1;
+        rt_log("prof: sampling presents %llu-%llu of scene %d after a loading screen", (unsigned long long)frame_lo,
+               (unsigned long long)frame_hi, arr_n);
+    }
     else if (fr && sscanf(fr, "%llu-%llu", (unsigned long long *)&frame_lo, (unsigned long long *)&frame_hi) != 2) frame_hi = 0;
     MODULEINFO mi;
     if (GetModuleInformation(GetCurrentProcess(), GetModuleHandleW(NULL), &mi, sizeof mi)) {
@@ -438,7 +450,17 @@ int prof_sampler_start(void) {
 // dump of a present at least slow_ns after the previous one (d 0 on the first present).
 void prof_sampler_frame(uint64_t frame, uint64_t now, uint64_t d) {
     cur_frame = frame;
-    if (slow_ns && d >= slow_ns && !dump_hi && (!frame_hi || (frame >= frame_lo && frame < frame_hi))) {   // REKARINA_PROFILE_FRAMES bounds the dumps too
+    if (arr_n) {   // DEBUG-PROFARRIVE
+        uint64_t s = vk_texture_scene_since();
+        if (s && s != arr_since) {
+            arr_since = s, arr_seen++;
+            if (arr_seen == arr_n) rt_log("prof: scene %d began at present %llu: the window starts there", arr_n, (unsigned long long)s);
+        }
+        win_frame = arr_seen == arr_n && frame >= arr_since ? frame - arr_since : UINT64_MAX - 1;
+    } else {
+        win_frame = frame;
+    }
+    if (slow_ns && d >= slow_ns && !dump_hi && (!frame_hi || (win_frame >= frame_lo && win_frame < frame_hi))) {   // REKARINA_PROFILE_FRAMES bounds the dumps too
         dump_lo = (LONG64)(now - d - 20000000ull);
         dump_frame = (LONG64)frame;
         InterlockedExchange64(&dump_hi, (LONG64)now);

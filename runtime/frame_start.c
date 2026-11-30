@@ -66,6 +66,7 @@ extern volatile uint32_t kern_fs_main_tid, kern_fs_present_tid;   // kernel.c
 void kern_self_name(char *name, int n);             // kernel.c
 int vk_dlssg_active(void);                          // vk_dlssg.c
 int vk_arrive_holding(void);                        // vk_arrive.c
+void perf_core_sample(int who);                     // perf.c
 
 static int fs_mode = -1;          // 0 off, 1 jit (REKARINA_FRAME_START)
 static int fs_meas;               // the mode or the pacing log reads the waits
@@ -350,6 +351,7 @@ void frame_start_pad_census(uint32_t want, int live, uint32_t id) {
 // The hooks: each one timed for the summary line (cost_add) while the frame start or the pacing log is on.
 void frame_start_acquire(uint64_t waited_ns, uint64_t frame) {
     uint64_t t0 = fs_meas > 0 ? kern_now_ns() : 0;
+    perf_core_sample(0);   // perf.c: where the game's main thread runs
     frame_start_acquire_(waited_ns, frame);
     if (t0) cost_add(kern_now_ns() - t0);
 }
@@ -362,6 +364,7 @@ void frame_start_host_wait(uint64_t ns) {
 
 void frame_start_present(void) {
     uint64_t t0 = fs_meas > 0 ? kern_now_ns() : 0;
+    perf_core_sample(1);   // perf.c: where the presenting thread runs
     frame_start_present_();
     if (t0) cost_add(kern_now_ns() - t0);
 }

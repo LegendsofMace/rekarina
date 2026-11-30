@@ -42,9 +42,50 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.4">
-          <div class="head"><h2>Rekarina 2.0.4</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.5">
+          <div class="head"><h2>Rekarina 2.0.5</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.5: much faster Linux, faster plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck</h3>
+            <p>Updating</p>
+            <ul>
+              <li>The launcher's home screen offers it; press "Update now", then "Restart". Your saves, settings and shader cache stay.</li>
+              <li>From 2.0.3 or 2.0.4 the game is built again (a few minutes). From 2.0.0 to 2.0.2 the update also translates the game's code to C again, and from 1.2.10 it translates every shader again too, once.</li>
+              <li>Linux and Steam Deck: the launcher of 2.0.4 can't install a new version itself, so take the 2.0.5 AppImage once from the front page or from https://dl.rekarina.dev/releases/2.0.5/Rekarina-2.0.5-x86_64.AppImage and start it (your game folder, saves and settings stay). From 2.0.5 on the launcher updates its AppImage itself. The first build compiles the game in full once, a bit longer than usual.</li>
+            </ul>
+            <p>Faster</p>
+            <ul>
+              <li>Linux and Steam Deck: the game's own code is now compiled with the same execution profile the Windows build uses. Linux builds never had it; on Windows it raised the frame rate 20-30% where the processor sets it.</li>
+              <li>Linux with an AMD card: the game's memory comes straight from the graphics driver, as it already did on the Steam Deck, instead of a copy synced both ways every frame. An RX 6800 went from about 35 to 80-90 fps in the Market (thanks MozkoMor), an RX 9070 XT from 14 to 41 in the forest (thanks Ashdeuzo), and the flickering lights in the trees are gone with it. linux_guest_memory = shadow under [performance] brings back the old way.</li>
+              <li>Radeon RX 7000 / 9000 no longer prepare most shaders again at every start (thanks RunicBear).</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>Plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck: plants the game had culled or swapped for another level of detail were drawn anyway, and whole leaves of some plants flashed white (thanks MozkoMor, Jin and the_artspear). Small bits of grass can still flash on some of these cards; that one is still open.</li>
+              <li>Linux: buildings and other textures could turn black after loading screens or when night began, until a restart (thanks Sean).</li>
+              <li>Linux: the upscaler offered AMD FSR 3, which AMD ships for Windows only, so turning upscaling on did nothing. Linux offers FSR 1 in its place, and the frame generation row says AMD's runs on Windows only (thanks Ashdeuzo).</li>
+              <li>Linux: the launcher updates its AppImage itself, and the Versions page installs from it (thanks MozkoMor).</li>
+              <li>With FSR 1 and nothing to scale, the picture's history was reset every frame, frame generation's too (thanks Roze).</li>
+              <li>The full overlay's GPU load now reads the driver's own number, the one RTSS shows; on some laptops it showed half (thanks Laxander).</li>
+            </ul>
+            <p>Also in it</p>
+            <ul>
+              <li>Radeon RX 5000 / 6000, Intel Arc and the Steam Deck draw grass and plants through our own path, and each such plant stops the frame's drawing and starts it again. mesh_emu_batch = 4 under [performance] prepares them four at a time so the drawing goes on unbroken (about 200 MB more video memory). It is off by default: on an RX 6600 it cost 3-5 fps (thanks the_artspear). If you try it, tell us your numbers with and without.</li>
+              <li>AMD frame generation on Radeon presents from a compute queue, as AMD's samples do, and the log names its queues. fg_async = 1 is a test switch for the uneven pacing some Radeon owners still see (thanks hazenkun).</li>
+              <li>The log says how the frame's drawing is shared between threads (thanks Akira), and on Linux what watching the game's memory writes costs.</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.5/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.5/Rekarina-Setup-2.0.5-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.5/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.5</b><code>bbb6d34210dab5024b9ad149b24029c1b59f41604ae719f220370adf28ca455d</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.4">
+          <div class="head"><h2>Rekarina 2.0.4</h2><span class="meta">30 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.4: button prompts on open screens, Intel Arc grass, mods with code patches</h3>
             <p>Updating</p>

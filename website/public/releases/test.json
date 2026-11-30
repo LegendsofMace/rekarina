@@ -1,6 +1,190 @@
 {
  "releases": [
   {
+   "version": "2.0.5-rc.8",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.8 (test build): faster Linux on AMD and on the Steam Deck\n\nWhat to test\n- Linux with an AMD card (desktop Radeon, Steam Deck, other handhelds): your frame rate against rc.7 at the same spot. The update compiles the game again in full once, which takes a little longer than usual.\n- Linux: the upscaler now offers FSR 1, and it works with the switch and the modes.\n- From rc.7: Radeon owners with AMD frame generation on Windows, fg_async = 1 in rekarina.ini against without it.\n\nChanged\n- Linux: the game's own code is now compiled with the same execution profile the Windows build uses (on Windows it raised the frame rate 20-30% where the processor sets it). Linux builds had been compiled without it.\n- Linux with AMD's Mesa driver: the game's memory now comes from the graphics driver by default, as on the Steam Deck. On an RX 9070 XT this took the forest from 14 to 41 fps and stopped the flickering lights in the trees (thanks Ashdeuzo, who tested it and two block sizes the same afternoon). linux_guest_memory = shadow under [performance] brings back the old way.\n- Linux: memory the game writes every frame is no longer trapped on every write, and the log now says what watching those writes costs.\n\nFixed\n- Linux: the upscaler row offered AMD FSR 3, which AMD ships for Windows only, so turning upscaling on did nothing (thanks Ashdeuzo). Linux now offers FSR 1 in its place, and the frame generation row says AMD's runs on Windows only.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158055541,
+     "sha256": "f96152554ae48c7c9c002c844248da7c541360eb8b0392f1feefa23f3768bd7d"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.8-windows.zip",
+     "size": 157606593,
+     "sha256": "13aa605742839b9500c4ef1242753bd7e3ddc647da04890386cef5b8ce08f374"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "ab8a72473109a1847e573596a717332fadbac07d1b48aa560af3aadafa15a937"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.7",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.7 (test build): no more black textures on Linux, frame generation tests for Radeon\n\nWhat to test\n- Linux and Steam Deck: buildings and other textures should no longer turn black after loading screens or when night begins. If you added REKARINA_TEX_ADOPT=0 for it, you can drop it.\n- Radeon owners with AMD frame generation (Windows): rc.6 did not fix the uneven pacing yet. This build has a test switch for the next suspect: fg_async = 1 in rekarina.ini runs the frame generation work on a queue of its own. If you can, compare with and without it (PresentMon, or just how smooth it looks), and post your rekarina.log: it now says which queues frame generation uses. fg_pacing_lines = 1 draws AMD's own pacing lines on screen.\n- From rc.5: Radeon RX 5000 / RX 6600-6950, Intel Arc and Steam Deck owners, your frame rate with and without mesh_emu_batch = 0.\n\nFixed\n- Linux: textures could turn black after loading screens and at nightfall until the game was restarted (thanks Sean, whose test with REKARINA_TEX_ADOPT=0 found it). The game no longer reuses images of textures it released on Linux; Windows is unchanged.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158052626,
+     "sha256": "c35fae0533dcb73f1dc656a65e80d214f4f619f86d2eff6f79b613aa9579c0d2"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.7-windows.zip",
+     "size": 157603678,
+     "sha256": "c18eaa196ce524a144591e27fc0becceed66d3f621098513d64207e6f202fdac"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "71511b3172473bd1a03b8111cb30b11028967b95bbefe0255b7d448c4a7632c2"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.6",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.6 (test build): smooth AMD frame generation on Radeon cards\n\nWhat to test\n- Radeon owners with AMD FSR frame generation on (Windows): the motion should now look as smooth as the counter says. Before, the generated frame went to the screen right next to the real one, so the counter doubled but the motion stayed at the game's own rate (thanks hazenkun, whose PresentMon capture showed it). If it looks worse to you, fg_present_queue = graphics in rekarina.ini brings back the old way; tell us either way.\n- From rc.5: Radeon RX 5000 / RX 6600-6950, Intel Arc and Steam Deck owners, your frame rate with and without mesh_emu_batch = 0 (rc.5's faster grass and plants).\n\nFixed\n- AMD frame generation on Radeon cards now presents its frames from a compute queue, as AMD's own samples do. Its frames were sent from a second graphics queue, which on a Radeon waits behind the game's drawing.\n\nAlso in it (from rc.5 and rc.4)\n- Faster grass and plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck; the Linux launcher updates its AppImage itself; FSR 1 with nothing to scale no longer resets the picture's history every frame.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158051629,
+     "sha256": "ad8d588ed406b927421ed11a1dc7aac015e95d9aa7ee46f9038fc669807d54a0"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.6-windows.zip",
+     "size": 157602681,
+     "sha256": "01a72cdbc55a0f258d422cc271bf6fa05900f1737676c1dcf517673400998e16"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "0bd2fecaec2e6f435c2baaaefc44d6a9fa4d855e65fa33666532d218abc834af"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.5",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.5 (test build): faster grass and plants on Radeon RX 5000 / 6000, Intel Arc and the Steam Deck\n\nWhat to test\n- Radeon RX 5000 and RX 6600 to 6950, Intel Arc, Steam Deck and Linux handhelds: these draw the grass and plants through our own path instead of the card's mesh shaders, and every such plant used to stop the frame's drawing and start it again. Now up to four of them are prepared together and the drawing goes on unbroken. Please post your frame rate in the forest and in the field (the Market at night too if you can) with and without it: mesh_emu_batch = 0 under [performance] in rekarina.ini turns it off for the comparison. And tell us if anything flickers or looks different.\n- mesh_emu_barrier = narrow (from rc.3) now works on every PC: one older shader in the cache used to switch it off for everything (thanks the_artspear for the log that showed it). Your frame rate with and without it helps too.\n\nChanged\n- That path takes about 200 MB more video memory (about 70 MB more on 4 GB cards). Nothing changes on GeForce RTX and Radeon RX 7000 / 9000, which draw with their own mesh shaders.\n\nAlso in it (from rc.4)\n- The Linux launcher updates its AppImage itself, and FSR 1 with nothing to scale no longer resets the picture's history every frame.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158050774,
+     "sha256": "6364fa96eedf8a1f11d11f2e85a660b9be0aad3f3884546d3283cddc927ead8a"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.5-windows.zip",
+     "size": 157601826,
+     "sha256": "30511c8eed134c564c6e230b63eab87c58e7c5b821589285e3f3d98dea739569"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "d3641f3d1165d646c7c85ee7a71733e30fe4790246dca32faeb00a4aefb482c8"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.4",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.4 (test build): updates on Linux from the launcher, a fix for lower render scales\n\nWhat to test\n- Linux and Steam Deck: from this build on, the launcher updates itself. When the next test build comes out, Install on the home screen (or on the Versions page) downloads it, checks its signature, puts it in place of the AppImage you started and starts it again; it then rebuilds the game folder as on Windows. Your saves, settings and mods stay, and the AppImage keeps its name and place, so your menu entry and Steam shortcut still work. Getting rc.4 itself is the last time you download an AppImage by hand.\n- Steam Deck, and anyone playing below 100 % render scale with FSR 1: nothing should look different, but the game no longer treats every frame as a new picture size. Tell us if the picture or the frame rate changes for you.\n- Radeon RX 6000 and the Steam Deck (from rc.3): mesh_emu_barrier = narrow under [performance] in rekarina.ini. Please post your frame rate with and without it, in the same spot.\n\nFixed\n- On Linux the launcher's Install button on the Versions page stayed grey and the list spoke of shaders being prepared again (thanks MozkoMor). Versions from this one on install from the launcher; older ones link their AppImage.\n- With FSR 1 and nothing to scale, every frame counted as a change of the picture's size: its history was reset each frame (frame generation's too) and the log got a line every frame (thanks Roze for the report that showed it).\n\nAlso in it (from rc.2 and rc.3)\n- The plants' flicker fix for the Steam Deck, Radeon RX 5000 / 6000 and Intel Arc, mesh_emu_opt, the overlay's GPU load from the driver and fast_cores.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158046809,
+     "sha256": "df17ec3286a3ceb286659c1a522d90ee0cfbc82e291337d23929417d0574bb46"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.4-windows.zip",
+     "size": 157597861,
+     "sha256": "8fbd6779848042845e16e7de0934f06c52f3856c02a387e932c8ab151ea47942"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "82e07ba61c3bd11992a26ff007c79798b27ed1d64c15548a7b31631ea81e9e74"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.3",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.3 (test build): plants flickering on the Steam Deck, Radeon RX 5000 / 6000 and Intel Arc\n\nWhat to test\n- Steam Deck, Radeon RX 5000 / 6000, Intel Arc: the grass, clover, flowers and bushes in the forest and the potted plants in the market town. They should no longer shimmer or look wrongly shaped. Tell us whether the white flashes of 2.0.4 come back for you.\n- If they do: add the line mesh_emu_opt = 0 under [performance] in rekarina.ini (game folder). It builds the plants' drawing programs so that two passes of the game compute exactly the same positions, which is the real cure for the white flashes. It may cost frame rate, and on the Steam Deck it is new ground: say whether the white is gone, and the frame rate with and without it. A short clip is the best answer.\n- Intel processors with fast and slower cores (from rc.2): fast_cores = 1 under [performance], the market town with and without it, a problem report after each run.\n\nFixed\n- The rc.1 fix for the white leaves made the plants shimmer and some look wrong: it let the game's colour pass draw parts of the plants its depth pass had left out. That fix is off again; mesh_emu_depth = relax brings it back if you want to compare (thanks the_artspear for the clip that showed it).\n- On the same cards, plants the game culls or swaps for another level of detail on the graphics card were drawn anyway. They follow the game's choice now.\n\nAlso in it (from rc.2)\n- The overlay's GPU load from the driver (thanks Laxander), and the fast_cores switch (thanks Akira).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158040955,
+     "sha256": "9ec368e6f198538949d8a622572d19efe1191641950d49dda9a96c414e67b077"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.3-windows.zip",
+     "size": 157592007,
+     "sha256": "10c82330ce315e861668ffdf2aeb72e1379337577bfb2aa8d0b828207bcf4823"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "64f5b6dfd43b06e13181f783fe994d53e7b739060368b01eea982df1fab2e2e5"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.2",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.2 (test build): fast and slow CPU cores, the overlay's GPU load, and rc.1's leaves fix\n\nWhat to test\n- Intel processors with fast and slower cores (12th gen Core and newer, Core Ultra; laptops above all), where the frame rate stays low in busy places while the GPU has room: add the line fast_cores = 1 under [performance] in rekarina.ini in the game folder. It keeps the game's two busiest threads on the fast cores. Compare the frame rate in the market town with and without it, and make a problem report after each run: the log now says how often those threads ran on the slower cores.\n- Radeon RX 5000 / 6000, Steam Deck, Intel Arc (from rc.1): the leaves of the potted plants in the market town and the grass and plants in the forest went white for a frame or a few. They should stay coloured now. A short clip of the same spot is the best answer.\n- Radeon RX 7000 / 9000 (from rc.1): the game keeps its compiled shaders itself on these cards now. The first start prepares them once; from the second start on it should be quick.\n\nFixed\n- The full overlay's GPU load reads the driver's own number now (NVIDIA and AMD), the one RTSS and the vendors' overlays show. It took Windows' counter before, which on some laptops read half of it (thanks Laxander).\n- From rc.1: the white leaves above (thanks MozkoMor, Jin and the_artspear) and the shaders prepared again at every start on RX 7000 / 9000 (thanks RunicBear).\n\nAlso in it\n- The log says how the threads that record the frame's draws share their work, so a report from a slow processor shows where the time goes (thanks Akira for the reports that led here).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158039373,
+     "sha256": "27e4fab4a8af563415c1f2cce1c878d9c7c08c1fbb411781726b66c9b2fe040c"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.2-windows.zip",
+     "size": 157590425,
+     "sha256": "7bd059965aef16db48e450a459bd7b10582d4e26e2cad86882a61e2af398c520"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "b7abe65e4f9b73242f3432b044857a8cd692917df2e2c4c5ee89a6e0429a355a"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.5-rc.1",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.5-rc.1 (test build): white leaves on Radeon RX 5000 / 6000, the Steam Deck and Intel Arc\n\nWhat to test\n- Radeon RX 5000 / 6000, Steam Deck, Intel Arc: the leaves of the potted plants in the market town and the grass and plants in the forest went white for a frame or a few. They should stay coloured now. A short clip of the same spot is the best answer.\n- The same cards: the faster way to draw the grass and plants. Add the line mesh_emu_barrier = narrow to rekarina.ini in the game folder (or on Windows a test.bat with set \"REKARINA_MESH_EMU_BARRIER=narrow\" and Rekarina.exe on the next line), and compare the frame rate in the forest and the field with and without it.\n- Radeon RX 7000 / 9000: the game now keeps its compiled shaders itself on these cards, as on RX 5000 / 6000. The first start of this build prepares them once; from the second start on it should be quick. Say if it still prepares for minutes at every start.\n\nFixed\n- The white leaves above: the game draws those plants twice, the depth first and then the colour, and the colour pass only drew where the depth matched exactly. On the cards that draw them through our compute path, the two passes could come out a hair apart, so the whole leaf missed and showed white. That pass now takes the depth pass's own surface even when it's a hair off (thanks MozkoMor, Jin and the_artspear).\n- Radeon RX 7000 / 9000 prepared most shaders again at every start (minutes each time); the game keeps them itself now (thanks RunicBear for testing it).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158036699,
+     "sha256": "b1a85250607e3f47639fd42f6cb95af72440d1c9dcb8ce126adc1e0d798b4124"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.5-rc.1-windows.zip",
+     "size": 157587751,
+     "sha256": "024696968b08551bf85dae921f7be0e58e7fcad9c0df5da5992d7fefc4ff7e73"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "a646ac0b5a98ab89735e1189ce9d7e646918912d18e0c15df67af46c77320724"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
    "version": "2.0.0-rc.31",
    "date": "2026-11-29",
    "notes": "## Rekarina 2.0.0-rc.31: the title screen's movie, the Linux launcher\n\nThe thirty-first test build: rc.30 with fixes. Below is what changed since 2.0.0-rc.30. 2.0 is made from this build tonight.\n\nHow to get it\n- On a 2.0 test build with Test builds on: the launcher's home screen says \"Update available: v2.0.0-rc.31\". Press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. Nothing is translated again: the update only builds the game again.\n- New to testing, from 1.2.10: start the Rekarina.exe from the test link. It unpacks next to your current version and opens the launcher on your game folder; press \"Update or rebuild\". Your saves and settings stay.\n- Linux and Steam Deck: the Download for Linux button on the front page.\n\nFixes\n- The title screen after a few trips back to it (load a save, back to the title, load, back again) shows its movie again instead of the last frame of play under dark blue blocks. The pass that scales the movie up was handed a view of its picture that only allowed reading, so the graphics driver dropped everything it wrote (thanks auditionsanz and Thecool12).\n- Linux launcher: switching its language no longer closes it, the folder picker is readable, and the language list, the \"more\" list, the top bar and every page fit your system's fonts in all 13 languages. The window's class is Rekarina, for a tiling window manager's float rule (thanks oké).\n- Launcher: the status line says \"Mods: none\" instead of a bare \"none\", a build step's count stays when the time left gets longer, Close after an update or a rebuild goes back to the home screen, and the Versions page shows no Windows download sizes on Linux (thanks oké).\n- When video memory runs short, the notice in the game now points to Texture quality instead of telling you to close other programs.\n- A problem report that can't be made says why in logs/rekarina.log (thanks oké), and the log line for every map you arrive in says how much video memory is in use (thanks huchi001).\n\nWhat to test\n- Go back to the title a few times (load, back to the title, load, back again): the movie should play every time.\n- Linux: the launcher in your language, switching languages, picking a folder; Esc, Advanced, Make a problem report.\n- The launcher's pages in your language, on Windows too.\n\nHow to report\n- Esc, Advanced, Make a problem report, or the file logs\\rekarina.log in your game folder (on Linux, logs/rekarina.log). Post it in #testing, or in #bug-reports for a bug, and say it is 2.0.0-rc.31.\n\nNot fixed yet: foliage popping in and out at a field of view under 85 % or over 115 % (thanks oké), grass without textures on Intel Arc (thanks DFTrucker), sounds missing above 60 fps without the test switch from rc.16 (thanks Shwick), slow frames in busy places on 6-core processors (thanks Jin, Max Ningen, BigRob and huchi001 for the tests), and the frame rate falling over many save loads on a 6 GB card, which I'm still looking into (thanks huchi001).\n",

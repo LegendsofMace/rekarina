@@ -56,13 +56,13 @@
         <div class="dl-item">
         <!-- release:hero -->
         <a class="plate play cursor" href="/download">Download for Windows</a>
-        <span class="meta">Rekarina.exe &middot; version 2.0.4 &middot; 158 MB &middot; Windows 10 or 11, 64-bit</span>
+        <span class="meta">Rekarina.exe &middot; version 2.0.5 &middot; 158 MB &middot; Windows 10 or 11, 64-bit</span>
         <!-- /release:hero -->
         </div>
         <div class="dl-item">
         <!-- release:linux -->
-        <a class="plate play" href="https://dl.rekarina.dev/releases/2.0.4/Rekarina-2.0.4-x86_64.AppImage">Download for Linux</a>
-        <span class="meta">AppImage &middot; version 2.0.4 &middot; 216 MB &middot; Linux and Steam Deck, 64-bit &middot; <a href="https://dl.rekarina.dev/releases/2.0.4/SHA256SUMS-linux">SHA-256</a></span>
+        <a class="plate play" href="https://dl.rekarina.dev/releases/2.0.5/Rekarina-2.0.5-x86_64.AppImage">Download for Linux</a>
+        <span class="meta">AppImage &middot; version 2.0.5 &middot; 225 MB &middot; Linux and Steam Deck, 64-bit &middot; <a href="https://dl.rekarina.dev/releases/2.0.5/SHA256SUMS-linux">SHA-256</a></span>
         <!-- /release:linux -->
         </div>
       </div>
@@ -221,7 +221,7 @@
           <p>Every release is signed with the project&rsquo;s key, and the launcher refuses an update whose signature does not fit.</p>
         <!-- release:sums -->
         <p>Rekarina.exe has no code-signing certificate, so Windows SmartScreen shows an &ldquo;unknown publisher&rdquo; page until enough people have run the file. To be sure the file is the one published here, compare its SHA-256 with the line below.</p>
-        <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.4</b><code>5f050d2db6bb967eae7b251570d58e4079495c491039962cbf842899244179bc</code></div>
+        <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.5</b><code>bbb6d34210dab5024b9ad149b24029c1b59f41604ae719f220370adf28ca455d</code></div>
         <p class="how">In a terminal: <code>certutil -hashfile Rekarina.exe SHA256</code></p>
         <!-- /release:sums -->
         </div>
@@ -234,18 +234,15 @@
       <div class="card issues rv d1">
         <h3>Known issues</h3>
         <ul>
-          <li><b>AMD GPUs</b> have been run on one integrated Radeon only. A discrete Radeon, a Steam Deck and a ROG Ally have not been run.</li>
-          <li><b>Intel GPUs</b> have never been run.</li>
-          <li>On GPUs without mesh shaders the trees, bushes and grass are drawn by a compute stand-in; it has been checked on an NVIDIA card with mesh shaders turned off, not yet on such a GPU.</li>
-          <li>A rare GPU crash (&ldquo;device lost&rdquo;) in long sessions with many map changes. Its cause is not found yet; the problem report made by the launcher carries what we need to look at it.</li>
-          <li>The first frames after a loading screen can hitch for a quarter of a second.</li>
-          <li>A shader combination or a foliage pipeline that none of our runs met is built the first time it appears: a few milliseconds for most, up to seconds for a patch of foliage, which is not drawn meanwhile. Our runs went through every map once; boss fights and the rooms deep inside dungeons only partly.</li>
-          <li>With 16 GB of memory the prepared textures are not read ahead at the start, so the first visit to a place after a restart of the PC reads them from the disk while you play.</li>
+          <li><b>Radeon RX 6600 to 6950 XT and the Steam Deck</b> draw the trees, bushes and grass through our own compute path instead of mesh shaders (their driver lost the device with them), at some cost in frame rate. On the RX 5000 the grass can still flash white; on the RX 7000 and 9000 the shadow of something very tall right above the hero can be missing.</li>
+          <li><b>Linux</b>: with an NVIDIA card the game can freeze while the castle town loads; on a Steam Deck the forest can still end in a graphics fault and runs at 20 to 30 fps there. Tell us how it runs on yours.</li>
+          <li>Above 60 fps some sounds can go missing, such as the scrape of a pushed block.</li>
+          <li>A flicker near the guard's rail in the desert fortress, and a light shaft that can flicker in the first dungeon's entrance in the base picture.</li>
+          <li>The first seconds after a loading screen run slower while the new place's textures arrive.</li>
+          <li>A shader combination none of our runs met is built the first time it appears: a few milliseconds for most, up to seconds for a patch of foliage, which is not drawn meanwhile.</li>
+          <li>A rare GPU crash (&ldquo;device lost&rdquo;): its cause is not found yet. The problem report made by the game or the launcher carries what we need to look at it.</li>
           <li>With another program holding most of the video memory (a video editor, a second game) the frame rate collapses; the game says so at the top of the screen.</li>
-          <li>Shadows and trees in the distance can flicker, and some lights inside dungeons. Being worked on.</li>
-          <li>The game uses about 15 GB of memory: with 16 GB in the PC it can stutter. Being worked on.</li>
           <li>HDR10 output is experimental and off by default.</li>
-          <li>Linux and Steam Deck are new: the Download for Linux button. With an NVIDIA card on Linux the game can freeze while the castle town loads, and on a Steam Deck the forest runs at 20 to 30 fps; tell us how it runs on yours.</li>
         </ul>
       </div>
     </div>

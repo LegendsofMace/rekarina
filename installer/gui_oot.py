@@ -3237,6 +3237,8 @@ class RekarinaApp(App):
             label = self.cat('ui.versions_row', version=r['version'])
             if r['installed']:
                 said = self.cat('ui.versions_installed')
+            elif r['shaders'] == 'linux':   # a version comes as its AppImage there: no shaders to speak of
+                said = self.cat('ui.versions_appimage_row')
             elif r['shaders'] == 'other':
                 said = self.cat('ui.versions_shaders_other')
             elif r['shaders'] == 'same':
@@ -3267,6 +3269,10 @@ class RekarinaApp(App):
         self.at_middle(self.versions_now, 34 + 18, y + 22)
         testing = update.channel(self.layout.root) == 'test'
         line = self.cat('ui.versions_test_note') if testing else self.cat('ui.versions_note')
+        if os.name != 'nt' and not (found and found[0].get('can_apply')):
+            # Linux, not run from an AppImage that can update itself (update.appimage): a version is installed by running
+            # its AppImage on this folder
+            line = self.cat('ui.versions_linux_note')
         if info and info.get('kept'):
             line = self.cat('ui.versions_kept', version=current) + '\n' + line
         c.itemconfigure(self.versions_line, text=line)
@@ -3276,9 +3282,16 @@ class RekarinaApp(App):
         # "Install 2.0.0-rc.1" as the build being unavailable)
         done = bool(chosen and chosen['installed'])
         label = 'ui.versions_install_finish' if done and built else 'ui.versions_install_done' if done else 'ui.versions_install'
+        # Linux: the AppImage installs a signed version itself (update.install_appimage); a version from before signed
+        # Linux builds, or a launcher not run from an AppImage, links the version's AppImage instead
+        linux = os.name != 'nt' and not done and not (chosen and chosen.get('asset') and chosen.get('can_apply'))
+        if linux:
+            label = 'ui.versions_get_appimage'
         self.versions_install.configure(text=self.cat(label, version=chosen['version'] if chosen else ''))
         can = bool(chosen and (built if done else chosen.get('asset') and chosen.get('can_apply'))
                    and not self.job and not self.process)
+        if linux:
+            can = bool(chosen and chosen.get('linux_url') and not self.job and not self.process)
         self.versions_install.state(['!disabled' if can else 'disabled'])
         self.versions_notes.state(['!disabled' if chosen and (chosen.get('page') or '').startswith('https://')
                                    else 'disabled'])
@@ -3338,6 +3351,11 @@ class RekarinaApp(App):
         if not found or self.job or self.process or self.forced_versions is not None:
             return 'break'
         chosen = found[self.version_at]
+        if os.name != 'nt' and not chosen['installed'] and not (chosen.get('asset') and chosen.get('can_apply')):
+            # Linux without the AppImage's own update (refresh_versions): the version's AppImage, run by the player
+            if (chosen.get('linux_url') or '').startswith('https://'):
+                webbrowser.open(chosen['linux_url'])
+            return 'break'
         if chosen['installed'] and self.built_older():   # its rebuild did not run: "Finish" rebuilds the game
             return self.finish_update()
         if chosen['installed'] or not chosen.get('asset') or not chosen.get('can_apply'):

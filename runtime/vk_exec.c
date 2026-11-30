@@ -114,6 +114,10 @@ static struct {
     uint32_t cap_slots, cap_conds, nslots, nconds;
     const op_hdr *no_from, *no_until;    // ops looked at already: no stretch begins among them
     uint64_t stretches, chunks_n, draws, walk_ns, join_ns, joins;   // REKARINA_TRACE=perf
+    // par_handoff_log, always on: who records the chunks, and how long a sleeping chunk thread takes to run once woken
+    uint64_t lg_t, lg_stretches, lg_chunks, lg_own, lg_join_ns, lg_joins;   // the replay thread's side
+    volatile uint64_t wake_t;            // when the last handout set a sleeping thread's event (0: none since)
+    volatile uint64_t wake_n, wake_ns, wake_max;   // the chunk threads' side: woken, wake to running
     uint32_t serial;                     // stretches handed out: the tag of their chunks' state words
     int cbst;                            // REKARINA_CHUNK_STATE (vk_sync.c vk_sync_cbst_on); 2: checked at each draw too
 } PAR = {.threads = -1};
@@ -1164,6 +1168,7 @@ void vk_exec_pass_begin(VkExec *ex) {
     ex->pass_rec0 = ex->recorded;
 }
 
+uint64_t vk_exec_pass_ends;
 void vk_exec_pass_end(VkExec *ex) {
     if (!ex->in_pass) return;
     { void vk_exec_drawtime_pass_end(VkExec *ex); vk_exec_drawtime_pass_end(ex); }   // DEBUG-DRAWTIME
@@ -1173,6 +1178,7 @@ void vk_exec_pass_end(VkExec *ex) {
         ex->recorded++;
     }
     ex->in_pass = 0;
+    vk_exec_pass_ends++;
     int end_at = ex->recorded;
 #ifdef GAME_NS2
     vk_exec_oq_after_pass(ex);   // the predicate words of the samples-passed reports of the pass
@@ -1927,7 +1933,14 @@ static void par_thread(void *arg) {
         if (__atomic_load_n(hot, __ATOMIC_ACQUIRE) || idle < PAR.spin) { idle++; _mm_pause(); continue; }
         __atomic_store_n(&PAR.asleep[me], 1, __ATOMIC_SEQ_CST);
         // the store above, then this load; par_try stores handing, then loads asleep: one of the two sees the other
-        if (!__atomic_load_n(hot, __ATOMIC_SEQ_CST) && !par_job_open()) plat_event_wait_ns(&PAR.ev[me], 100000000);
+        if (!__atomic_load_n(hot, __ATOMIC_SEQ_CST) && !par_job_open() && plat_event_wait_ns(&PAR.ev[me], 100000000)) {
+            uint64_t w = __atomic_load_n(&PAR.wake_t, __ATOMIC_ACQUIRE), now = plat_now_ns();
+            if (w && now > w && now - w < 100000000) {   // par_handoff_log
+                uint64_t d = now - w, m = __atomic_load_n(&PAR.wake_max, __ATOMIC_RELAXED);
+                __atomic_fetch_add(&PAR.wake_n, 1, __ATOMIC_RELAXED), __atomic_fetch_add(&PAR.wake_ns, d, __ATOMIC_RELAXED);
+                while (d > m && !__atomic_compare_exchange_n(&PAR.wake_max, &m, d, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+            }
+        }
         __atomic_store_n(&PAR.asleep[me], 0, __ATOMIC_SEQ_CST);
         idle = 0;
     }
@@ -2005,12 +2018,13 @@ void vk_exec_par_describe(uint32_t stretch, char *o, size_t size) {
 static int par_why;                  // DEBUG-PARWHY: who asks for the join: 0 a split, 1 + op an op, 100 the go, 101 room
 static uint64_t par_why_n[128], par_why_ns[128], par_why_open[128];   // DEBUG-PARWHY
 void vk_exec_par_join(void) {
+    vk_exec_draw_emu_seal();   // a batch's kernels (vk_exec_draw.c) are ended before the part goes
     if (!PAR.active) return;
     uint64_t t0 = plat_now_ns();
     int why = par_why & 127, open = PAR.njobs - __atomic_load_n(&PAR.ndone, __ATOMIC_ACQUIRE);   // DEBUG-PARWHY
     par_why = 0;
     uint64_t s0 = sec_begin();
-    while (par_take_run()) {}
+    while (par_take_run()) PAR.lg_own++;   // chunks no thread had taken: the replay thread records them
     uint64_t s1 = s0 ? sec_clock() : 0;
     int n = PAR.njobs;
     // A chunk is recorded within a millisecond or so; one still out after PAR.join_spin pauses waits itself, mostly for a
@@ -2039,6 +2053,7 @@ void vk_exec_par_join(void) {
     __atomic_store_n(&PAR.active, 0, __ATOMIC_SEQ_CST);
     PAR.nslots = PAR.nconds = 0;
     PAR.join_ns += plat_now_ns() - t0, PAR.joins++;
+    PAR.lg_join_ns += plat_now_ns() - t0, PAR.lg_joins++;
     par_why_n[why]++, par_why_ns[why] += plat_now_ns() - t0, par_why_open[why] += (uint64_t)open;   // DEBUG-PARWHY
 }
 
@@ -2071,6 +2086,24 @@ static const op_hdr *exec_op_(VkExec *ex, const op_hdr *h, int depth, int holdab
 
 // A stretch that begins at the draw op h: handed out in chunks, and the op after it returned; NULL: h is replayed as
 // always.
+// par_handoff_log (always on, every 30 s of stretches): what a problem report needs to tell a slow chunk hand-off from slow
+// recording. The replay thread records each chunk no thread took by its join; when the chunk threads wake slowly from
+// their sleep between stretches (par_thread), it records most of them itself and the draws go on one thread.
+// REKARINA_PAR_IDLE=active keeps them spinning instead, as up to 1.2.10.
+static void par_handoff_log(uint64_t now) {
+    uint64_t wn = __atomic_exchange_n(&PAR.wake_n, 0, __ATOMIC_RELAXED), wns = __atomic_exchange_n(&PAR.wake_ns, 0, __ATOMIC_RELAXED);
+    uint64_t wmax = __atomic_exchange_n(&PAR.wake_max, 0, __ATOMIC_RELAXED);
+    rt_log("vk: chunk threads, last %.0f s: %llu stretches, %llu chunks, %llu of them (%.1f %%) recorded by the replay thread "
+           "itself at its waits; %llu waits for chunks, %.3f ms each; %llu wake-ups of a sleeping thread, %.0f us to running "
+           "each, %.0f us at most (%d threads%s)",
+           (now - PAR.lg_t) / 1e9, (unsigned long long)PAR.lg_stretches, (unsigned long long)PAR.lg_chunks,
+           (unsigned long long)PAR.lg_own, PAR.lg_chunks ? 100.0 * (double)PAR.lg_own / (double)PAR.lg_chunks : 0.0,
+           (unsigned long long)PAR.lg_joins, PAR.lg_joins ? PAR.lg_join_ns / 1e6 / (double)PAR.lg_joins : 0.0,
+           (unsigned long long)wn, wn ? (double)wns / 1e3 / (double)wn : 0.0, wmax / 1e3, PAR.threads,
+           PAR.idle_active ? ", spinning between stretches: REKARINA_PAR_IDLE=active" : "");
+    PAR.lg_t = now, PAR.lg_stretches = PAR.lg_chunks = PAR.lg_own = PAR.lg_join_ns = PAR.lg_joins = 0;
+}
+
 static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
     if (h >= PAR.no_from && h < PAR.no_until) return NULL;
     uint32_t nd = 0, nc = 0;
@@ -2160,8 +2193,11 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
     if (first) __atomic_store_n(&PAR.active, 1, __ATOMIC_SEQ_CST);
     __atomic_store_n(&PAR.handing, 1, __ATOMIC_SEQ_CST);   // before the loads of asleep (par_thread)
     if (first || !PAR.idle_active)   // awake by the time the first chunk is out: they sleep between stretches
-        for (int i = 0; i + 1 < PAR.threads; i++)
-            if (__atomic_load_n(&PAR.asleep[i], __ATOMIC_SEQ_CST)) plat_event_set(&PAR.ev[i]);
+        for (int i = 0, woke = 0; i + 1 < PAR.threads; i++)
+            if (__atomic_load_n(&PAR.asleep[i], __ATOMIC_SEQ_CST)) {
+                if (!woke++) __atomic_store_n(&PAR.wake_t, plat_now_ns(), __ATOMIC_RELEASE);   // par_handoff_log
+                plat_event_set(&PAR.ev[i]);
+            }
     vk_exec_draw_par_prepare(ex);
     VkCommandBuffer cbs[PAR_CHUNKS];
     // REKARINA_PAR_BEGIN=1: the chunks' command buffers are begun by the threads that record them. A begin resets the
@@ -2278,6 +2314,9 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
     ex->recorded += (int)nd;             // the part is not empty
     uint64_t t1 = plat_now_ns();
     PAR.stretches++, PAR.chunks_n += (uint64_t)k, PAR.draws += nd, PAR.walk_ns += t1 - t0;
+    PAR.lg_stretches++, PAR.lg_chunks += (uint64_t)k;
+    if (!PAR.lg_t) PAR.lg_t = t1;
+    else if (t1 - PAR.lg_t >= 30000000000ull) par_handoff_log(t1);
     if ((rt_trace & RT_TRACE_PERF) && PAR.stretches >= 8000) {
         rt_log("perf: draw stretches: %.1f draws in %.1f chunks each, the walk %.3f ms each; %.2f waits for the chunks per stretch, "
                "%.3f ms each; %llu wrong chunk command buffer states so far%s", (double)PAR.draws / (double)PAR.stretches,

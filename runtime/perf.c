@@ -207,6 +207,41 @@ void perf_replay_thread(void) { prof_replay_tid = plat_thread_id(); }
 int sec_replay_thread(void) { uint32_t t = plat_thread_id(); return t == prof_replay_tid || (!prof_replay_tid && t == prof_render_tid); }
 void perf_main_thread(void) { prof_main_tid = plat_thread_id(); }
 
+// ---- Where the frame's two threads run on a processor with slower cores (Intel's hybrid chips: performance and
+// efficient cores; platform.h plat_cpu_fast). Each looks at its own logical processor once a frame (frame_start.c: the
+// game's main thread at its acquire, the presenting thread, which replays the frame, at its present), and a line every
+// 1,800 presents gives the share of frames each was on a slower core. A laptop with 8 fast and 16 slow cores held the
+// Market at ~61 fps with the GPU waited on in none of the frames and ~20 % of the processor busy (a player, 2026-11-30),
+// where a desktop of like speed per core makes ~100. REKARINA_FAST_CORES=1 keeps both threads on the fast cores (their
+// CPU sets), a test.
+static struct { volatile uint32_t n[2], slow[2]; int on, placed[2]; } PC = {.on = -1};
+void perf_core_sample(int who) {   // who: 0 the game's main thread, 1 the presenting thread
+    if (PC.on < 0) {
+        uint32_t slow = 0;
+        plat_cpu_fast(&slow);
+        int on = slow ? 1 + (rt_knob("FAST_CORES", "0") != 0) : 0;
+        if (__atomic_exchange_n(&PC.on, on, __ATOMIC_ACQ_REL) < 0 && on)
+            rt_log("cpu: %u logical processors on slower cores: where the frame's two threads run is logged%s", slow,
+                   on == 2 ? "; they keep to the fast cores (REKARINA_FAST_CORES)" : " (REKARINA_FAST_CORES=1 keeps them on the fast ones)");
+    }
+    if (PC.on <= 0) return;
+    if (PC.on == 2 && !PC.placed[who]) {
+        PC.placed[who] = 1;
+        int ok = plat_thread_fast_cores();
+        rt_log("cpu: the %s keeps to the fast cores%s", who ? "presenting thread" : "game's main thread", ok ? "" : ": refused");
+    }
+    int s = plat_thread_on_slow_core();
+    if (s < 0) return;
+    __atomic_fetch_add(&PC.n[who], 1, __ATOMIC_RELAXED), __atomic_fetch_add(&PC.slow[who], (uint32_t)s, __ATOMIC_RELAXED);
+    if (who == 1 && PC.n[1] >= 1800) {
+        uint32_t n0 = __atomic_exchange_n(&PC.n[0], 0, __ATOMIC_RELAXED), s0 = __atomic_exchange_n(&PC.slow[0], 0, __ATOMIC_RELAXED);
+        uint32_t n1 = __atomic_exchange_n(&PC.n[1], 0, __ATOMIC_RELAXED), s1 = __atomic_exchange_n(&PC.slow[1], 0, __ATOMIC_RELAXED);
+        rt_log("cpu: last %u presents: the game's main thread was on a slower core in %.0f %% of its frames, the presenting "
+               "thread (it replays the frame) in %.0f %%%s", n1, n0 ? 100.0 * s0 / n0 : 0.0, 100.0 * s1 / n1,
+               PC.on == 2 ? " (both kept to the fast cores: REKARINA_FAST_CORES)" : "");
+    }
+}
+
 void perf_end(int kind, uint64_t t0) {
     if (!t0) return;
     uint32_t tid = plat_thread_id();

@@ -144,6 +144,16 @@ up to a frame of latency. A key set in `rekarina.ini` or the menu wins over the 
 two full barriers and a buffer clear per draw (`vk_exec_draw.c mesh_emu_*`): the same picture and speed on an RTX through that
 path; on RADV and AMD's driver, where a full barrier waits for all fragment work, it is the thing to measure in the forest and the
 field (frame rate with and without it, and any flicker in the grass and plants).
+`fast_cores = 1` (2.0.5-rc.2, off by default) keeps the game's main thread and the presenting thread on the fastest cores of
+a processor with two kinds (Intel's performance and efficient cores) through their CPU sets (`perf.c perf_core_sample`). On such
+a processor the log says every 1,800 presents how often each of the two ran on a slower core; where that share is high and the
+GPU waits on no frame (the held present line's `GPU-bound 0`), the market town's frame rate with and without it is the number
+to compare.
+`mesh_emu_opt = 0` (2.0.5-rc.3, off by default) builds the mesh emulation's kernels without the driver's optimizer
+(`vk_pipeline.c`): the depth pass and the colour pass of the plants then compute their positions the same way, so the
+colour pass's EQUAL test holds without a tolerance; on an RX 6000, the Deck or Arc, whether the white flashes of the plants
+are gone with it and what it costs in frame rate are the numbers to send. `mesh_emu_depth = relax` brings back rc.1's
+tolerance (LESS_OR_EQUAL with a bias), which took the white away and made the plants shimmer and some look wrong.
 Not settled: in the forest the GPU can still fault (amdgpu page fault, reading an address in the 0x8002... range; 0 of 5 runs
 on 1.2.10 with the stock profile, 1 of 2 with these keys), and the Deck is near its memory limit (GTT 7.4 of 8 GiB used).
 

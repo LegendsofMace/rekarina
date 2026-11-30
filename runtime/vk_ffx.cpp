@@ -290,6 +290,12 @@ extern "C" int vk_ffx_load(void) {
     A.configure = (PfnFfxConfigure)(void *)GetProcAddress(m, "ffxConfigure");
     A.query = (PfnFfxQuery)(void *)GetProcAddress(m, "ffxQuery");
     A.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(m, "ffxDispatch");
+#else
+    // AMD ships the FidelityFX API libraries (FSR 3.1, FSR 4, its frame generation) for Windows only. Until 2.0.5-rc.8
+    // the line said the library "lacks the API entry points", which read like a broken install to a player on Linux.
+    (void)lib;
+    rt_log("ffx: AMD FSR 3 and 4 and AMD frame generation come as Windows libraries only: off on Linux (FSR 1 runs)");
+    return 0;
 #endif
     A.ok = A.create && A.destroy && A.configure && A.query && A.dispatch;
     rt_log("ffx: %s %s", lib, A.ok ? (A.v2 ? "loaded (FSR SDK 2: FSR 4 where the card runs it, FSR 3.1 elsewhere)"

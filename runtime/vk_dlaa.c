@@ -511,6 +511,13 @@ void vk_dlaa_init(void) {
     }
     if (vk_dlaa_wanted() && fsr3()) {
         N.available = vk_ffx_load();
+#ifndef _WIN32
+        if (!N.available) {   // FSR 3 and 4 are Windows libraries (vk_ffx_load): FSR 1, the runtime's own shaders
+            fsr3_on = 0, fsr1_on = 1, N.available = 1;
+            rt_log("dlaa: the upscaler is AMD FSR 1 (spatial, EASU + RCAS): FSR 3 and 4 do not run on Linux");
+            return;
+        }
+#endif
         rt_log("dlaa: the temporal upscaler is AMD FSR%s", N.available ? "" : ", which is missing: the game's own scaling");
         return;
     }
@@ -520,6 +527,14 @@ void vk_dlaa_init(void) {
         fsr3_on = 1, N.available = 1;
         rt_log("dlaa: DLSS cannot run here: AMD FSR takes its place");
     }
+#ifndef _WIN32
+    // Linux on a card without DLSS: until 2.0.5-rc.8 the switch and the mode did nothing there (an RX 9070 XT under
+    // CachyOS: "FSR / upscaling in the menu does nothing"); the menu offers FSR 1 in their place (menu.cpp rows_upscale)
+    else if (vk_dlaa_wanted() && !N.available) {
+        fsr1_on = 1, N.available = 1;
+        rt_log("dlaa: DLSS cannot run here and FSR 3 and 4 do not run on Linux: AMD FSR 1 (spatial) takes its place");
+    }
+#endif
 }
 
 static void dlss_init(void) {
@@ -2284,14 +2299,17 @@ static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing writt
             if (D.sizes[i].out) free_size(&D.sizes[i]);
         D.last = NULL, D.preset_dirty = 0;
     }
+    // FSR 1 at the picture's own size: nothing to scale, the scene stays as drawn. Before the size's entry: taken here,
+    // every such frame counted as another size (the history reset, frame generation's too, and the "scene is" line in
+    // the log each frame: 70,000 lines in a GTX 1060 player's report at 50 % render scale, 2026-11-30).
+    int spatial = fsr1();
+    if (spatial && dst == t) return 0;
     struct Size *e = size_for(cb, w, h, ow, oh);
     if (!e) return dl_pause("work image creation", 0), 0;
     if (e != D.last) {   // another size's history is from another moment
         D.reset = 1, D.why[0]++, e->chars_ok = 0;
         rt_log("dlaa: the scene is %ux%u now (output %ux%u, %llu frames so far)", w, h, ow, oh, (unsigned long long)D.evals);
     }
-    int spatial = fsr1();
-    if (spatial && dst == t) return 0;   // FSR 1 at the picture's own size: nothing to scale, the scene stays as drawn
     if (!fsr3() && !spatial && !D.params && !NGX_OK(N.alloc_params(&D.params))) return dl_pause("parameter allocation", 0), 0;
     NgxParam *p = D.params;
     VkImageView zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,

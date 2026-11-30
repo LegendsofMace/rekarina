@@ -9,7 +9,7 @@
 // and appends them, keyed by the driver's own key for the create info (vkGetPipelineKeyKHR); a build the store holds is
 // made from them. The file names the driver's global key: a new driver or card starts it empty.
 //
-// REKARINA_PIPE_BINARY=0|1 (default 1 on AMD's RDNA 1 / 2 branch, hw_policy.c amd_sc; 0 elsewhere): on asks the device
+// REKARINA_PIPE_BINARY=0|1 (default 1 on AMD's Windows driver, both its branches, hw_policy.c amd_prop; 0 elsewhere): on asks the device
 // for VK_KHR_pipeline_binary and VK_KHR_maintenance5 (vk_device.c create_device). An RX 6600's second start with it
 // (2.0.0-rc.12, 2026-11-27): 10,283 pipelines made from the store and 7 built, a 329 MiB file, the entry step's last
 // build returned after 1.2 s where it took 304 s without it. NVIDIA's own disk cache keeps everything already, so there
@@ -70,8 +70,11 @@ static struct {
 } PB = {.on = -1, .wanted = -1, .lock = PLAT_MUTEX_INIT};
 
 int vk_pbin_wanted(void) {
-    // On by default on AMD's RDNA 1 / 2 branch (hw_policy.c amd_sc, decided at the start of vk_device.c create_device)
-    if (PB.wanted < 0) PB.wanted = rt_knob("PIPE_BINARY", hw_pol.amd_sc ? "1" : "0") != 0;
+    // On by default on AMD's Windows driver (hw_policy.c amd_prop, decided at the start of vk_device.c create_device): its
+    // RDNA 1 / 2 branch (amd_sc) since 2.0.0-rc.13, and its LLPC branch (RX 7000 / 9000) since 2.0.5: an RX 9060 XT found
+    // 181 of 11,455 graphics pipelines in the driver's cache at each start and built the rest for about ten minutes, and
+    // with pipe_binary = 1 its second start was quick (a player, 2026-11-30).
+    if (PB.wanted < 0) PB.wanted = rt_knob("PIPE_BINARY", hw_pol.amd_prop ? "1" : "0") != 0;
     return PB.wanted;
 }
 

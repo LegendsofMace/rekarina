@@ -18,6 +18,7 @@
 #include "vk_dlssg.h"
 
 static uint32_t g_gfx_queues = 1;   // queues the graphics family offers (pick_device)
+static uint32_t g_awb_queues;       // queues the compute-only family offers (pick_device)
 
 static VkCtx g_vk;
 static int g_ready;
@@ -521,7 +522,7 @@ again:
     g_vk.awb_family = UINT32_MAX;
     for (uint32_t i = 0; i < nq; i++)   // a compute-only family (async compute; the async write-back runs there)
         if ((qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
-            g_vk.awb_family = i;
+            g_vk.awb_family = i, g_awb_queues = qp[i].queueCount;
             break;
         }
     for (uint32_t i = 0; i < nq; i++)   // a family that does transfer only (async DMA engine)
@@ -1051,10 +1052,19 @@ static int create_device(void) {
                                           .queueFamilyIndex = g_vk.xfer_family, .queueCount = 1, .pQueuePriorities = &prio};
         nqi = 2;
     }
+    // AMD frame generation's present queue (vk_fg_present_compute): a second queue of the compute-only family, beside the
+    // async write-back's first
+    // and its async compute queue for the generation work (vk_fg_async_wanted, REKARINA_FG_ASYNC): the next one
+    int fg_compute = nq_gfx >= 2 && g_vk.awb_family != UINT32_MAX && g_awb_queues >= 2 &&
+                     vk_fg_present_compute(gfx_window_vk_presentable(g_vk.instance, g_vk.phys, g_vk.awb_family));
+    int fg_async = nq_gfx >= 2 && g_vk.awb_family != UINT32_MAX && vk_fg_async_wanted() &&
+                   g_awb_queues >= 2u + (fg_compute ? 1u : 0u);
+    uint32_t ncomp = 1u + (fg_compute ? 1u : 0u) + (fg_async ? 1u : 0u);
     if (g_vk.awb_family != UINT32_MAX && g_vk.awb_family != g_vk.gfx_family && g_vk.awb_family != g_vk.xfer_family)
         qi[nqi++] = (VkDeviceQueueCreateInfo){.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-                                              .queueFamilyIndex = g_vk.awb_family, .queueCount = 1, .pQueuePriorities = &prio};
-    else g_vk.awb_family = UINT32_MAX;
+                                              .queueFamilyIndex = g_vk.awb_family, .queueCount = ncomp,
+                                              .pQueuePriorities = prio_all};
+    else g_vk.awb_family = UINT32_MAX, fg_compute = fg_async = 0;
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &c->f2, .queueCreateInfoCount = nqi,
                              .pQueueCreateInfos = qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     VkResult r = vk_dlssg_create_device(g_vk.instance, g_vk.phys, &di, &g_vk.device);
@@ -1092,9 +1102,16 @@ static int create_device(void) {
     vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 0, &g_vk.gfx_queue);
     if (nq_gfx >= 2) {
         VkQueue present, acquire;
-        vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 1, &present);
+        if (fg_compute) vkGetDeviceQueue(g_vk.device, g_vk.awb_family, 1, &present);
+        else vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, 1, &present);
         vkGetDeviceQueue(g_vk.device, g_vk.gfx_family, nq_gfx - 1, &acquire);
-        vk_fg_queues(present, acquire);
+        VkQueue async = VK_NULL_HANDLE;
+        if (fg_async) vkGetDeviceQueue(g_vk.device, g_vk.awb_family, ncomp - 1, &async);
+        vk_fg_queues(present, fg_compute ? g_vk.awb_family : g_vk.gfx_family, acquire, async, g_vk.awb_family);
+        rt_log("fg: queues: the graphics family offers %u, the compute-only family %u; AMD frame generation presents on the "
+               "%s family's second queue%s (REKARINA_FG_PRESENT_QUEUE, REKARINA_FG_ASYNC)", g_gfx_queues, g_awb_queues,
+               fg_compute ? "compute-only" : "graphics",
+               fg_async ? ", its generation work on a compute queue of its own" : ", its generation work beside the game's");
     }
     if (g_vk.xfer_family != g_vk.gfx_family) vkGetDeviceQueue(g_vk.device, g_vk.xfer_family, 0, &g_vk.xfer_queue);
     else { g_vk.xfer_queue = g_vk.gfx_queue; g_vk.xfer_shared = 1; }

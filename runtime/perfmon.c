@@ -8,8 +8,9 @@
 // Adapted from SavageWindRecomp's runtime/perfmon.c (https://github.com/Revivedx/SavageWindRecomp @
 // 575ad88e02f9a89a9a885d90039d48af33c982f4, MIT, Copyright (c) 2026 Revivedx and the Savage Wind Recomp contributors,
 // Copyright (c) 2026 Peiikai): the frame ring and its one-second summary, the NVML calls, the sampler loop. The
-// Windows, Linux and macOS sampling moved behind platform.h, GPU load and video memory come from the system's counters
-// for every vendor, and the sampler stops when the overlay leaves full.
+// Windows, Linux and macOS sampling moved behind platform.h, video memory comes from the system's counters for every
+// vendor, the GPU load from the vendor's driver where it gives one (else the system's counters), and the sampler stops
+// when the overlay leaves full.
 //
 // The ADL declarations (AdapterInfo, ADLSingleSensorData, ADLPMLogDataOutput, the ADL_PMLOG_* sensor numbers and the
 // ADL2_* signatures) are copied from AMD's display-library include/adl_structures.h, adl_defines.h and adl_sdk.h
@@ -199,7 +200,10 @@ static void nvml_sample(PerfStats *s) {
     NvmlUtil u;
     NvmlMem m;
     unsigned v;
-    if (s->gpu_pct < 0 && nv.util && nv.util(nv.dev, &u) == 0) s->gpu_pct = (float)u.gpu;   // the system's counters first
+    // The driver's own busy time wins over the system's, as the vendor's tools show it: on an RTX 4050 laptop Windows'
+    // engine counters read 38 % while RTSS said 81 % and the GPU was busy 12 ms of every 16.7 ms frame (2026-11-30); on
+    // a desktop RTX 5070 the two agree within 3 points.
+    if (nv.util && nv.util(nv.dev, &u) == 0) s->gpu_pct = (float)u.gpu;
     if (nv.mem && nv.mem(nv.dev, &m) == 0) {
         if (s->vram_used_mb < 0) s->vram_used_mb = (float)(m.used >> 20);
         s->vram_total_mb = (float)(m.total >> 20);
@@ -287,7 +291,7 @@ static void adl_sample(PerfStats *s) {
     adl.log.size = sizeof adl.log;
     if (adl.pmlog(adl.ctx, adl.index, &adl.log) != 0) return;
     const AdlSensor *v = adl.log.sensors;
-    if (s->gpu_pct < 0 && v[ADL_PMLOG_INFO_ACTIVITY_GFX].supported)   // the system's counters first
+    if (v[ADL_PMLOG_INFO_ACTIVITY_GFX].supported)   // the driver's own busy time wins, as with NVML
         s->gpu_pct = (float)v[ADL_PMLOG_INFO_ACTIVITY_GFX].value;
     if (v[ADL_PMLOG_TEMPERATURE_EDGE].supported) s->gpu_temp_c = (float)v[ADL_PMLOG_TEMPERATURE_EDGE].value;
     else if (v[ADL_PMLOG_TEMPERATURE_HOTSPOT].supported) s->gpu_temp_c = (float)v[ADL_PMLOG_TEMPERATURE_HOTSPOT].value;

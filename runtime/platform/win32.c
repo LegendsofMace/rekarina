@@ -154,6 +154,64 @@ int plat_thread_own_core(void) {
 
 int plat_process_affinity(uint64_t mask) { return SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)mask) != 0; }
 
+// The CPU sets by speed, read once: the ids of the fastest efficiency class's sets, and which logical processors of group 0
+// are on slower cores. REKARINA_CPU_SLOW=<n> (plat_cpu_fast) calls group 0's last n logical processors slow instead, so
+// the paths below run on a machine with one kind of core.
+static struct { volatile int known; uint64_t slow_lp; ULONG fast[256]; ULONG nfast; } CS;
+static PlatMutex cs_lock = PLAT_MUTEX_INIT;
+static void cpu_sets_read(void) {
+    if (__atomic_load_n(&CS.known, __ATOMIC_ACQUIRE)) return;
+    plat_mutex_lock(&cs_lock);
+    if (!CS.known) {
+        HMODULE k = GetModuleHandleA("kernel32.dll");
+        BOOL (WINAPI *info)(void *, ULONG, PULONG, HANDLE, ULONG) = (void *)GetProcAddress(k, "GetSystemCpuSetInformation");
+        ULONG len = 0;
+        if (info) info(NULL, 0, &len, GetCurrentProcess(), 0);
+        uint8_t *buf = len ? malloc(len) : NULL;
+        if (buf && info(buf, len, &len, GetCurrentProcess(), 0)) {
+            uint32_t slow = 0, fast = plat_cpu_fast(&slow), n = fast + slow;
+            const char *fake = cfg_env("REKARINA_CPU_SLOW");
+            int faked = fake && atoi(fake) > 0, top = -1;
+            for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
+                const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
+                if (!e->size) break;
+                if (e->type == 0 && e->eff > top) top = e->eff;
+                at += e->size;
+            }
+            for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
+                const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
+                if (!e->size) break;
+                if (e->type == 0) {
+                    int is_slow = faked ? e->group == 0 && e->lp >= n - slow : e->eff != top;
+                    if (is_slow && e->group == 0 && e->lp < 64) CS.slow_lp |= 1ull << e->lp;
+                    else if (!is_slow && CS.nfast < 256) CS.fast[CS.nfast++] = e->id;
+                }
+                at += e->size;
+            }
+        }
+        free(buf);
+        __atomic_store_n(&CS.known, 1, __ATOMIC_RELEASE);
+    }
+    plat_mutex_unlock(&cs_lock);
+}
+
+int plat_thread_on_slow_core(void) {
+    cpu_sets_read();
+    if (!CS.slow_lp) return -1;
+    PROCESSOR_NUMBER pn;
+    GetCurrentProcessorNumberEx(&pn);
+    if (pn.Group != 0 || pn.Number >= 64) return -1;
+    return (int)((CS.slow_lp >> pn.Number) & 1);
+}
+
+int plat_thread_fast_cores(void) {
+    cpu_sets_read();
+    if (!CS.slow_lp || !CS.nfast) return 0;
+    BOOL (WINAPI *thread_sets)(HANDLE, const ULONG *, ULONG) =
+        (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadSelectedCpuSets");
+    return thread_sets && thread_sets(GetCurrentThread(), CS.fast, CS.nfast) ? 1 : 0;
+}
+
 uint32_t plat_cpu_fast(uint32_t *slow) {
     static uint32_t fast, rest, known;
     if (!known) {

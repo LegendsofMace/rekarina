@@ -1331,11 +1331,18 @@ extern "C" int vk_dlaa_dlss_offered(void);      // vk_dlaa.c: NVIDIA DLSS can ru
 // The upscaler REKARINA_TAA gives on this device at the next start (vk_dlaa.c fsr3, fsr1, vk_dlaa_init): "dlss",
 // "fsr3" or "fsr1". dlss, unset (the device's own) and a value the runtime does not know take DLSS where it runs and AMD
 // FSR in its place elsewhere; fsr1 with frame generation asked takes FSR 3.1, whose motion vectors the generation needs.
+// On Linux FSR 3 does not run (AMD ships it for Windows only, vk_ffx.cpp vk_ffx_load): FSR 1 takes its place there.
+#ifdef _WIN32
+static const bool fsr3_here = true;
+#else
+static const bool fsr3_here = false;
+#endif
 static const char *taa_in_effect(bool dlss_here, bool fg) {
     const char *v = cfg_value("REKARINA_TAA");
-    if (!strcmp(v, "fsr1")) return fg ? "fsr3" : "fsr1";
-    if (!strcmp(v, "fsr3")) return "fsr3";
-    return dlss_here ? "dlss" : "fsr3";
+    const char *fsr = fsr3_here ? "fsr3" : "fsr1";
+    if (!strcmp(v, "fsr1")) return fg ? fsr : "fsr1";
+    if (!strcmp(v, "fsr3")) return fsr;
+    return dlss_here ? "dlss" : fsr;
 }
 
 // The upscaling group. The rows offer what runs on this device and show the setting as what it runs here; a row that
@@ -1358,13 +1365,13 @@ static void rows_upscale(void) {
         const char *values[3], *names[3];
         int n = 0, cur = -1;
         if (dlss_here) values[n] = "dlss", names[n++] = "NVIDIA DLSS";
-        values[n] = "fsr3", names[n++] = "AMD FSR";
-        if (!fg) values[n] = "fsr1", names[n++] = "AMD FSR 1";
+        if (fsr3_here) values[n] = "fsr3", names[n++] = "AMD FSR";
+        if (!fg || !fsr3_here) values[n] = "fsr1", names[n++] = "AMD FSR 1";
         for (int i = 0; i < n; i++)
             if (!strcmp(values[i], taa)) cur = i;
         const char *note = fg && !strcmp(cfg_value("REKARINA_TAA"), "fsr1") ? menu_text(UI_MENU_TAA_FSR_FOR_FG) : nullptr;
         if (!on) opt_disable_next(needs_on);
-        opt_default_next(dlss_here ? "dlss" : "fsr3");   // the device's own (cfg.c: taa has no fixed default)
+        opt_default_next(dlss_here ? "dlss" : fsr3_here ? "fsr3" : "fsr1");   // the device's own (cfg.c: taa has no fixed default)
         opt_choice_list("REKARINA_TAA", UI_MENU_TAA, values, names, n, dlss_here ? UI_MENU_TAA_DESC : UI_MENU_TAA_DESC_FSR,
                         cur, note);
     }

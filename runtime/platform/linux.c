@@ -157,6 +157,8 @@ int plat_cpu_cores(uint64_t *all, uint64_t *first) {
 // Linux has no process-wide affinity: each thread of /proc/self/task gets the mask, and threads started later inherit
 // it from the thread that starts them.
 int plat_thread_own_core(void) { return -1; }
+int plat_thread_on_slow_core(void) { return -1; }   // not asked: the scheduler places by load (plat_thread_background)
+int plat_thread_fast_cores(void) { return 0; }
 
 int plat_process_affinity(uint64_t mask) {
     cpu_set_t set;
@@ -895,8 +897,9 @@ static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
 // it, and plat_mem_written reports the dirty pages and, on reset, closes them again. A protection asked for with plat_mem_protect stays in
 // pstate ("wanted"); the one the page really has is eff_prot's composition of it with the dirty bit. bk_lock orders
 // the fault handler, plat_mem_protect, the written scan and (back/unback) the swap; nothing under it touches guest memory.
-enum { PB_BACKED = 1, PB_DIRTY = 2 };
+enum { PB_BACKED = 1, PB_DIRTY = 2, PB_HOT = 4 };
 static uint8_t *pback;                    // PB_* per page, mapped with pstate
+static uint8_t *pcount;                   // per page, mapped with pstate: bk_reset_page's count (hot blocks below)
 static volatile int64_t nbacked;          // pages with PB_BACKED
 static volatile uint32_t bk_lock;
 static volatile uint32_t bk_hold;         // a back/unback swap is under way: writes to [bk_lo, bk_hi) wait
@@ -964,6 +967,46 @@ static void bk_block_init(void) {   // not in the fault handler: getenv
     bk_block = p2;
 }
 
+// Hot blocks. A block the game writes between every two checks of it paid a fault (a signal, an mprotect and its TLB
+// flush on every core running the process) and a closing mprotect at every check, and its bytes are reported written
+// anyway. A page reported written at bk_hot_after resets in a row is left open and marked PB_HOT: every check reports
+// it written (it stays PB_DIRTY) and nothing closes it, so its writes cost nothing; after bk_hot_keep checks it is
+// closed again like any other, so a block that went quiet is watched by faults once more (bk_hot_after resets later it
+// is hot again if it is still written each time). A page kept open is reported whether or not it was written: the
+// consumers (the mirrors, the texture checks) read its bytes again, 4 KiB a page, which costs less than the fault and
+// the two protections it saves. The count per page (pcount) is the resets in a row that found it written while it is
+// not hot, the checks it was kept open through while it is. 0 bk_hot_after: off. plat_mem_dirty_hot sets both.
+static int bk_hot_after = 3, bk_hot_keep = 60;
+
+// What the write watch of driver-backed pages costs (plat_mem_dirty_stats): the write faults and the time spent
+// handling them (the signal's own delivery and return are not in it), the closing protections of a reset and the pages
+// they closed, the resets' scans with their time (closings included), the pages reported while kept open, and the
+// pages that turned hot.
+static volatile uint64_t ds_faults, ds_fault_ns, ds_closes, ds_closed, ds_scans, ds_scan_ns, ds_kept, ds_heated;
+
+static uint64_t ds_now(void) {   // CLOCK_MONOTONIC through the vDSO: safe in the signal handler
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+void plat_mem_dirty_hot(int after, int keep) {
+    bk_hot_after = after < 0 ? 0 : after > 200 ? 200 : after;
+    bk_hot_keep = keep < 1 ? 1 : keep > 250 ? 250 : keep;
+}
+
+void plat_mem_dirty_stats(PlatDirtyStats *s) {
+    s->faults = __atomic_exchange_n(&ds_faults, 0, __ATOMIC_RELAXED);
+    s->fault_ns = __atomic_exchange_n(&ds_fault_ns, 0, __ATOMIC_RELAXED);
+    s->closes = __atomic_exchange_n(&ds_closes, 0, __ATOMIC_RELAXED);
+    s->closed_pages = __atomic_exchange_n(&ds_closed, 0, __ATOMIC_RELAXED);
+    s->scans = __atomic_exchange_n(&ds_scans, 0, __ATOMIC_RELAXED);
+    s->scan_ns = __atomic_exchange_n(&ds_scan_ns, 0, __ATOMIC_RELAXED);
+    s->kept_pages = __atomic_exchange_n(&ds_kept, 0, __ATOMIC_RELAXED);
+    s->heated_pages = __atomic_exchange_n(&ds_heated, 0, __ATOMIC_RELAXED);
+    s->hot_after = bk_hot_after, s->hot_keep = bk_hot_keep, s->block_pages = (int)bk_block;
+}
+
 // bk_lock held, [lo, hi) backed pages wanted read-write whose opening failed (at the mapping limit): opens them with the
 // run of clean backed pages around them in one mprotect and marks them all dirty. 1 when they are open.
 static int bk_open_wide(uint64_t lo, uint64_t hi) {
@@ -990,6 +1033,7 @@ static int bk_write_fault(uint64_t addr) {
     uint64_t pg = addr / PG;
     if (!(pback[pg] & PB_BACKED)) return 0;
     int r = 0;
+    uint64_t t0 = ds_now();
     bk_spin();
     if (pstate[pg] == PS_RW && (pback[pg] & PB_BACKED)) {
         // The page's block: its backed pages wanted read-write are marked and opened together (bk_apply: one mprotect
@@ -1003,6 +1047,8 @@ static int bk_write_fault(uint64_t addr) {
         r = bk_apply(b0 * PG, (b1 - b0) * PG) || bk_open_wide(lo, hi);
     }
     bk_unspin();
+    __atomic_add_fetch(&ds_faults, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&ds_fault_ns, ds_now() - t0, __ATOMIC_RELAXED);
     return r;
 }
 
@@ -1036,6 +1082,8 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         pstate = p == MAP_FAILED ? NULL : p;
         p = mmap(NULL, PS_LIMIT / PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         pback = p == MAP_FAILED ? NULL : p;
+        p = mmap(NULL, PS_LIMIT / PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        pcount = p == MAP_FAILED ? NULL : p;
     }
     if (watch && ww_fd < 0 && pm_fd < 0) ww_open();
     void *p = pstate && addr + n <= PS_LIMIT
@@ -1153,25 +1201,58 @@ static int scan_written(uint64_t at, uint64_t end, uint64_t *pages, uint64_t *go
 // whole dirty blocks splits nothing inside it). A closing that fails (at the mapping limit, bk_open_wide) leaves the
 // pages open: they stay dirty, so their writes are reported again rather than lost.
 static void bk_close_run(uint64_t p0, uint64_t n) {
-    if (!n || !mprotect((void *)(uintptr_t)(p0 * PG), n * PG, PROT_READ)) return;
+    if (!n) return;
+    __atomic_add_fetch(&ds_closes, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&ds_closed, n, __ATOMIC_RELAXED);
+    if (!mprotect((void *)(uintptr_t)(p0 * PG), n * PG, PROT_READ)) return;
     for (uint64_t p = p0; p < p0 + n; p++) pback[p] |= PB_DIRTY;
     if (__atomic_fetch_add(&bk_close_fails, 1, __ATOMIC_RELAXED) == 0)
         fprintf(stderr, "platform: driver-backed pages could not be closed again (%s): they stay open and count as "
                         "written\n", strerror(errno));
 }
 
+// bk_lock held, a page reported written at a reset and wanted read-write (hot blocks above): 1 when it stays open and
+// dirty, 0 when the reset closes it.
+static int bk_keep_open(uint64_t pg, uint64_t *kept, uint64_t *heated) {
+    unsigned c = pcount[pg] + 1u;
+    if (pback[pg] & PB_HOT) {
+        if (c >= (unsigned)bk_hot_keep) {   // watched by its faults again from here
+            pcount[pg] = 0;
+            return 0;
+        }
+        pcount[pg] = (uint8_t)c;
+        ++*kept;
+        return 1;
+    }
+    if (c >= (unsigned)bk_hot_after) {
+        pcount[pg] = 0;
+        pback[pg] |= PB_HOT;
+        ++*heated, ++*kept;
+        return 1;
+    }
+    pcount[pg] = (uint8_t)c;
+    return 0;
+}
+
 static void scan_dirty(uint64_t at, uint64_t end, uint64_t *pages, uint64_t *got, uint64_t max, int reset) {
+    uint64_t t0 = reset ? ds_now() : 0, kept = 0, heated = 0;
+    int hot = reset && bk_hot_after > 0 && pcount;
     bk_spin();
     uint64_t r0 = 0, rn = 0;   // the run of reported read-write pages closed together
     for (uint64_t a = at; a < end && *got < max; a += PG) {
         uint64_t pg = a / PG;
         if (!(pback[pg] & PB_DIRTY)) {
+            if (hot && pcount[pg]) pcount[pg] = 0;   // not written since the last reset: its run ends (never a hot page)
             bk_close_run(r0, rn), rn = 0;
             continue;
         }
         pages[(*got)++] = a;
         if (!reset) continue;
-        pback[pg] &= (uint8_t)~PB_DIRTY;
+        if (hot && pstate[pg] == PS_RW && bk_keep_open(pg, &kept, &heated)) {   // stays open and dirty
+            bk_close_run(r0, rn), rn = 0;
+            continue;
+        }
+        pback[pg] &= (uint8_t)~(PB_DIRTY | PB_HOT);
         if (pstate[pg] != PS_RW) {
             bk_close_run(r0, rn), rn = 0;
         } else if (rn && r0 + rn == pg) {
@@ -1183,6 +1264,12 @@ static void scan_dirty(uint64_t at, uint64_t end, uint64_t *pages, uint64_t *got
     }
     bk_close_run(r0, rn);
     bk_unspin();
+    if (reset) {
+        __atomic_add_fetch(&ds_scans, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&ds_scan_ns, ds_now() - t0, __ATOMIC_RELAXED);
+        if (kept) __atomic_add_fetch(&ds_kept, kept, __ATOMIC_RELAXED);
+        if (heated) __atomic_add_fetch(&ds_heated, heated, __ATOMIC_RELAXED);
+    }
 }
 
 uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
@@ -1275,6 +1362,7 @@ int plat_mem_back(uint64_t addr, uint64_t n, int (*place)(void *ctx), void *ctx)
     if (ok) {
         bk_spin();
         for (uint64_t i = 0; i < npg; i++) pback[addr / PG + i] = (uint8_t)(PB_BACKED | (seed[i] ? PB_DIRTY : 0));
+        if (pcount) memset(pcount + addr / PG, 0, npg);
         __atomic_add_fetch(&nbacked, (int64_t)npg, __ATOMIC_RELAXED);
         bk_unspin();
     }
@@ -1331,6 +1419,7 @@ int plat_mem_unback(uint64_t addr, uint64_t n, int (*release)(void *ctx), void *
         }
         bk_spin();
         memset(pback + addr / PG, 0, npg);
+        if (pcount) memset(pcount + addr / PG, 0, npg);
         __atomic_sub_fetch(&nbacked, (int64_t)npg, __ATOMIC_RELAXED);
         bk_unspin();
     } else if (tmp) {

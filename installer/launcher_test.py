@@ -2084,5 +2084,103 @@ class SetupTest(Sandbox):
         self.assertEqual(eta.load_timings(), {'oot_lift': {'first': 98.3}})
 
 
+class AppImageTest(Sandbox):
+    """Linux: the launcher run from an AppImage (APPIMAGE) downloads a version's AppImage beside itself, checked against the
+    signed SHA256SUMS-linux, and restart() renames it over the file the player started (update.py, "On Linux")."""
+    SEED = bytes(range(32))
+
+    def setUp(self):
+        super().setUp()
+        update.SIGNING_KEYS = (ed25519.public_key(self.SEED).hex(),)
+        self.env = {k: os.environ.get(k) for k in ('APPIMAGE', 'REKARINA_UPDATE_DOWNLOADS', 'REKARINA_UPDATE_TEST_DOWNLOADS')}
+        self.apps = self.dir / 'apps'
+        self.apps.mkdir()
+        self.image = self.apps / 'Rekarina-2.0.5-rc.3-x86_64.AppImage'
+        self.image.write_bytes(self.appimage_bytes(b'old'))
+        os.environ.update(APPIMAGE=str(self.image), REKARINA_UPDATE_DOWNLOADS=self.server.url + '/rel',
+                          REKARINA_UPDATE_TEST_DOWNLOADS=self.server.url + '/test')
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        super().tearDown()
+
+    @staticmethod
+    def appimage_bytes(tag):
+        return b'\x7fELF\x02\x01\x01\x00AI\x02' + b'\x00' * 5 + tag * 1000
+
+    def serve(self, version, body, folder='test', seed=None, sums=None):
+        name = update.appimage_name(version)
+        self.server.routes[f'/{folder}/{version}/{name}'] = (200, {}, body)
+        text = sums if sums is not None else f'{hashlib.sha256(body).hexdigest()}  {name}\n'.encode()
+        self.server.routes[f'/{folder}/{version}/SHA256SUMS-linux'] = (200, {}, text)
+        self.server.routes[f'/{folder}/{version}/SHA256SUMS-linux.sig'] = (200, {}, ed25519.sign(seed or self.SEED, text).hex().encode())
+        return {'version': version, **update.linux_files(version)}
+
+    def test_can_apply_from_an_appimage(self):
+        self.assertTrue(update.can_apply(self.dir / 'anywhere'))
+        os.environ.pop('APPIMAGE')
+        self.assertEqual(update.can_apply(self.dir / 'anywhere'), False)
+
+    def test_install_then_restart_swaps_the_file(self):
+        new = self.appimage_bytes(b'new')
+        info = self.serve('2.0.5-rc.4', new)
+        got = update.install(info, self.dir / 'mount')
+        self.assertEqual((got.read_bytes(), got.parent.name), (new, update.APPIMAGE_STAGE))
+        self.assertEqual(update.staged_version(), '2.0.5-rc.4')
+        self.assertEqual(self.image.read_bytes(), self.appimage_bytes(b'old'))   # nothing replaced before the restart
+        with mock.patch.object(update.subprocess, 'Popen') as popen:
+            self.assertTrue(update.restart(self.dir / 'mount'))
+        self.assertEqual(self.image.read_bytes(), new)
+        args, kw = popen.call_args
+        self.assertEqual(args[0], [str(self.image), '--after-update'])
+        self.assertNotIn('APPIMAGE', kw['env'])
+        self.assertEqual(update.staged_version(), '')
+        update.cleanup()
+        self.assertFalse((self.apps / update.APPIMAGE_STAGE).exists())
+
+    def test_restart_without_a_download_starts_the_same_file(self):
+        with mock.patch.object(update.subprocess, 'Popen') as popen:
+            self.assertTrue(update.restart())
+        self.assertEqual(popen.call_args[0][0], [str(self.image)])
+        self.assertEqual(self.image.read_bytes(), self.appimage_bytes(b'old'))
+
+    def test_other_key_is_refused(self):
+        info = self.serve('2.0.5-rc.4', self.appimage_bytes(b'new'), seed=b'x' * 32)
+        with self.assertRaises(update.UpdateError) as e:
+            update.install(info)
+        self.assertEqual(e.exception.id, 'update.bad_signature')
+        self.assertEqual(update.staged_version(), '')
+
+    def test_wrong_bytes_are_refused(self):
+        info = self.serve('2.0.5-rc.4', self.appimage_bytes(b'new'), sums=f'{"0" * 64}  {update.appimage_name("2.0.5-rc.4")}\n'.encode())
+        with self.assertRaises(update.UpdateError):
+            update.install(info)
+        self.assertEqual(update.staged_version(), '')
+
+    def test_not_an_appimage_is_refused(self):
+        info = self.serve('2.0.5-rc.4', b'MZ' + b'\x00' * 2000)
+        with self.assertRaises(update.UpdateError) as e:
+            update.install(info)
+        self.assertEqual(e.exception.id, 'update.bad_archive')
+        self.assertEqual(update.staged_version(), '')
+
+    def test_versions_before_signed_linux_builds_have_no_download(self):
+        self.assertIsNone(update.linux_files('2.0.5-rc.3')['asset'])          # test builds: from rc.4
+        self.assertIsNone(update.linux_files('2.0.4')['asset'])               # releases: from 2.0.5
+        self.assertIsNone(update.linux_files('2.0.0-rc.8')['asset'])
+        self.assertTrue(update.linux_files('2.0.5-rc.4')['asset']['url'].endswith('/test/2.0.5-rc.4/Rekarina-2.0.5-rc.4-x86_64.AppImage'))
+        self.assertTrue(update.linux_files('2.0.5')['sig_url'].endswith('/rel/2.0.5/SHA256SUMS-linux.sig'))
+
+    def test_check_names_the_appimage(self):
+        self.serve_release('2.0.5')
+        info = update.check(self.root('2.0.4'), force=True, now=1)
+        self.assertTrue(info['available'])
+        self.assertEqual((info['asset']['name'], info['can_apply']), ('Rekarina-2.0.5-x86_64.AppImage', True))
+
+
 if __name__ == '__main__':
     unittest.main()
