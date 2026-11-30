@@ -159,9 +159,16 @@ or `Rekarina-<version>-x86_64.AppImage` from the release), make it executable an
 and the steps are the same. On a Deck the first build takes about half an hour.
 
 <p align="center">
-  <img src="docs/media/launcher-home.jpg" alt="The launcher" width="49%">
+  <img src="docs/media/launcher-home.jpg" alt="The launcher, ready to play" width="49%">
   <img src="docs/media/launcher-install.jpg" alt="The launcher building the game" width="49%">
 </p>
+<p align="center">
+  <img src="docs/media/launcher-saves.jpg" alt="The launcher's Saves page: playthroughs side by side" width="49%">
+  <img src="docs/media/launcher-mods.jpg" alt="The launcher's Mods page" width="49%">
+</p>
+
+Rekarina is also on [RecompLauncher](https://recomplauncher.com/game/rekarina), which downloads the same signed files
+from these releases.
 
 The same launcher as a folder is `Rekarina-Setup-<version>-windows.zip`, for those who would rather unpack it
 themselves; start `Rekarina-Launcher.exe` in it.
@@ -186,9 +193,6 @@ what changed and re-prepares the shaders, so the first minutes after an update d
   instead of mesh shaders (their driver lost the device with them), at some cost in frame rate; on the RX 5000 the
   grass can still flash white. On the RX 7000 and 9000 the shadow of something very tall right above the hero can be
   missing. [docs/oot-notes.md](docs/oot-notes.md) ("AMD") has the details.
-- **Intel Arc** draws the grass without its textures.
-- The title screen's sky breaks into blocks after loading a save, going back to the title, loading again and going
-  back again.
 - Above 60 fps some sounds can go missing, such as the scrape of a pushed block.
 - A flicker near the guard's rail in the desert fortress; with HDR on, black rings around leaves and a lower frame
   rate with the Psycho tone mapping; some items take seconds to collect.
