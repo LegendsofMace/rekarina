@@ -76,8 +76,12 @@ typedef struct UseEnt {                                    // code hash -> use m
     UseMask m;
 } UseEnt;
 
+// Stable IDs in pipeline records; zero means no runtime splice.
+enum { SPLICE_RENODX = 1, SPLICE_HDR_AA = 5, SPLICE_AA_MASK = 8, SPLICE_DOF = 9 };
+
 struct GfxShader {
     struct GfxShader *next;
+    uint8_t splice;
     uint8_t key[32];
     uint8_t iid[32];                                       // input id (see the keys at the top)
     uint32_t *spirv;
@@ -740,6 +744,7 @@ const GfxShader *gfx_shader_renodx_variant(const GfxShader *s, GfxRenodxVariant 
         GfxShader *variant = base->renodx[slot];
         if (variant) {
             memcpy(variant->iid, s->iid, sizeof s->iid);
+            variant->splice = SPLICE_RENODX + slot;
             if (meter_binding) {
                 int n = variant->nres[GFX_RES_SSBO];
                 GfxShaderRes *res = realloc(variant->res[GFX_RES_SSBO], (n + 1) * sizeof *res);
@@ -789,7 +794,10 @@ const GfxShader *gfx_shader_renodx_aa(const GfxShader *s, unsigned role) {
                 base->renodx_aa[role] = (GfxShader *)gfx_shader_own(code, words, s->reflection);
             free(code);
         }
-        if (base->renodx_aa[role]) memcpy(base->renodx_aa[role]->iid, s->iid, sizeof s->iid);
+        if (base->renodx_aa[role]) {
+            memcpy(base->renodx_aa[role]->iid, s->iid, sizeof s->iid);
+            base->renodx_aa[role]->splice = SPLICE_HDR_AA + role;
+        }
     }
     const GfxShader *variant = base->renodx_aa[role];
     plat_mutex_unlock(&cache_lock);
@@ -815,7 +823,10 @@ const GfxShader *gfx_shader_aa_mask(const GfxShader *s) {
                 base->aa_mask = (GfxShader *)gfx_shader_own(code, words, s->reflection);
             free(code);
         }
-        if (base->aa_mask) memcpy(base->aa_mask->iid, s->iid, sizeof s->iid);
+        if (base->aa_mask) {
+            memcpy(base->aa_mask->iid, s->iid, sizeof s->iid);
+            base->aa_mask->splice = SPLICE_AA_MASK;
+        }
         else rt_log("gfx_shader: could not repair the unsigned edge-mask sampler");
     }
     const GfxShader *variant = base->aa_mask;
@@ -959,6 +970,7 @@ const GfxShader *gfx_shader_dof(const GfxShader *s, int composite) {
                 const char *name = composite ? "depth-aware pre-DOF composite" : "unsnapped pre-DOF color";
                 if (base->dof_variant[slot]) {
                     memcpy(base->dof_variant[slot]->iid, s->iid, sizeof s->iid);
+                    base->dof_variant[slot]->splice = SPLICE_DOF + slot;
                     rt_log("gfx_shader: built the %s variant", name);
                 } else rt_log("gfx_shader: could not build the %s variant", name);
             }
@@ -3093,6 +3105,28 @@ uint64_t gfx_shader_async_done(void) { return (uint64_t)n_async; }
 void gfx_shader_counts(uint64_t *keys, uint64_t *translated) { *keys = (uint64_t)n_keys, *translated = (uint64_t)n_xlated; }
 
 const uint8_t *gfx_shader_key(const GfxShader *s) { return s->key; }
+uint8_t gfx_shader_splice_id(const GfxShader *s) { return s ? s->splice : 0; }
+
+const GfxShader *gfx_shader_restore_splice(const GfxShader *base, unsigned splice) {
+    if (!base || !splice) return base;
+#ifdef GAME_OOT
+    const GfxShader *variant = NULL;
+    if (base->stage == GFX_STAGE_FS) {
+        if (splice >= SPLICE_RENODX && splice < SPLICE_HDR_AA)
+            variant = gfx_shader_renodx_variant(base, (GfxRenodxVariant)(splice - SPLICE_RENODX));
+        else if (splice >= SPLICE_DOF && splice <= SPLICE_DOF + 1)
+            variant = gfx_shader_dof(base, splice - SPLICE_DOF);
+    } else if (base->stage == GFX_STAGE_CS) {
+        if (splice >= SPLICE_HDR_AA && splice < SPLICE_AA_MASK)
+            variant = gfx_shader_renodx_aa(base, splice - SPLICE_HDR_AA);
+        else if (splice == SPLICE_AA_MASK)
+            variant = gfx_shader_aa_mask(base);
+    }
+    if (variant && variant->splice == splice) return variant;
+#endif
+    rt_log("gfx_shader: cannot restore splice %u of %02x%02x%02x%02x", splice, base->iid[0], base->iid[1], base->iid[2], base->iid[3]);
+    return NULL;
+}
 
 const uint8_t *gfx_shader_input_id(const GfxShader *s) { return s->iid; }
 

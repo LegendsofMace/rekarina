@@ -43,6 +43,7 @@ DLLS = ('SDL3.dll', 'libopus-0.dll', 'libiconv-2.dll', 'nvngx_dlss.dll', 'totk_d
 SEED_KEYS = ROOT / 'tools' / 'data' / 'pipeline-keys-oot.bin.gz'   # tools/make_seed_keys.py writes it
 SEED_MESH_KEYS = ROOT / 'tools' / 'data' / 'pipeline-keys-mesh-oot.bin.gz'   # and the mesh pipelines' (vk_pipeline.c mk_open)
 SEED_COMPUTE = ROOT / 'tools' / 'data' / 'compute-used-oot.bin.gz'   # and the compute shaders dispatched (vk_pipeline.c cu_load)
+SEED_CUSTOM = ROOT / 'tools' / 'data' / 'custom-pipelines-oot.bin.gz'
 RENAMED = {'totk_dlssg.dll': 'rekarina_dlssg.dll'}   # build name -> the name in the package
 OLD_NAMES = ('totk_xlate.exe', 'totk_xlate.id', 'totk_dlssg.dll')
 STATE = ('pipeline-cache.bin', 'pipeline-keys.bin', 'pipeline-keys-mesh.bin', 'shader-answers.bin', 'shader-programs.bin',
@@ -254,6 +255,11 @@ def main():
         (out / 'pipeline-keys-mesh-seed.bin').write_bytes(gzip.decompress(SEED_MESH_KEYS.read_bytes()))
     if SEED_COMPUTE.is_file():
         (out / 'compute-used-seed.bin').write_bytes(gzip.decompress(SEED_COMPUTE.read_bytes()))
+    custom = out / 'custom-pipelines-seed.bin'
+    if SEED_CUSTOM.is_file():
+        custom.write_bytes(gzip.decompress(SEED_CUSTOM.read_bytes()))
+    else:
+        custom.unlink(missing_ok=True)
     n = 0
     for d in FOLDERS + tuple(d for d in OPTIONAL_FOLDERS if (build / d / 'manifest.tsv').is_file()):
         n += copy_tree(build / d, out / d)

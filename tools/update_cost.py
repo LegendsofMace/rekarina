@@ -35,7 +35,9 @@ STEPS = [
      ['tools/oot_prepare_shaders.py', 'tools/prepare_shaders.py', 'tools/oot_romfs.py', 'tools/shader_census.py',
       'tools/data/shader-answers-oot.bin.gz', 'bin/rekarina_xlate.id', 'bin/totk_xlate.id'], tree_stamp),
     ('package', 'the copy into the game folder (seconds)',
-     ['tools/package_oot.py', 'tools/pack_shader_cache.py', 'tools/oot_prepare_textures.py'], tree_stamp),
+     ['tools/package_oot.py', 'tools/pack_shader_cache.py', 'tools/oot_prepare_textures.py',
+      'tools/data/pipeline-keys-oot.bin.gz', 'tools/data/pipeline-keys-mesh-oot.bin.gz',
+      'tools/data/compute-used-oot.bin.gz', 'tools/data/custom-pipelines-oot.bin.gz'], tree_stamp),
 ]
 LONG = {'lift', 'shaders'}
 # Each step's key names its form ('oot-lift-4'); a new form (a key stamped another way) runs the step again whatever its

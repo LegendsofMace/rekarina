@@ -1243,6 +1243,46 @@ class FormRowHoverTest(unittest.TestCase):
 
 
 class SetupTest(Sandbox):
+    def test_custom_pipeline_seed_round_trip(self):
+        from tools.make_seed_answers import named_ids
+        from tools.make_seed_keys import header, records
+
+        path = self.dir / 'custom-pipelines.bin'
+        vs, fs, cs = b'v' * 32, b'f' * 32, b'c' * 32
+        graphics = b'\x01' + vs + fs + b'\x01\0\0\0' * 2
+        compute = b'\x02' + cs + b'\x05'
+        payload = header(b'REKCPKEY', 1, len(graphics) - 1) + graphics + compute
+        path.write_bytes(payload)
+        self.assertEqual(records(path)[3], [graphics, compute])
+        self.assertEqual(named_ids(self.dir), {vs, fs, cs})
+        path.write_bytes(payload[:-1])
+        with self.assertRaisesRegex(SystemExit, 'incomplete custom pipeline record'):
+            records(path)
+
+    def test_package_key_tracks_pipeline_seed_changes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        tools = self.dir / 'tools'
+        data = tools / 'data'
+        data.mkdir(parents=True)
+        ctx = SimpleNamespace(layout=SimpleNamespace(tools=tools), options=SimpleNamespace(dlls=None),
+                              keys={'oot_compile': 'compile', 'oot_prepare': 'prepare'})
+        with patch.object(oot, 'compile_base_key', return_value='compile'):
+            package = oot.Package()
+            for name in ('pipeline-keys-oot.bin.gz', 'pipeline-keys-mesh-oot.bin.gz', 'compute-used-oot.bin.gz',
+                         'custom-pipelines-oot.bin.gz'):
+                with self.subTest(seed=name):
+                    path = data / name
+                    before = package.key(ctx)
+                    path.write_bytes(b'first')
+                    added = package.key(ctx)
+                    self.assertNotEqual(before, added)
+                    path.write_bytes(b'other')
+                    self.assertNotEqual(added, package.key(ctx))
+                    path.unlink()
+                    self.assertEqual(before, package.key(ctx))
+
     def test_steps_and_estimates(self):
         ids = [s.id for s in oot.all_steps()]
         self.assertEqual(ids, ['oot_check', 'oot_extract', 'oot_lift', 'oot_compile', 'oot_components', 'oot_prompts', 'oot_prepare',

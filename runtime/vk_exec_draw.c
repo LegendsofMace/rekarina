@@ -4063,8 +4063,12 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame.
     int oneshot = -1, skip = pipe_skip_mode();   // -1: not looked up
     const int private_dof = (ex->draw_role & DRAW_ROLE_DOF) != 0;
+    int required = private_dof;
+#ifdef GAME_OOT
+    required |= ex->scene_output_role == DRAW_ROLE_SCENE_TONEMAP && vk_hdr_renodx_scene();
+#endif
     if (vs_wait || fs_wait) {
-        if (!(oneshot = private_dof || !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;
+        if (!(oneshot = required || !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;
         perf_count(PERF_CNT_ONESHOT_WAIT);
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
@@ -4190,8 +4194,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     static uint64_t wait_left_ns;
     uint32_t wait_ms = 0;
     uint64_t t0 = 0;
-    // A private DOF draw cannot be skipped while its pipeline warms: the SDK already evaluated this frame.
-    if (private_dof || oneshot > 0) {
+    // Private DOF and signed HDR tone mapping feed passes that still run if the draw is skipped.
+    if (required || oneshot > 0) {
         wait_ms = ONESHOT_WAIT_MS;
     } else if (skip < 2 && count <= 6 && (uint64_t)sc.extent.width * sc.extent.height * 2 >= (uint64_t)ex->pass_w * ex->pass_h) {
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -4217,8 +4221,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             uint64_t spent = kern_now_ns() - t0;
             wait_left_ns = spent < wait_left_ns ? wait_left_ns - spent : 0;
         }
-        why = private_dof ? "pre-DOF" : oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
-        if (pending && !private_dof && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
+        why = private_dof ? "pre-DOF" : required ? "HDR tone map" : oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
+        if (pending && !required && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
             perf_count(PERF_CNT_ONESHOT_WAIT);
             why = "one-shot";
             if (!w0) w0 = kern_now_ns();

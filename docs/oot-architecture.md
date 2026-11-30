@@ -411,6 +411,10 @@ assign either role: the final shader pair is also used by intermediate draws.
 `REKARINA_DLAA_PATHLOG` also traces the guest AA prep, indirect weights, blend/pack and reconstruction
 by their OoT 1.1.1 CPU return sites. It logs sampled and written image serials and view formats for
 native dispatches that actually record, plus the display composite and window serials at final encode.
+Graphics and compute pipeline records identify runtime splices separately from their guest input IDs.
+Startup restores the recorded RenoDX tone-map, pre-DOF, and signed AA variants before building their
+pipelines. Legacy records still name the stock shaders. If a checked RenoDX HDR tone-map draw meets
+an unrecorded configuration, replay waits for its pipeline rather than letting AA read the cleared target.
 A DLSS-off RenoDX HDR capture linked the sampled scene color, the AA blend output, and the
 reconstruction destination to the final encode. All three color bindings used RGBA16F views; the
 stock packed RGB9E5 path is not the format contract for that capture. With the custom RenoDX mapper

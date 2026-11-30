@@ -55,3 +55,15 @@ separate folder and use the launcher's Saves page to import a save.
 
 The launcher also supports a feed override for local tests and optional signed checksums through
 `tools/release_sign.py` and `SIGNING_KEYS` in `installer/update.py`.
+
+## Refreshing the pipeline seeds
+
+When adding known pipelines to a release, merge the verified records with `tools/make_seed_keys.py`,
+then run `tools/make_seed_answers.py` on the same input to include the matching guest shader answers.
+The seeds contain hashes, shader answers and pipeline state, not compiled driver data. Spliced graphics
+and compute records share `custom-pipelines-seed.bin` so older builds can ignore them and retain their stock caches.
+The driver crash journal distinguishes a particular splice from its stock shader and from other splices.
+The package step reruns when a seed changes. Test with the
+packaged seed files in a directory with no learned pipeline keys and with driver caches disabled.
+For a previously skipped draw, verify both that it renders and that it doesn't build its pipeline on
+first use; the required-draw wait can hide a missing seed record.
