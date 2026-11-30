@@ -262,6 +262,10 @@
 # to match). They apply only with dlaa = 1 and the DLSS model next to the executable; otherwise the scene follows
 # render_scale. Changes while the game runs take effect at once (1.4.3; 1.2.1 at the next start).
 # dlss = dlaa
+# While DLSS or FSR runs, the scene's tiling surface textures are sampled sharper (a negative texture LOD bias, NVIDIA's
+# advice); clamped ones (the depth of field's blur, bloom, colour tables, the UI) keep the game's own level. 1 gives
+# the bias to those too, as before 1.2.21 (a blocky depth of field). Read at start.
+# dlss_bias_all = 0
 # The DLSS model: default (NVIDIA's advice per mode: K for dlaa, quality and balanced, M for performance, L for
 # ultra_performance), k (K in every mode) or j (the other transformer model: slightly less ghosting behind moving
 # characters, a little more flicker). Any other model by its letter, a to m: on slower RTX cards the older model e is

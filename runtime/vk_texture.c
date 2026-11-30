@@ -7586,14 +7586,22 @@ void vk_sampler_register(int id, const samp_par *s) {
 }
 
 // DLSS upscaling (vk_sampler_dlss_bias): the scene's material textures, the filtered mipmapped ones that repeat, are
-// sampled for the output's resolution; clamped ones (post effects, LUTs, the UI) keep the game's bias.
+// sampled for the output's resolution; clamped ones (post effects, LUTs, the UI) keep the game's bias. Until 1.2.21 the
+// switch below was on unless set, so the clamped samplers took the bias too: the depth of field's blur pyramid, read at
+// an explicit level, was read 1 to 2.6 levels finer than the level the game asks for (1.5 became mip 0 at Ultra
+// Performance), and the blur came out sharp and blocky, bloom likewise (ShortFuse's finding, 2026-11-29; his
+// vk_sampler_without_upscaler_bias_locked lifted it for his private blur pyramid only).
 static float dlss_bias;
 
 static int dlss_biased(const samp_par *k) {
     int rep_s = k->ws == NVN_WRAP_MODE_REPEAT || k->ws == NVN_WRAP_MODE_MIRRORED_REPEAT;
     int rep_t = k->wt == NVN_WRAP_MODE_REPEAT || k->wt == NVN_WRAP_MODE_MIRRORED_REPEAT;
     static int all = -1;   // DEBUG-BIAS: REKARINA_DLSS_BIAS_ALL=1 also takes the clamped trilinear samplers
-    if (all < 0) { const char *e = cfg_get("REKARINA_DLSS_BIAS_ALL"); all = !e || atoi(e) > 0; }
+    if (all < 0) {
+        const char *e = cfg_get("REKARINA_DLSS_BIAS_ALL");
+        all = e && atoi(e) > 0;
+        if (all) rt_log("vk: the upscaler's texture bias also takes the clamped samplers (REKARINA_DLSS_BIAS_ALL=1)");
+    }
     return !k->cmp_mode && k->minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR && (rep_s || rep_t || all);
 }
 
