@@ -83,6 +83,7 @@ int vk_dlaa_dof_begin(VkExec *ex, unsigned level);
 int vk_dlaa_dof_composite(VkExec *ex, const VkExecTarget *guest_color);
 void vk_dlaa_dof_finish(VkExec *ex, const VkExecTarget *guest_targets, unsigned level, int drew);
 VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle);   // texture lock held
+VkExtent2D vk_dlaa_bloom_resized_source(const VkExec *ex, uint64_t handle);
 int vk_dlaa_is_dof_pyramid_view(VkImageView view);
 int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, const VkExecTarget *guest_targets);
 void vk_dlaa_bloom_finish(VkExec *execution, const VkExecTarget *guest_targets, int drew);
