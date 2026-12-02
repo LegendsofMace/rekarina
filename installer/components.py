@@ -116,6 +116,10 @@ FILES = (
     streamline('NvLowLatencyVk.dll', 57840, '2a77dc3e1c724b7eea5755be0ae7423752e79a2459fae72181a9f00e3507e5d6'),
 )
 GROUPS = ('fsr', 'dlss', 'dlssg')
+# Off Windows the FSR group is a community Linux build of AMD's FSR 4 upscaler (fsr4up-vk) the player put beside the
+# game, which runtime/vk_ffx.cpp loads: the setup brings no FSR library for Linux, so it is never wanted or downloaded,
+# only shown and taken for the first settings when it is there.
+LINUX_FSR = 'amd_fidelityfx_upscaler_vk.so'
 WIN_FILES = FILES
 # Linux: NVIDIA's DLSS library for Linux from the same repository and tag, which NGX (the driver's libnvidia-ngx.so.1)
 # loads from beside the game (runtime/vk_dlaa.c; runtime/resolution.c dlss_dll takes any libnvidia-ngx-dlss.so.<version>
@@ -454,6 +458,8 @@ def usable(dest, files=FILES):
             and all((dest / f.name).is_file() for f in files if f.group == g)}
     if 'dlss' not in have:
         have.discard('dlssg')   # frame generation runs on DLSS's motion vectors
+    if not WIN and (dest / LINUX_FSR).is_file():
+        have.add('fsr')
     return have
 
 

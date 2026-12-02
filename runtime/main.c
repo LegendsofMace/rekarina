@@ -33,6 +33,7 @@
 #include "platform/platform.h"
 #include "sha256.h"
 #include "update_note.h"
+#include "oot_achievements.h"
 
 #define MAX_MODULES 16
 
@@ -715,6 +716,7 @@ int main(int argc, char **argv) {
         discord_init();   // the Rich Presence thread (discord_rpc.c); it reads rekarina.ini itself and idles while off
 #ifdef GAME_OOT
         update_note_start();   // asks once whether a newer release exists (update_note.c)
+        ach_init();            // the achievements' reader (oot_achievements.c); it idles while the setting is off
 #endif
         rt_boot();
         return 0;
@@ -729,6 +731,9 @@ int main(int argc, char **argv) {
 #endif
     if (!strcmp(mode, "--probe-mods")) return probe_mods();
     if (!strcmp(mode, "--probe-discord")) return probe_discord();
+#ifdef GAME_OOT
+    if (!strcmp(mode, "--probe-achievements")) return probe_achievements();
+#endif
     if (!strcmp(mode, "--probe-kernel")) return probe_kernel();
     if (!strcmp(mode, "--probe-ipc")) return probe_ipc();
     if (!strcmp(mode, "--probe-services")) return probe_services();

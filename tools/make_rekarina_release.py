@@ -6,8 +6,8 @@
 
 The folder is what installer/oot.py calls a release (find_layout): its own Python, compiler and tools, so the machine
 needs nothing installed. The player starts Rekarina-Launcher.exe; the game it builds is Rekarina.exe in the game
-folder the player chooses. Its root holds Rekarina-Launcher.exe, LICENSE, THIRD_PARTY_NOTICES.md, VERSION and the
-folders below, nothing else.
+folder the player chooses. Its root holds Rekarina-Launcher.exe, LICENSE, THIRD_PARTY_NOTICES.md, VERSION,
+recomplauncher.json and the folders below, nothing else.
 
     Rekarina-Launcher.exe   installer/launcher/rekarina.c, built here with the folder's llvm: the launcher and setup
                             window (python\\pythonw.exe -m installer.gui_oot), and the swap of a downloaded update
@@ -24,6 +24,8 @@ folders below, nothing else.
                             and deps/: headers, import libraries and DLLs of SDL3, Opus, libvpx, Vulkan and VMA
                             (toolchain/deps-mingw)
     recomp/, tools/, installer/, THIRD_PARTY_NOTICES.md, LICENSE, VERSION
+    recomplauncher.json     the repository's, for RecompLauncher: at the top of the zip and the tarball (their one top
+                            folder is unwrapped) and at the AppImage's root, where it reads it (its docs/DEVELOPERS.md)
     data/pgo-oot.profdata   the execution profile the exe is compiled with (build/pgo; counts per lifted function, no
                             game bytes), when there is one
 
@@ -68,8 +70,9 @@ SKIP_DIRS = {'__pycache__', '.pytest_cache', '.git'}
 SKIP_SUFFIXES = {'.pyc', '.orig', '.rej', '.tmp', '.obj', '.o'}
 # NVIDIA's and AMD's libraries: theirs to distribute, not ours (installer/components.py downloads them at install)
 VENDOR_DLLS = ('nvngx_*.dll', 'sl.*.dll', 'NvLowLatencyVk.dll', 'amd_fidelityfx*.dll')
-ROOT_FILES = ('Rekarina-Launcher.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'VERSION')
-LINUX_ROOT_FILES = ('AppRun', 'rekarina.desktop', 'rekarina.png', '.DirIcon', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'VERSION')
+ROOT_FILES = ('Rekarina-Launcher.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'VERSION', 'recomplauncher.json')
+LINUX_ROOT_FILES = ('AppRun', 'rekarina.desktop', 'rekarina.png', '.DirIcon', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'VERSION',
+                    'recomplauncher.json')
 APPRUN = '''#!/bin/sh
 # The AppImage entry: Rekarina's launcher window, run by the bundled Python from the read-only mount.
 HERE="$(dirname "$(readlink -f "$0")")"
@@ -156,7 +159,7 @@ def linux_release(base, out, appimage=None):
     counts['installer'] = copy_tree(ROOT / 'installer', out / 'installer')
     if (base / 'licenses').is_dir():
         counts['licenses'] = copy_tree(base / 'licenses', out / 'licenses')
-    for name in ('THIRD_PARTY_NOTICES.md', 'LICENSE', 'VERSION'):
+    for name in ('THIRD_PARTY_NOTICES.md', 'LICENSE', 'VERSION', 'recomplauncher.json'):
         if (ROOT / name).is_file():
             shutil.copy2(ROOT / name, out / name)
     pgo = ROOT / 'build' / 'pgo' / 'pgo-oot.profdata'
@@ -398,7 +401,7 @@ def main():
         (out / 'licenses').mkdir(exist_ok=True)
         for f in sorted((haptics.parent / 'renhdrum-licenses').glob('*.txt')):
             shutil.copy2(f, out / 'licenses' / f.name)
-    for name in ('THIRD_PARTY_NOTICES.md', 'LICENSE', 'VERSION'):
+    for name in ('THIRD_PARTY_NOTICES.md', 'LICENSE', 'VERSION', 'recomplauncher.json'):
         if (ROOT / name).is_file():
             shutil.copy2(ROOT / name, out / name)
     pgo = ROOT / 'build' / 'pgo' / 'pgo-oot.profdata'

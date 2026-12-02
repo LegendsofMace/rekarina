@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cfg.h"
 #include "host.h"
 #include "perfmon.h"
 #include "platform/platform.h"
@@ -327,6 +328,71 @@ static void machine_copy(PerfStats *d, const PerfStats *s) {
     d->gpu_clock_mhz = s->gpu_clock_mhz, d->vram_used_mb = s->vram_used_mb, d->vram_total_mb = s->vram_total_mb;
 }
 
+// ---- the machine numbers that took the computer down
+// A GTX 1070 laptop (driver 566.36, Windows 10) shut down within seconds of the settings menu opening, every time, with
+// the game running fine until then (JGalaxy, 2026-12-01): the menu's performance and system pictures start this sampler,
+// and each log ended right after "NVML found the rendering GPU"; Windows recorded an unexpected shutdown (6008) and the
+// driver's resets. No crash handler runs when the machine itself goes down, so the sampler leaves a mark beside the logs
+// while it runs (perfmon-running.txt, the level it samples at) and takes it away when it stops or the game exits. A start
+// that finds the mark from a run that went down while sampling steps a level down for good (perfmon-level.txt): level 1
+// leaves out the GPU driver's library (NVML, ADL: temperature, power, clock), level 2 the system's GPU counters too. The
+// processor and memory numbers stay. Deleting perfmon-level.txt tries everything again.
+static char guard_dir[PLAT_PATH_MAX * 3];
+static int guard_level = -1;
+static void guard_paths(char *running, char *level, size_t n) {
+    snprintf(running, n, "%s/perfmon-running.txt", guard_dir);
+    snprintf(level, n, "%s/perfmon-level.txt", guard_dir);
+}
+static void guard_drop(void) {   // the sampler stopped, or the game exits
+    if (!guard_dir[0]) return;
+    char r[PLAT_PATH_MAX * 3 + 32], l[PLAT_PATH_MAX * 3 + 32];
+    guard_paths(r, l, sizeof r);
+    plat_file_delete(r);
+}
+static int guard_enter(void) {   // the level this sampling runs at
+    if (guard_level < 0) {
+        guard_level = 0;
+        // a player's run: beside its logs (a test run with its own log file has none, unless REKARINA_PERFMON_GUARD_DIR
+        // names a folder for the marks)
+        const char *log = rt_log_path(), *gd = cfg_get("REKARINA_PERFMON_GUARD_DIR");
+        const char *cut = log ? strrchr(log, '/') : NULL;
+        const char *cut2 = log ? strrchr(log, '\\') : NULL;
+        if (cut2 > cut) cut = cut2;
+        if (gd && *gd) snprintf(guard_dir, sizeof guard_dir, "%s", gd);
+        else if (cut && (size_t)(cut - log) < sizeof guard_dir) memcpy(guard_dir, log, (size_t)(cut - log)), guard_dir[cut - log] = 0;
+        if (guard_dir[0]) {
+            char r[PLAT_PATH_MAX * 3 + 32], l[PLAT_PATH_MAX * 3 + 32];
+            guard_paths(r, l, sizeof r);
+            uint64_t n = 0;
+            char *s = (char *)plat_file_read(l, &n);
+            if (s) guard_level = atoi(s), free(s);
+            if ((s = (char *)plat_file_read(r, &n))) {   // the last run went down while sampling at that level
+                int was = atoi(s);
+                free(s);
+                if (was + 1 > guard_level) guard_level = was + 1 > 2 ? 2 : was + 1;
+                char t[16];
+                int k = snprintf(t, sizeof t, "%d\n", guard_level);
+                plat_file_write(l, t, (size_t)k);
+                rt_log("perfmon: the last run went down while the machine numbers were sampled (level %d): from now on %s (%s; "
+                       "delete it to try again)", was, guard_level >= 2 ? "without the GPU driver's library and the system's GPU "
+                       "counters" : "without the GPU driver's library (temperature, power and clock stay empty)", l);
+            } else if (guard_level > 0) {
+                rt_log("perfmon: the machine numbers are sampled %s, as a run that went down while sampling taught (%s)",
+                       guard_level >= 2 ? "without the GPU driver's library and the system's GPU counters"
+                                        : "without the GPU driver's library", l);
+            }
+            plat_on_exit(guard_drop);
+        }
+    }
+    if (guard_dir[0]) {
+        char r[PLAT_PATH_MAX * 3 + 32], l[PLAT_PATH_MAX * 3 + 32], t[16];
+        guard_paths(r, l, sizeof r);
+        int k = snprintf(t, sizeof t, "%d\n", guard_level);
+        plat_file_write(r, t, (size_t)k);
+    }
+    return guard_level;
+}
+
 static void sampler(void *arg) {
     (void)arg;
     PerfStats s;
@@ -340,8 +406,9 @@ static void sampler(void *arg) {
     float vram_total = g_vram_total_mb;
     plat_mutex_unlock(&g_lock);
     sysinfo_cpu_name(s.cpu_name, sizeof s.cpu_name);
-    if (!nv.tried) nvml_open(s.gpu_name);
-    if (!nv.ok && !adl.tried) adl_open(s.gpu_name, bus);
+    int level = guard_enter();
+    if (level < 1 && !nv.tried) nvml_open(s.gpu_name);
+    if (level < 1 && !nv.ok && !adl.tried) adl_open(s.gpu_name, bus);
     PlatLoad *l = plat_load_open(have_luid ? luid : NULL, bus);
     plat_mutex_lock(&g_lock);
     while (g_smp.want) {
@@ -349,7 +416,7 @@ static void sampler(void *arg) {
         machine_clear(&s);
         plat_cpu_load(l, &s.cpu_total_pct, &s.cpu_game_pct, &s.cpu_temp_c);
         plat_mem_info(&s.ram_used_mb, &s.ram_total_mb, &s.ram_game_mb);
-        plat_gpu_load(l, &s.gpu_pct, &s.vram_used_mb);
+        if (level < 2) plat_gpu_load(l, &s.gpu_pct, &s.vram_used_mb);
         s.vram_total_mb = vram_total;
         nvml_sample(&s);
         adl_sample(&s);
@@ -360,6 +427,7 @@ static void sampler(void *arg) {
     g_smp.alive = 0;   // in the same locked section as the last want check: a new perfmon_mode(2) starts a new thread
     plat_mutex_unlock(&g_lock);
     plat_load_close(l);
+    guard_drop();
 }
 
 void perfmon_mode(int mode) {

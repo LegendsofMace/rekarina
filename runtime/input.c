@@ -72,7 +72,7 @@ static volatile int32_t motion_on;   // input_motion_start ran: the gamepad thre
 static PlatMutex snap_lock = PLAT_MUTEX_INIT;
 static struct {
     int on, rumble;                       // a gamepad is connected, and it has rumble motors
-    int guide;                            // the Guide button (Xbox, PS button) is down: it opens the menu, input_menu_guide
+    int guide;                            // the Guide button (Xbox, PS button) or the touchpad's click is down: it opens the menu
     uint8_t pd[PAD_COUNT];
     int16_t ax[SDL_GAMEPAD_AXIS_COUNT];
     int want_rumble, want_triggers;       // a rumble waits for the gamepad thread
@@ -1178,7 +1178,9 @@ static int pad_physical(uint8_t pd[PAD_COUNT], int16_t *ax) {
 
 // Under lock, state 1: the open gamepad's buttons (Switch bits after REKARINA_PAD_LAYOUT and the REKARINA_BIND_* lines) and
 // sticks; 0 without a connected gamepad.
-// The Guide button as the gamepad thread last read it. It is no Switch button and no binding: only the menu uses it.
+// The Guide button as the gamepad thread last read it, or a PlayStation controller's touchpad pressed: neither is a Switch
+// button or a binding, and only the menu uses them. A streaming app (Moonlight and the Sunshine forks, Steam Link) or the
+// Game Bar may keep the Guide button to itself; the touchpad reaches the game (a player streaming to a TV, 2026-12-01).
 static int pad_guide(void) {
     plat_mutex_lock(&snap_lock);
     int g = snap.on && snap.guide;
@@ -1481,7 +1483,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     static int combo_held;
     int32_t st[4] = {sl[0], sl[1], sr[0], sr[1]};
     int toggle = input_menu_gate(&combo_held, menu_is_open(), &b, st);
-    // The Guide button (REKARINA_MENU_GUIDE, on by default) opens and closes the menu on the press
+    // The Guide button or the touchpad (REKARINA_MENU_GUIDE, on by default) opens and closes the menu on the press
     static int guide_was;
     int guide = cfg_bool("REKARINA_MENU_GUIDE") && state == 1 && pad_guide();
     if (guide && !guide_was) toggle = 1;
@@ -1984,7 +1986,7 @@ static void pad_main(void *arg) {
         }
         plat_mutex_lock(&snap_lock);
         snap.on = on, snap.rumble = on && pad_rumble;
-        snap.guide = on && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE);
+        snap.guide = on && (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_GUIDE) || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_TOUCHPAD));
         memcpy(snap.pd, pd, sizeof pd), memcpy(snap.ax, ax, sizeof ax);
         int rumble = snap.want_rumble, triggers = snap.want_triggers, has_hd = snap.want_hd;
         uint16_t low = snap.low, high = snap.high;

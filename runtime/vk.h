@@ -405,6 +405,7 @@ int vk_usnap_find(uint64_t addr, uint64_t n, uint64_t align, VkDescriptorBufferI
 const uint8_t *vk_usnap_map(void);   // a host copy of the current arena, at the offsets vk_usnap_find gives
 int vk_usnap_poke(uint64_t addr, const void *p, uint64_t n);   // replaces bytes of this submission's copy
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n);   // the copy of [addr, addr+n) as of the submit, NULL: none
+int vk_usnap_read(uint64_t addr, void *out, uint64_t n);     // that copy into out (streaming loads from device memory)
 void vk_usnap_drop(uint64_t addr, uint64_t n);   // the replay makes the GPU write [addr, addr+n) of guest memory
 void vk_usnap_gpuw(uint64_t addr, uint64_t n);   // DEBUG-USNAP-GPUW
 void vk_usnap_par_view(void);                     // vk_exec.c: the snapshot the chunks of a draw stretch read from here on

@@ -33,6 +33,7 @@
 extern "C" {
 #include "cfg.h"
 #include "host.h"
+#include "platform/platform.h"
 #include "vk.h"
 #include "vk_ffx.h"
 int vk_dlaa_up_sharpness(void);   // vk_dlaa.h
@@ -291,16 +292,63 @@ extern "C" int vk_ffx_load(void) {
     A.query = (PfnFfxQuery)(void *)GetProcAddress(m, "ffxQuery");
     A.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(m, "ffxDispatch");
 #else
-    // AMD ships the FidelityFX API libraries (FSR 3.1, FSR 4, its frame generation) for Windows only. Until 2.0.5-rc.8
-    // the line said the library "lacks the API entry points", which read like a broken install to a player on Linux.
-    (void)lib;
-    rt_log("ffx: AMD FSR 3 and 4 and AMD frame generation come as Windows libraries only: off on Linux (FSR 1 runs)");
-    return 0;
+    // AMD ships the FidelityFX API libraries (FSR 3.1, FSR 4, its frame generation) for Windows only. A Linux build of
+    // the FSR 4 upscaler with the same API is taken when the player puts one beside the game, or names it or its folder
+    // (REKARINA_FSR_LIB, fsr_lib): fsr4up-vk (MIT; built from AMD's own FSR 4.1.2 shaders and network, read out of the
+    // SDK's upscaler DLL) and fsr4-vk before it, which other ports load the same way. It offers FSR 4 alone: no FSR
+    // 3.1 and no frame generation, so it is used only where this device can run FSR 4 (fsr4_ready) and the library
+    // lists it; anywhere else FSR 1 runs as before (vk_dlaa.c vk_dlaa_init). The device has to exist for that check:
+    // asked earlier, the answer waits for it.
+    if (!vk_ctx() || !vk_ctx()->device) {
+        A.tried = 0;
+        return 0;
+    }
+    lib = "amd_fidelityfx_upscaler_vk.so";
+    const char *named = cfg_get("REKARINA_FSR_LIB");
+    char path[1024];
+    void *m = nullptr;
+    int missing = 0;
+    if (named && *named) {   // the library's file, or the folder it is in
+        size_t n = strlen(named);
+        if (n > 3 && !strcmp(named + n - 3, ".so")) snprintf(path, sizeof path, "%s", named);
+        else snprintf(path, sizeof path, "%s%s%s", named, named[n - 1] == '/' ? "" : "/", lib);
+        lib = path;
+        m = plat_lib_open(path);
+    } else {
+        m = plat_lib_open_beside(lib, &missing);
+    }
+    if (!m) {
+        if (missing)
+            rt_log("ffx: AMD FSR 3 and 4 and AMD frame generation come as Windows libraries only, and no Linux FSR 4 "
+                   "library (%s) is beside the game: FSR 1 runs", lib);
+        else
+            rt_log("ffx: the Linux FSR 4 library %s does not load: FSR 1 runs", lib);
+        return 0;
+    }
+    A.lib = m, A.v2 = 1;
+    A.create = (PfnFfxCreateContext)plat_lib_sym(m, "ffxCreateContext");
+    A.destroy = (PfnFfxDestroyContext)plat_lib_sym(m, "ffxDestroyContext");
+    A.configure = (PfnFfxConfigure)plat_lib_sym(m, "ffxConfigure");
+    A.query = (PfnFfxQuery)plat_lib_sym(m, "ffxQuery");
+    A.dispatch = (PfnFfxDispatch)plat_lib_sym(m, "ffxDispatch");
+    if (A.create && A.destroy && A.configure && A.query && A.dispatch) {
+        versions_query();
+        const char *why = !vk_ctx()->fsr4_ready ? "this device was made without what FSR 4 needs"
+                          : !listed("4")        ? "it offers no FSR 4 for this card"
+                                                : nullptr;
+        if (why) {
+            rt_log("ffx: the Linux FSR 4 library %s loads, but %s: FSR 1 runs", lib, why);
+            return 0;   // (A.ok stays 0: the upscaler stays FSR 1)
+        }
+    }
 #endif
     A.ok = A.create && A.destroy && A.configure && A.query && A.dispatch;
-    rt_log("ffx: %s %s", lib, A.ok ? (A.v2 ? "loaded (FSR SDK 2: FSR 4 where the card runs it, FSR 3.1 elsewhere)"
-                                             : "loaded (FSR 3.1)")
-                                    : "lacks the API entry points: FSR off");
+#ifdef _WIN32
+    const char *loaded = A.v2 ? "loaded (FSR SDK 2: FSR 4 where the card runs it, FSR 3.1 elsewhere)" : "loaded (FSR 3.1)";
+#else
+    const char *loaded = "loaded (a Linux build of FSR 4: FSR 4 upscaling, no FSR 3.1 and no frame generation)";
+#endif
+    rt_log("ffx: %s %s", lib, A.ok ? loaded : "lacks the API entry points: FSR off");
     if (A.ok && vk_ctx() && vk_ctx()->device) versions_query();
     return A.ok;
 }
@@ -357,6 +405,33 @@ extern "C" ffxReturnCode_t vk_ffx_query(ffxContext *ctx, ffxQueryDescHeader *des
 }
 extern "C" ffxReturnCode_t vk_ffx_dispatch(ffxContext *ctx, const ffxDispatchDescHeader *desc) {
     return A.ok ? A.dispatch(ctx, desc) : FFX_API_RETURN_ERROR;
+}
+
+extern "C" uint64_t vk_ffx_version_pick(uint64_t create_type, const char *want, char *list, size_t list_n) {
+    if (list && list_n) list[0] = 0;
+    if (!vk_ffx_load() || !A.v2) return 0;
+    const VkCtx *c = vk_ctx();
+    VkDeviceContext dc = {c->device, c->phys, vkGetDeviceProcAddr};
+    ffxQueryDescGetVersions q = {};
+    q.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+    q.createDescType = create_type;
+    q.device = &dc;
+    uint64_t n = 0;
+    q.outputCount = &n;
+    if (A.query(nullptr, &q.header) != FFX_API_RETURN_OK || !n) return 0;
+    if (n > 16) n = 16;
+    uint64_t id[16] = {};
+    const char *names[16] = {};
+    q.versionIds = id, q.versionNames = names;
+    if (A.query(nullptr, &q.header) != FFX_API_RETURN_OK) return 0;
+    uint64_t pick = 0;
+    size_t len = want ? strlen(want) : 0, o = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        const char *nm = names[i] ? names[i] : "?";
+        if (list && o < list_n) o += (size_t)snprintf(list + o, list_n - o, "%s%s", i ? ", " : "", nm);
+        if (!pick && len && !strncmp(nm, want, len) && (nm[len] == 0 || nm[len] == '.')) pick = id[i];
+    }
+    return pick;
 }
 
 extern "C" void vk_ffx_release(void) {

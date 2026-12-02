@@ -172,6 +172,29 @@ Wrangler needs a login that may deploy the site and write to R2 (`npx wrangler l
 `python -m unittest installer.launcher_test` covers the feed, the fallback to GitHub and every refusal of the
 signature check with a local server.
 
+## RecompLauncher
+
+RecompLauncher (recomplauncher.com) lists Rekarina and installs it from the releases on git.rekarina.dev. The
+repository's `recomplauncher.json` tells it how (its schema: recomplauncher.com/schema/recomplauncher.json; its guide:
+github.com/elripalda/RecompLauncher, `docs/DEVELOPERS.md`), and the release tool puts the file at the root of the
+setup folder (`tools/make_rekarina_release.py` ROOT_FILES), so it is at the top of the zip and the tarball, whose one
+top folder RecompLauncher unwraps, and at the AppImage's root, where it reads it. A file only in the repository is
+never read.
+
+- **The copy:** the player's `.nup` (or its folder), checked by the main build id `e0f3ccfa`.
+- **The setup step** (`prepare`): the setup folder's Python runs `installer.oot` without a window into
+  `{data}/game` (`{data}` is `recompdata` inside the folder RecompLauncher installed, the only places it lets a game
+  write), with `--progress-lines`: "progress <0-1> <text>" lines instead of the JSON events
+  (`installer/progress_lines.py`), the reason of a failure last, and "progress 1 Already built" when a new release
+  changes nothing the folder was built from. NVIDIA's and AMD's libraries are ticks on its setup screen with their
+  licenses: the step passes `--vendor-library none`, and each tick adds its publisher.
+- **Play** starts `recompdata/game/Rekarina.exe` (Linux: `Rekarina`); the launcher window is the fallback.
+- **Settings, saves, logs:** `{data}/game/rekarina.ini` (a few of its keys as rows on its settings screen),
+  `{data}/game/profile`, `{data}/game/logs`.
+- **No self-update** under `RECOMPLAUNCHER=1`, which it sets for everything it starts: the launcher asks for no update
+  and installs none (`installer/update.py` under_recomplauncher), the game's notice asks nothing
+  (`runtime/update_note.c`), and the launcher's own files and the setup's timings go to `RECOMPLAUNCHER_DATA`.
+
 ## Source repository
 
 The sources' home is the project's own Forgejo at `https://git.rekarina.dev`, with GitHub as a push mirror; how

@@ -512,9 +512,9 @@ void vk_dlaa_init(void) {
     if (vk_dlaa_wanted() && fsr3()) {
         N.available = vk_ffx_load();
 #ifndef _WIN32
-        if (!N.available) {   // FSR 3 and 4 are Windows libraries (vk_ffx_load): FSR 1, the runtime's own shaders
+        if (!N.available) {   // FSR 3 and 4 are Windows libraries, and no Linux FSR 4 is here (vk_ffx_load): FSR 1, the runtime's own shaders
             fsr3_on = 0, fsr1_on = 1, N.available = 1;
-            rt_log("dlaa: the upscaler is AMD FSR 1 (spatial, EASU + RCAS): FSR 3 and 4 do not run on Linux");
+            rt_log("dlaa: the upscaler is AMD FSR 1 (spatial, EASU + RCAS): FSR 3 does not run on Linux, and no Linux FSR 4 runs here (vk_ffx.cpp)");
             return;
         }
 #endif

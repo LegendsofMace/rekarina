@@ -50,6 +50,10 @@ static _Thread_local int x_here;   // this thread is inside vk_exec_record (vk_e
 // ---- REKARINA_TRACE=gfx frame counters
 
 VkExecFrame vk_exec_frame;
+// Render passes begun since the start, never reset (vk_exec_frame's are, by REKARINA_TRACE=gfx): frame_rate.c
+// page_cap_hz tells a page of the game (8 to 20 passes a frame) from a scene (80 and more) by it.
+static uint64_t passes_ever;
+uint64_t vk_exec_passes_ever(void) { return __atomic_load_n(&passes_ever, __ATOMIC_RELAXED); }
 static struct { const uint8_t *mem; uint32_t w, h, fmt, n; } fw[64];   // textures written this frame
 static int nfw;
 
@@ -1163,6 +1167,7 @@ void vk_exec_pass_begin(VkExec *ex) {
         if (ri.pStencilAttachment) PAR.ri.pStencilAttachment = &PAR.sa;
     }
     vk_exec_frame.passes++;
+    __atomic_fetch_add(&passes_ever, 1, __ATOMIC_RELAXED);
     ex->recorded++;
     ex->in_pass = 1;
     ex->pass_rec0 = ex->recorded;
@@ -1960,7 +1965,15 @@ static int par_on(void) {
         // fps (1 % low 26.8 / 31.4), the village unchanged (62.7 / 62.9 fps); a second pair at the square (ABBA) gave
         // a median replay of 15.4 and 17.4 ms against 10.6 and 12.4, 51.0 and 45.7 against 52.8 and 47.0 fps, the
         // 1 % low unchanged (31.8 and 23.8 against 31.2 and 24.8), frames over 25 ms 480 against 319
-        n = cpus >= 12 ? 6 : cpus >= 6 ? 3 : cpus >= 4 ? 2 : 1;
+        // 12 to 15 (six cores / twelve threads, the commonest desktop CPU): 4. The game's ~14 threads and six chunk
+        // threads crowd twelve processors. A Ryzen 7 9700X held to 12 logical processors, 1080p, the field
+        // (2026-12-01, three runs each, interleaved): 4 threads 79.6 / 83.2 / 66.3 fps (1 % low 59.9 / 58.0 /
+        // 47.0, shown-frame jumps 1.6 / 1.9 / 3.2 a second) against 6 at 65.4 / 85.6 / 69.4 (49.8 / 60.4 / 44.6, jumps
+        // 2.9 / 3.2 / 4.0); a first pair 92.2 / 69.2 against about 80 / 58. 16 to 23 (eight cores / sixteen threads): 4 as
+        // well. All 16 logical processors of the same 9700X, rc.3's exe, the field at 1080p, three ABBA groups: 4 threads
+        // 102.5 / 100.0, 98.1 / 101.9, 99.4 / 102.1 fps (1 % low 73.3 on average) against 6 at 101.3 / 99.0, 99.0 /
+        // 99.3, 99.5 / 97.5 (70.5); every group went to 4. 24 or more keep 6 (not measured).
+        n = cpus >= 24 ? 6 : cpus >= 12 ? 4 : cpus >= 6 ? 3 : cpus >= 4 ? 2 : 1;
 #else
         n = 1;   // measured and checked on OoT only so far
 #endif
@@ -2143,7 +2156,10 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
     PAR.no_from = h, PAR.no_until = e;   // whatever comes of it, the draws up to e do not ask again
     // the frame dump lists draws in order: no chunks in the frames it logs (armed and waiting, it leaves them be: the
     // faults it is armed to catch can depend on them)
-    if (nd < (uint32_t)PAR.min_draws || vk_exec_ac_value || resuming || (vk_dump_armed && vk_dump_active_dbg()) || vk_hdr_track || par_dlss_bars() ||
+    // HDR: only the pass into a presented window texture stays whole (vk_hdr.c vk_hdr_is_window); until 2.0.6 any HDR
+    // tracking kept the whole frame on one thread
+    if (nd < (uint32_t)PAR.min_draws || vk_exec_ac_value || resuming || (vk_dump_armed && vk_dump_active_dbg()) ||
+        (vk_hdr_track && vk_hdr_is_window(ex->color[0].image)) || par_dlss_bars() ||
         vk_mvprev_on() || vk_exec_wait_deferred())
         return NULL;
     if (!ex->in_pass) {
@@ -2527,7 +2543,7 @@ static void results_point(VkExec *ex) {
         mode = e && *e ? atoi(e) : 0;
 #endif
     }
-    {   // DEBUG-RESWHY: why the point is or is not taken, every 8192 passes
+    {   // DEBUG-RESWHY (REKARINA_TRACE=perf): why the point is or is not taken, every 8192 passes
         static uint64_t n, nmode, ndone, nres, nfire;
         n++, nmode += mode != 2, ndone += mode == 2 && x_res_point, nres += mode == 2 && !x_res_point && resuming;
         const VkExecTarget *c0 = &ex->color[0], *z0 = &ex->depth;
@@ -2535,7 +2551,7 @@ static void results_point(VkExec *ex) {
                     c0->width == z0->width && c0->height == z0->height &&
                     (c0->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || c0->format == VK_FORMAT_R16G16B16A16_SFLOAT);
         nfire += mode == 2 && !x_res_point && !resuming && shape;
-        if (!(n & 8191))
+        if (!(n & 8191) && (rt_trace & RT_TRACE_PERF))
             rt_log("RESWHY passes %llu: mode off %llu, point already sent %llu, resuming %llu, taken %llu; this pass: %d colours "
                    "%ux%u fmt %d depth fmt %d", (unsigned long long)n, (unsigned long long)nmode, (unsigned long long)ndone,
                    (unsigned long long)nres, (unsigned long long)nfire, ex->pass_ncolor, c0->width, c0->height, (int)c0->format,

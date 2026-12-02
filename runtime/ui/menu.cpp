@@ -39,6 +39,7 @@ static int g_font_bad;
 #include "ui/menu_pictures.h"
 #include "ui/option_rows.h"
 #include "ui/prep_screen.h"
+#include "ui/achievements_page.h"
 
 extern "C" {
 #include "amiibo.h"
@@ -69,6 +70,7 @@ extern const char rt_port_version[];
 void cheats_frame(uint64_t frame);   // cheats.c
 #ifdef GAME_OOT
 int oot_place_log_now(char *out, size_t n);   // oot_warp.c: the hero's latest place into the log
+int oot_map_loading(void);                    // oot_warp.c: 1 while the game loads a map
 #endif
 bool tab_cheats(float scale);        // ui/cheats_tab.cpp; true: restart into the rebuild
 const char *vk_dlssg_off_why(void);  // vk_dlssg.c: why DLSS Frame Generation asked at start is not running
@@ -408,7 +410,7 @@ static int vk_up(const MenuTarget *t) {
     ii.Device = t->device;
     ii.QueueFamily = t->queue_family;
     ii.Queue = t->queue;
-    ii.DescriptorPoolSize = 16;
+    ii.DescriptorPoolSize = 64;   // the font atlas and the achievements' textures (ui/achievements_page.cpp)
     ii.MinImageCount = 2;
     ii.ImageCount = 4;   // vertex buffers rotate per recorded frame: more than gfx_present.c's 2 frames in flight
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
@@ -659,6 +661,7 @@ static int fonts_up(float scale) {
         mc.FontDataOwnedByAtlas = false;
         fa->AddFontFromMemoryTTF(data[i], (int)size, kTextPx * scale, &mc, ranges[i].Data);
     }
+    ach_page_fonts(fa, scale, menu_lang);   // the game's own faces for the Achievements screen and toast
     {   // the headings' face, a font of its own (added after the merged ones, which go into the text font)
         ImFontConfig tc;
         tc.FontDataOwnedByAtlas = false;
@@ -764,6 +767,7 @@ static int fonts_up(float scale) {
 }
 
 extern "C" void menu_vk_release(void) {
+    ach_page_vk_release();
     if (g_ctx_ok) vk_down();
 }
 
@@ -775,15 +779,25 @@ extern "C" void menu_vk_release(void) {
 // optional) at that presented frame; changes live settings with no input, menu open or not. rekarina.ini is written only by
 // the pseudo-key SAVE=1 (cfg_save, as a row change does; a failed write shows the menu's save note). The pseudo-key
 // FOCUS=<setting> puts the cursor on that setting's row of the open tab (opt_focus_key), for a shot of its description.
-enum { TAB_SCREEN, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_MENU, TAB_ADVANCED, TAB_MODS, TAB_CHEATS, TAB_COUNT };
+enum { TAB_SCREEN, TAB_GAME, TAB_SOUND, TAB_CONTROLS, TAB_AMIIBO, TAB_MENU, TAB_ADVANCED, TAB_MODS, TAB_CHEATS,
+       TAB_ACHIEVEMENTS, TAB_COUNT };
 // The tabs this game's menu shows, in the band's order. OoT shows the Amiibo page (the game asks for an amiibo through
 // nfp:user like any other, nfp.c; the amiibo key taps the dump the page tapped last) and the Cheats page (players put
 // cheat files for OoT in their mods: the Mods page counts them and sends them there; the cheat engine is the game's
 // memory, not TotK's). Both were left out while OoT had no cheat files and no amiibo key.
 // Both games in the order a player looks for things (2.0): the picture, the game, its controls and its sound; then
 // what is added to it (mods, cheats, amiibo); the menu itself and the advanced keys last.
+// OoT's Achievements tab after all of them, behind a line, marked with the medal diamond and the count (the owner's
+// choice, 2026-12-01): a screen in the game's own look (ui/achievements_page.cpp), not a page of settings.
 static const int kTabs[] = {TAB_SCREEN, TAB_GAME, TAB_CONTROLS, TAB_SOUND, TAB_MODS, TAB_CHEATS, TAB_AMIIBO, TAB_MENU,
-                            TAB_ADVANCED};
+                            TAB_ADVANCED,
+#ifdef GAME_OOT
+                            TAB_ACHIEVEMENTS,
+#endif
+};
+#ifdef GAME_OOT
+extern "C" void ach_totals(int *got, int *total);   // oot_achievements.c: the tab's count
+#endif
 enum { TABS = sizeof kTabs / sizeof *kTabs };
 enum { TEST_PAGE_FRAMES = 30, TEST_SETS = 16 };
 struct TestSet { uint64_t frame; char key[64], value[64]; };
@@ -1331,15 +1345,20 @@ extern "C" int vk_dlaa_dlss_offered(void);      // vk_dlaa.c: NVIDIA DLSS can ru
 // The upscaler REKARINA_TAA gives on this device at the next start (vk_dlaa.c fsr3, fsr1, vk_dlaa_init): "dlss",
 // "fsr3" or "fsr1". dlss, unset (the device's own) and a value the runtime does not know take DLSS where it runs and AMD
 // FSR in its place elsewhere; fsr1 with frame generation asked takes FSR 3.1, whose motion vectors the generation needs.
-// On Linux FSR 3 does not run (AMD ships it for Windows only, vk_ffx.cpp vk_ffx_load): FSR 1 takes its place there.
+// On Linux FSR 3 does not run (AMD ships it for Windows only, vk_ffx.cpp vk_ffx_load): FSR 1 takes its place there,
+// unless a Linux build of FSR 4 is beside the game (or named by fsr_lib) and this card runs it: then the temporal
+// choice is FSR 4 (vk_ffx_load decides once the device exists).
+extern "C" int vk_ffx_sdk2(void);   // vk_ffx.cpp: AMD's library (or the Linux FSR 4 one) is loaded and usable
+static bool fsr3_here_now(void) {
 #ifdef _WIN32
-static const bool fsr3_here = true;
+    return true;
 #else
-static const bool fsr3_here = false;
+    return vk_ffx_sdk2() != 0;
 #endif
+}
 static const char *taa_in_effect(bool dlss_here, bool fg) {
     const char *v = cfg_value("REKARINA_TAA");
-    const char *fsr = fsr3_here ? "fsr3" : "fsr1";
+    const char *fsr = fsr3_here_now() ? "fsr3" : "fsr1";
     if (!strcmp(v, "fsr1")) return fg ? fsr : "fsr1";
     if (!strcmp(v, "fsr3")) return fsr;
     return dlss_here ? "dlss" : fsr;
@@ -1365,13 +1384,13 @@ static void rows_upscale(void) {
         const char *values[3], *names[3];
         int n = 0, cur = -1;
         if (dlss_here) values[n] = "dlss", names[n++] = "NVIDIA DLSS";
-        if (fsr3_here) values[n] = "fsr3", names[n++] = "AMD FSR";
-        if (!fg || !fsr3_here) values[n] = "fsr1", names[n++] = "AMD FSR 1";
+        if (fsr3_here_now()) values[n] = "fsr3", names[n++] = "AMD FSR";
+        if (!fg || !fsr3_here_now()) values[n] = "fsr1", names[n++] = "AMD FSR 1";
         for (int i = 0; i < n; i++)
             if (!strcmp(values[i], taa)) cur = i;
         const char *note = fg && !strcmp(cfg_value("REKARINA_TAA"), "fsr1") ? menu_text(UI_MENU_TAA_FSR_FOR_FG) : nullptr;
         if (!on) opt_disable_next(needs_on);
-        opt_default_next(dlss_here ? "dlss" : fsr3_here ? "fsr3" : "fsr1");   // the device's own (cfg.c: taa has no fixed default)
+        opt_default_next(dlss_here ? "dlss" : fsr3_here_now() ? "fsr3" : "fsr1");   // the device's own (cfg.c: taa has no fixed default)
         opt_choice_list("REKARINA_TAA", UI_MENU_TAA, values, names, n, dlss_here ? UI_MENU_TAA_DESC : UI_MENU_TAA_DESC_FSR,
                         cur, note);
     }
@@ -1909,6 +1928,10 @@ static void tab_menu(float scale) {
     opt_choice("REKARINA_MENU_LANG", UI_MENU_MENU_LANG, langs, sizeof langs / sizeof *langs, UI_MENU_MENU_LANG_DESC);
     opt_toggle("REKARINA_DISCORD_RPC", UI_MENU_DISCORD_RPC, UI_MENU_DISCORD_RPC_DESC);
 #ifdef GAME_OOT
+    // the achievements (oot_achievements.c): the reader, the toast and its sound
+    opt_toggle("REKARINA_ACHIEVEMENTS", UI_MENU_ACH, UI_MENU_ACH_DESC);
+    opt_toggle("REKARINA_ACHIEVEMENT_TOASTS", UI_MENU_ACH_TOASTS, UI_MENU_ACH_TOASTS_DESC);
+    opt_toggle("REKARINA_ACHIEVEMENT_SOUND", UI_MENU_ACH_SOUND, UI_MENU_ACH_SOUND_DESC);
     // switched on in the running game: the check runs now rather than at the next start
     if (opt_toggle("REKARINA_UPDATE_CHECK", UI_MENU_UPDATE_CHECK, UI_MENU_UPDATE_CHECK_DESC) && cfg_bool("REKARINA_UPDATE_CHECK"))
         update_note_start();
@@ -2131,7 +2154,8 @@ static void tab_advanced(float scale) {
 
 static const UiTextId kTabNames[TAB_COUNT] = {UI_MENU_TAB_SCREEN,   UI_MENU_TAB_GAME,   UI_MENU_TAB_SOUND,
                                               UI_MENU_TAB_CONTROLS, UI_MENU_TAB_AMIIBO, UI_MENU_TAB_MENU,
-                                              UI_MENU_TAB_ADVANCED, UI_MENU_TAB_MODS,   UI_MENU_TAB_CHEATS};
+                                              UI_MENU_TAB_ADVANCED, UI_MENU_TAB_MODS,   UI_MENU_TAB_CHEATS,
+                                              UI_ACH_TAB};
 static int g_tab;               // the tab shown
 static int g_tab_request = -1;  // select this tab at the next layout; -1 none
 static int g_focus_page = -1;   // this tab's first row takes the cursor once it is shown; -1 none
@@ -2147,7 +2171,8 @@ static void request_tab(int tab) { g_tab_request = tab; }
 static int tab_of_name(const char *name) {
     static const struct { const char *name; int tab; } names[] = {
         {"screen", TAB_SCREEN}, {"game", TAB_GAME}, {"sound", TAB_SOUND}, {"controls", TAB_CONTROLS},
-        {"amiibo", TAB_AMIIBO}, {"menu", TAB_MENU}, {"advanced", TAB_ADVANCED}, {"mods", TAB_MODS}, {"cheats", TAB_CHEATS}};
+        {"amiibo", TAB_AMIIBO}, {"menu", TAB_MENU}, {"advanced", TAB_ADVANCED}, {"mods", TAB_MODS}, {"cheats", TAB_CHEATS},
+        {"achievements", TAB_ACHIEVEMENTS}};
     for (const auto &n : names)
         if (!strcmp(n.name, name))
             for (int t : kTabs)
@@ -2398,6 +2423,25 @@ static void layout_menu(const MenuTarget *t, float scale) {
     if (pad) input_map_snapshot(&pad_map);
     const char *hint_l = pad ? pad_hint(pad_map, B_L, "L") : "Q", *hint_r = pad ? pad_hint(pad_map, B_R, "R") : "E";
     if (tab_index(g_tab) == 0 && kTabs[0] != g_tab) g_tab = kTabs[0];   // a tab this game does not show
+    {   // the Achievements tab: a whole screen of its own in the game's look, with its own two lists between L and R
+        int k = g_tab_request >= 0 ? g_tab_request : g_tab;
+        if (k == TAB_ACHIEVEMENTS) {
+            // the tab B / Esc goes back to: the one the player came from, else the one before this screen
+            static int from = -1;
+            if (g_tab != TAB_ACHIEVEMENTS) from = g_tab;
+            if (from < 0 || from == TAB_ACHIEVEMENTS) from = kTabs[(tab_index(k) + TABS - 1) % TABS];
+            g_tab = k, g_tab_request = -1;
+            g_preview_on.store(0, std::memory_order_relaxed), g_pic_shown = PIC_NONE;
+            AchHints h = {hint_l, hint_r, pad ? pad_hint(pad_map, B_B, "B") : "Esc",
+                          menu_text(kTabNames[kTabs[(tab_index(k) + TABS - 1) % TABS]]),
+                          menu_text(kTabNames[kTabs[(tab_index(k) + 1) % TABS]]), menu_text(UI_MENU_HINT_TAB),
+                          menu_text(UI_MENU_TAB_MENU)};
+            int ask = ach_page_frame(t, scale, h);
+            if (ask == ACH_BACK) g_tab_request = from;
+            else if (ask != ACH_STAY) g_tab_request = kTabs[(tab_index(k) + (ask == ACH_NEXT_TAB ? 1 : -1) + TABS) % TABS];
+            return;
+        }
+    }
 
     // ---- the places
     const float band_h = floorf(H * 0.072f), top = floorf(H * 0.094f), bottom = floorf(H * 0.905f);
@@ -2447,14 +2491,54 @@ static void layout_menu(const MenuTarget *t, float scale) {
         ImFont *tfont = menu_title_font();
         const char *lk = hint_l, *rk = hint_r;
         float widths[TABS], total = 0;
+        // OoT's Achievements tab: behind a line (sep), the medal diamond before its name in gold and the count after it
+        const float sep = cap_gap, dia = floorf(tfs * 0.36f), dgap = floorf(fs * 0.34f), cfs = floorf(fs * 0.7f);
+        char ach_count[32] = "";
+#ifdef GAME_OOT
+        {
+            int got = 0, all = 0;
+            ach_totals(&got, &all);
+            if (all > 0) snprintf(ach_count, sizeof ach_count, "%d/%d", got, all);
+        }
+#endif
         for (int k = 0; k < TABS; k++) {
             widths[k] = floorf(tfont->CalcTextSizeA(tfs, FLT_MAX, 0, menu_text(kTabNames[kTabs[k]])).x + tab_pad * 2);
+            if (kTabs[k] == TAB_ACHIEVEMENTS) {
+                widths[k] += dia * 2 + dgap;
+                if (ach_count[0]) widths[k] += dgap + floorf(font->CalcTextSizeA(cfs, FLT_MAX, 0, ach_count).x);
+                total += sep;
+            }
             total += widths[k];
         }
         float capw = key_cap(dl, ImVec2(0, 0), cap_h, lk, false);
         float x = floorf((W - total) * 0.5f);
+        {   // centred, or further right while the logo and the version at the left would be cut (the marked Achievements
+            // tab made the row wider: a test build's "2.0.7-rc.12, game 1.1.1" lost its end)
+            char g0[16], v0[96];
+            snprintf(g0, sizeof g0, "%s", rt_game_version_text());
+            snprintf(v0, sizeof v0, menu_text(UI_MENU_VERSION), rt_port_version, g0);
+#ifdef GAME_OOT
+            const size_t pn = strlen("Rekarina ");
+            const bool logo = g_logo_ok && !strncmp(v0, "Rekarina ", pn);
+#else
+            const size_t pn = 0;
+            const bool logo = false;
+#endif
+            float lh0 = floorf(band_h * 0.5f);
+            float need = logo ? floorf(lh0 * g_logo_aspect) + floorf(fs * 0.6f) + font->CalcTextSizeA(floorf(fs * 0.66f), FLT_MAX, 0, v0 + pn).x
+                              : font->CalcTextSizeA(floorf(fs * 0.74f), FLT_MAX, 0, v0).x;
+            float want = floorf(W * 0.016f + need + fs * 0.8f + cap_gap * 2 + capw);
+            if (x < want && want + total + cap_gap * 2 + capw <= W * 0.984f) x = want;
+        }
+        const float row_x = x;
         key_cap(dl, ImVec2(x - cap_gap - capw, (band_h - cap_h) * 0.5f), cap_h, lk);
         for (int k = 0; k < TABS; k++) {
+            const bool medal = kTabs[k] == TAB_ACHIEVEMENTS;
+            if (medal) {   // the line before it
+                float lx = floorf(x + sep * 0.5f) + 0.5f;
+                dl->AddLine(ImVec2(lx, floorf(band_h * 0.28f)), ImVec2(lx, floorf(band_h * 0.72f)), IM_COL32(232, 219, 189, 46), 1);
+                x += sep;
+            }
             ImVec2 a(x, 0), q(x + widths[k], band_h);
             ImGui::SetCursorScreenPos(a);
             ImGui::PushID(k);
@@ -2468,6 +2552,17 @@ static void layout_menu(const MenuTarget *t, float scale) {
                 dl->AddRectFilled(ImVec2(a.x, py), ImVec2(q.x, py + ph), IM_COL32(232, 219, 189, on ? 36 : 18), ph * 0.5f);
             const char *name = menu_text(kTabNames[kTabs[k]]);
             float tw = tfont->CalcTextSizeA(tfs, FLT_MAX, 0, name).x;
+            if (medal) {   // the diamond, the name in the medals' gold, the count
+                const ImU32 gold = on || hov ? IM_COL32(250, 216, 122, 255) : IM_COL32(232, 190, 88, 255);
+                float cx = x + tab_pad + dia, cy = floorf(py + ph * 0.5f);
+                dl->AddQuadFilled(ImVec2(cx, cy - dia), ImVec2(cx + dia, cy), ImVec2(cx, cy + dia), ImVec2(cx - dia, cy), gold);
+                float tx = cx + dia + dgap;
+                dl->AddText(tfont, tfs, ImVec2(tx, mid_top(py + ph * 0.5f, tfs, true)), gold, name);
+                if (ach_count[0])
+                    dl->AddText(font, cfs, ImVec2(tx + tw + dgap, mid_top(py + ph * 0.5f, cfs, false)), kMenuDim, ach_count);
+                x += widths[k];
+                continue;
+            }
             ImVec2 tp(floorf(x + (widths[k] - tw) * 0.5f), mid_top(py + ph * 0.5f, tfs, true));
             dl->AddText(tfont, tfs, tp, on ? kMenuCream : hov ? kMenuCream : IM_COL32(170, 166, 144, 255), name);
             x += widths[k];
@@ -2478,7 +2573,7 @@ static void layout_menu(const MenuTarget *t, float scale) {
         snprintf(game, sizeof game, "%s", rt_game_version_text());
         snprintf(version, sizeof version, menu_text(UI_MENU_VERSION), rt_port_version, game);
         float sfs = floorf(fs * 0.74f);
-        float left_room = floorf((W - total) * 0.5f) - cap_gap * 2 - capw - W * 0.016f;
+        float left_room = row_x - cap_gap * 2 - capw - W * 0.016f;
         ImVec4 lclip(W * 0.016f, 0, W * 0.016f + left_room, band_h);
         float vx = floorf(W * 0.016f);
         const char *vtext = version;
@@ -3151,6 +3246,14 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         g_vram_short = vk_mem_vram_short(&used, &budget) != 0 && cfg_bool("REKARINA_VRAM_NOTICE");
     }
     bool open = g_open.load(std::memory_order_relaxed);
+    bool atlas_now = false;
+#ifdef GAME_OOT
+    // the game's faces were read after the font atlas was made (the entry step makes the first): the atlas is made
+    // again while the hero is not in play, where its few dozen milliseconds do not show: behind a loading screen (1),
+    // or before the game says (-1: the title screen and the first load, where the faces usually arrive; the game's
+    // loading flag is only read once a hero was seen), or else when the menu opens
+    if (g_font_scale && ach_page_fonts_stale() && oot_map_loading() != 0) g_font_scale = 0, atlas_now = true;
+#endif
     if (!open) {
         if (g_save_pending) g_save_pending = opt_save_tick(1);   // closed: the last change goes to rekarina.ini now
         if (g_test.at && !g_test.opened && frame >= g_test.at) {
@@ -3159,7 +3262,8 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
             g_tab_request = kTabs[0];
             set_open(1);
             open = true;
-        } else if (!g_perf_mode && !g_vram_short && !update_notice_active() && !report_notice_active() && !g_script.active) {
+        } else if (!g_perf_mode && !g_vram_short && !update_notice_active() && !report_notice_active() && !g_script.active &&
+                   !ach_toast_waiting() && !atlas_now) {
             pic_sampling(t, false);
             return 0;
         }
@@ -3209,6 +3313,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
         if (g_last_row[tab_index(tab)][0]) g_restore_row = 3;   // for 3 frames: ImGui's nav init of the
         else g_focus_page = tab;                                 // reopened window takes its first item otherwise
         if (GImGui->OpenPopupStack.Size) ImGui::ClosePopupToLevel(0, false);   // a confirmation left open on closing
+        if (open && ach_page_fonts_stale()) g_font_scale = 0;   // the game's faces came after the atlas: made again
         g_modal = false;
     }
     io.DisplaySize = ImVec2((float)t->width, (float)t->height);
@@ -3249,6 +3354,7 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     if (g_vram_short) vram_notice_draw(t, scale);
     if (update_notice_active()) update_notice_draw(scale);
     if (report_notice_active() && !open) report_notice_draw(scale);
+    ach_toast_frame(t, scale, open);   // an achievement's toast (ui/achievements_page.cpp)
     ImGui::Render();
     if (open) g_save_pending = opt_save_tick(0);
     g_cost_ns += plat_now_ns() - t0;

@@ -16,6 +16,7 @@
 // usnap_drop; MIT, Copyright (c) 2026 jhaizhou); the code is ours.
 // The copy is taken where vk_exec_record starts: at the submit call when the replay runs on the submitting thread, later
 // with REKARINA_REPLAY_ASYNC. REKARINA_UBO_SNAPSHOT=0 binds live memory as before; =ab alternates (REKARINA_AB).
+#include <immintrin.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -808,6 +809,32 @@ int vk_usnap_poke(uint64_t addr, const void *p, uint64_t n) {
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n) {
     VkDescriptorBufferInfo bi;
     return vk_usnap_find(addr, n, 1, &bi) ? host_copy() + bi.offset : NULL;
+}
+
+// The copy of [addr, addr+n) into out; 0 when the range has no copy. Without a host copy (no DLAA: take() writes the
+// device copy alone) the bytes are in device memory through the BAR, write-combined, where every plain load is an
+// uncached read across the bus: the shadow mask filter's camera (44 floats, vk_maskfilter.c camera) took 1.7 % of the
+// render thread's samples that way in the field (2026-12-01, REKARINA_PROFILE_RENDER). Streaming loads read whole
+// 64-byte lines; a line that holds a byte of the range lies in that byte's page, which is mapped.
+int vk_usnap_read(uint64_t addr, void *out, uint64_t n) {
+    VkDescriptorBufferInfo bi;
+    if (!vk_usnap_find(addr, n, 1, &bi)) return 0;
+    const uint8_t *src = host_copy() + bi.offset;
+    if (U.arena->cpu || !n) {
+        memcpy(out, src, n);
+        return 1;
+    }
+    _mm_mfence();   // the device copy's writes (take) leave the write-combining buffers first
+    uintptr_t s = (uintptr_t)src, a = s & ~(uintptr_t)63, e = s + n;
+    uint8_t *o = out;
+    for (; a < e; a += 64) {
+        __m128i line[4];
+        for (int k = 0; k < 4; k++) line[k] = _mm_stream_load_si128((__m128i *)(a + 16 * (uintptr_t)k));
+        uintptr_t lo = a < s ? s - a : 0, hi = a + 64 > e ? e - a : 64;
+        memcpy(o, (const uint8_t *)line + lo, hi - lo);
+        o += hi - lo;
+    }
+    return 1;
 }
 
 // The arenas back on the free list (vk_exec_draw_shutdown: the device is idle, every completion ran).

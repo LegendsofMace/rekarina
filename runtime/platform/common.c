@@ -2,6 +2,22 @@
 // events. Every OS shares them.
 #include "platform.h"
 
+// ---- exit hooks (plat_on_exit): run by plat_exit and plat_terminate, and by the crash handler
+static void (*exit_fn[8])(void);
+static volatile int32_t exit_n, exit_ran;
+void plat_on_exit(void (*fn)(void)) {
+    int32_t i = __atomic_fetch_add(&exit_n, 1, __ATOMIC_ACQ_REL);
+    if (i < 8) __atomic_store_n(&exit_fn[i], fn, __ATOMIC_RELEASE);
+}
+void plat_exit_hooks(void) {
+    if (__atomic_exchange_n(&exit_ran, 1, __ATOMIC_ACQ_REL)) return;
+    int32_t n = __atomic_load_n(&exit_n, __ATOMIC_ACQUIRE);
+    for (int32_t i = 0; i < n && i < 8; i++) {
+        void (*fn)(void) = __atomic_load_n(&exit_fn[i], __ATOMIC_ACQUIRE);
+        if (fn) fn();
+    }
+}
+
 // ---- recursive mutex: owner is the holder's thread id (0 when free); only the holder writes depth.
 
 void plat_rmutex_lock(PlatRMutex *m) {

@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <link.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/userfaultfd.h>
@@ -112,6 +113,30 @@ PlatThread *plat_thread_new(PlatThreadFn fn, void *arg, const char *name) {
     return plat_thread_new_ex(fn, arg, name, 0);
 }
 
+// glibc carves a thread's static TLS (every loaded object's PT_TLS block) out of the stack it is given, and refuses with
+// EINVAL a stack too small to hold it. The game's TLS is about 3 MiB (the build of 2026-11-19: memsz 0x2d68c0), so on
+// Linux every thread asked with a smaller stack never started: the update check at every start, the problem report from
+// the menu (made on the menu's thread instead), the warp report, frame generation's capture writer, and every compute
+// pipeline built in play (built on the replay thread instead: "a compute pipeline in play ... build 27.4 ms", a Steam
+// Deck's log, 2026-12-01). A size asked for is the stack the thread's own code gets; the TLS comes on top.
+static int tls_sum(struct dl_phdr_info *i, size_t n, void *d) {
+    (void)n;
+    for (int k = 0; k < i->dlpi_phnum; k++)
+        if (i->dlpi_phdr[k].p_type == PT_TLS) *(size_t *)d += i->dlpi_phdr[k].p_memsz + i->dlpi_phdr[k].p_align;
+    return 0;
+}
+static size_t tls_static_bytes(void) {
+    static size_t bytes;
+    static int done;
+    if (!__atomic_load_n(&done, __ATOMIC_ACQUIRE)) {   // the same answer from any thread: a race only repeats the walk
+        size_t s = 0;
+        dl_iterate_phdr(tls_sum, &s);
+        __atomic_store_n(&bytes, s, __ATOMIC_RELAXED);
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    }
+    return __atomic_load_n(&bytes, __ATOMIC_RELAXED);
+}
+
 PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, size_t stack) {
     PlatThread *t = calloc(1, sizeof *t);
     if (!t) return NULL;
@@ -120,8 +145,11 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
     if (name) snprintf(t->name, sizeof t->name, "%s", name);
     pthread_attr_t a;
     pthread_attr_init(&a);
-    // The stack is mapped lazily, as Windows reserves it: only the pages a thread touches cost memory.
-    pthread_attr_setstacksize(&a, stack ? stack : PLAT_STACK_DEFAULT);
+    // The stack is mapped lazily, as Windows reserves it: only the pages a thread touches cost memory. The static TLS
+    // and the thread's own bookkeeping come on top of the size asked for (tls_static_bytes).
+    size_t want = (stack ? stack : PLAT_STACK_DEFAULT) + tls_static_bytes() + (64u << 10);
+    want = (want + 0xffff) & ~(size_t)0xffff;
+    pthread_attr_setstacksize(&a, want);
     int e = pthread_create(&t->t, &a, thread_main, t);
     pthread_attr_destroy(&a);
     if (e) { free(t); errno = e; return NULL; }   // the reason, for the caller's log
@@ -837,11 +865,22 @@ int64_t plat_file_size(const char *path) {
     return stat(path, &st) ? -1 : (int64_t)st.st_size;
 }
 
+// The birth time from statx where the file system keeps one. The change time is no stand-in for it: the logs' turn at a
+// start renames rekarina.log to rekarina.1.log, which sets the change time, so the run before "started" after its last
+// line (a Steam Deck's report: "last written -443 s later", 2026-12-01). Without a birth time, the earlier of the two.
 int plat_file_times(const char *path, int64_t *created, int64_t *written) {
-    struct stat st;
     *created = *written = 0;
+#ifdef STATX_BTIME
+    struct statx sx;
+    if (!statx(AT_FDCWD, path, 0, STATX_BTIME | STATX_MTIME, &sx) && (sx.stx_mask & STATX_BTIME) && sx.stx_btime.tv_sec) {
+        *created = (int64_t)sx.stx_btime.tv_sec, *written = (int64_t)sx.stx_mtime.tv_sec;
+        return 1;
+    }
+#endif
+    struct stat st;
     if (stat(path, &st)) return 0;
-    *created = (int64_t)st.st_ctime, *written = (int64_t)st.st_mtime;   // no birth time in stat: the change time
+    *written = (int64_t)st.st_mtime;
+    *created = st.st_ctime < st.st_mtime ? (int64_t)st.st_ctime : (int64_t)st.st_mtime;
     return 1;
 }
 
@@ -897,7 +936,7 @@ static void ps_set(uint64_t addr, uint64_t n, uint8_t v) {
 // it, and plat_mem_written reports the dirty pages and, on reset, closes them again. A protection asked for with plat_mem_protect stays in
 // pstate ("wanted"); the one the page really has is eff_prot's composition of it with the dirty bit. bk_lock orders
 // the fault handler, plat_mem_protect, the written scan and (back/unback) the swap; nothing under it touches guest memory.
-enum { PB_BACKED = 1, PB_DIRTY = 2, PB_HOT = 4 };
+enum { PB_BACKED = 1, PB_DIRTY = 2, PB_HOT = 4, PB_COLD = 8 };   // PB_COLD: never hot (plat_mem_dirty_cold)
 static uint8_t *pback;                    // PB_* per page, mapped with pstate
 static uint8_t *pcount;                   // per page, mapped with pstate: bk_reset_page's count (hot blocks below)
 static volatile int64_t nbacked;          // pages with PB_BACKED
@@ -976,13 +1015,18 @@ static void bk_block_init(void) {   // not in the fault handler: getenv
 // consumers (the mirrors, the texture checks) read its bytes again, 4 KiB a page, which costs less than the fault and
 // the two protections it saves. The count per page (pcount) is the resets in a row that found it written while it is
 // not hot, the checks it was kept open through while it is. 0 bk_hot_after: off. plat_mem_dirty_hot sets both.
+// Cold pages (PB_COLD, plat_mem_dirty_cold) never turn hot: the storage of a texture the GPU draws into, where a
+// page reported written at every check made each render look overwritten by the CPU at once (vk_texture.c
+// storage_rewritten), so a new image at that address was filled from the stale storage instead of the render: the
+// black shadowed sides of rocks on an RX 9070 XT under Linux, 2.0.5. The mark outlives back and unback.
 static int bk_hot_after = 3, bk_hot_keep = 60;
 
 // What the write watch of driver-backed pages costs (plat_mem_dirty_stats): the write faults and the time spent
 // handling them (the signal's own delivery and return are not in it), the closing protections of a reset and the pages
 // they closed, the resets' scans with their time (closings included), the pages reported while kept open, and the
 // pages that turned hot.
-static volatile uint64_t ds_faults, ds_fault_ns, ds_closes, ds_closed, ds_scans, ds_scan_ns, ds_kept, ds_heated;
+static volatile uint64_t ds_faults, ds_fault_ns, ds_closes, ds_closed, ds_scans, ds_scan_ns, ds_kept, ds_heated,
+    ds_cooled;
 
 static uint64_t ds_now(void) {   // CLOCK_MONOTONIC through the vDSO: safe in the signal handler
     struct timespec ts;
@@ -1004,7 +1048,23 @@ void plat_mem_dirty_stats(PlatDirtyStats *s) {
     s->scan_ns = __atomic_exchange_n(&ds_scan_ns, 0, __ATOMIC_RELAXED);
     s->kept_pages = __atomic_exchange_n(&ds_kept, 0, __ATOMIC_RELAXED);
     s->heated_pages = __atomic_exchange_n(&ds_heated, 0, __ATOMIC_RELAXED);
+    s->cooled_pages = __atomic_exchange_n(&ds_cooled, 0, __ATOMIC_RELAXED);
     s->hot_after = bk_hot_after, s->hot_keep = bk_hot_keep, s->block_pages = (int)bk_block;
+}
+
+void plat_mem_dirty_cold(uint64_t addr, uint64_t n) {
+    if (!pback || !n || addr >= PS_LIMIT) return;
+    uint64_t p0 = addr / PG, p1 = (addr + n + PG - 1) / PG, cooled = 0;
+    if (p1 > PS_LIMIT / PG) p1 = PS_LIMIT / PG;
+    bk_spin();
+    for (uint64_t p = p0; p < p1; p++) {
+        if (pback[p] & PB_COLD) continue;
+        if (pback[p] & PB_HOT) cooled++;   // stays PB_DIRTY and open: the next check reports it and closes it
+        pback[p] = (uint8_t)((pback[p] & ~PB_HOT) | PB_COLD);
+        if (pcount) pcount[p] = 0;
+    }
+    bk_unspin();
+    if (cooled) __atomic_add_fetch(&ds_cooled, cooled, __ATOMIC_RELAXED);
 }
 
 // bk_lock held, [lo, hi) backed pages wanted read-write whose opening failed (at the mapping limit): opens them with the
@@ -1248,7 +1308,7 @@ static void scan_dirty(uint64_t at, uint64_t end, uint64_t *pages, uint64_t *got
         }
         pages[(*got)++] = a;
         if (!reset) continue;
-        if (hot && pstate[pg] == PS_RW && bk_keep_open(pg, &kept, &heated)) {   // stays open and dirty
+        if (hot && pstate[pg] == PS_RW && !(pback[pg] & PB_COLD) && bk_keep_open(pg, &kept, &heated)) {   // stays open, dirty
             bk_close_run(r0, rn), rn = 0;
             continue;
         }
@@ -1361,7 +1421,8 @@ int plat_mem_back(uint64_t addr, uint64_t n, int (*place)(void *ctx), void *ctx)
     ok = seed && place(ctx);
     if (ok) {
         bk_spin();
-        for (uint64_t i = 0; i < npg; i++) pback[addr / PG + i] = (uint8_t)(PB_BACKED | (seed[i] ? PB_DIRTY : 0));
+        for (uint64_t i = 0; i < npg; i++)
+            pback[addr / PG + i] = (uint8_t)((pback[addr / PG + i] & PB_COLD) | PB_BACKED | (seed[i] ? PB_DIRTY : 0));
         if (pcount) memset(pcount + addr / PG, 0, npg);
         __atomic_add_fetch(&nbacked, (int64_t)npg, __ATOMIC_RELAXED);
         bk_unspin();
@@ -1418,7 +1479,7 @@ int plat_mem_unback(uint64_t addr, uint64_t n, int (*release)(void *ctx), void *
                     (unsigned long long)n, strerror(errno));
         }
         bk_spin();
-        memset(pback + addr / PG, 0, npg);
+        for (uint64_t i = 0; i < npg; i++) pback[addr / PG + i] &= PB_COLD;   // the cold mark stays
         if (pcount) memset(pcount + addr / PG, 0, npg);
         __atomic_sub_fetch(&nbacked, (int64_t)npg, __ATOMIC_RELAXED);
         bk_unspin();
@@ -1525,9 +1586,50 @@ void plat_reexec(void) {
     _exit(70);
 }
 
+// Driver-backed pages (plat_mem_back: the guest pages that driver memory is placed over, the default on AMD and NVIDIA
+// since 2.0.5) are VM_IO / VM_PFNMAP mappings of the GPU driver, which the page pinning under process_vm_readv refuses:
+// every read of one failed. The texture pool's handle tables live in such pages (vk_texture.c ht_main), so on Linux no
+// table ever named a texture, and under video memory pressure the eviction of class 3 (vk_texture.c evictable) took
+// the baked lighting that only the tables name, which nothing brought back until the next map: the shaded sides of
+// houses went pitch black (an RX 9070 XT under CachyOS, 2.0.6, fine with tex_evict_class = 2). For a range that is all
+// driver-backed and readable, the read goes through /proc/self/mem instead, whose path calls the mapping's own access
+// hook (TTM's for amdgpu, the NVIDIA driver's): the kernel copies the bytes, and a page unmapped meanwhile fails the
+// read as before. Anything else keeps the old answer (a PROT_NONE guest page stays unreadable: /proc/self/mem would
+// force it).
+static int backed_readable(uint64_t addr, size_t n) {
+    if (!__atomic_load_n(&nbacked, __ATOMIC_RELAXED) || !pback || !pstate || addr + n > PS_LIMIT || addr + n < addr) return 0;
+    for (uint64_t p = addr / PG; p <= (addr + n - 1) / PG; p++)
+        if (!(pback[p] & PB_BACKED) || pstate[p] < PS_READ) return 0;
+    return 1;
+}
+
+static int backed_read(uint64_t addr, void *out, size_t n) {
+    static int memfd = -2;
+    int fd = __atomic_load_n(&memfd, __ATOMIC_ACQUIRE);
+    if (fd == -2) {
+        int f = open("/proc/self/mem", O_RDONLY | O_CLOEXEC), expect = -2;
+        if (!__atomic_compare_exchange_n(&memfd, &expect, f < 0 ? -1 : f, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && f >= 0) close(f);
+        fd = __atomic_load_n(&memfd, __ATOMIC_ACQUIRE);
+        if (fd < 0) fprintf(stderr, "platform: /proc/self/mem does not open (%s): driver-backed pages stay unreadable\n", strerror(errno));
+    }
+    if (fd < 0) return 0;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = pread(fd, (uint8_t *)out + got, n - got, (off_t)(addr + got));
+        if (r <= 0) return 0;
+        got += (size_t)r;
+    }
+    static int told;
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "platform: reads of driver-backed guest pages go through /proc/self/mem (the driver's mapping refuses "
+                        "process_vm_readv)\n");
+    return 1;
+}
+
 int plat_mem_read(uint64_t addr, void *out, size_t n) {
     struct iovec local = {out, n}, remote = {(void *)(uintptr_t)addr, n};
-    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)n;
+    if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)n) return 1;
+    return n && backed_readable(addr, n) && backed_read(addr, out, n);
 }
 
 int plat_mem_readable(uint64_t addr, uint64_t n) {
@@ -1892,6 +1994,7 @@ int __llvm_profile_dump(void);
 #endif
 
 void plat_exit(int code) {
+    plat_exit_hooks();
 #ifdef REKARINA_PGO_GEN
     __llvm_profile_dump();
 #endif
@@ -1901,6 +2004,7 @@ void plat_exit(int code) {
 }
 
 void plat_terminate(int code) {
+    plat_exit_hooks();
     fflush(stdout);
     fflush(stderr);
     _exit(code);
@@ -2234,18 +2338,35 @@ void plat_process_memory(uint64_t *resident, uint64_t *private_bytes) {
 
 // Linux overcommits by default, so CommitLimit binds only with vm.overcommit_memory = 2; Committed_AS is what the
 // system has promised. The process's share is its resident anonymous memory, the nearest to Windows' private bytes.
+// Without the strict mode Committed_AS passes CommitLimit on PCs with no shortage at all (players' logs: 36.4 of 33.0
+// GB, 42.8 and 44.9 of 46.7 GB, none of them with the memory nearly full), and every rule of a short commit ran for
+// them all session (vk_memory.c vk_mem_commit_tight: released images dropped, the left map's textures evicted behind
+// each loading screen, no idle staging block kept, the texture stream's staging cap a quarter). There the limit is the
+// memory itself and what is in use is all of it but MemAvailable, the memory the kernel gives without swapping out.
 void plat_commit_info(double *proc_mb, double *used_mb, double *limit_mb) {
     *proc_mb = *used_mb = *limit_mb = -1;
+    static int strict = -1;   // vm.overcommit_memory = 2
+    if (strict < 0) {
+        FILE *o = fopen("/proc/sys/vm/overcommit_memory", "r");
+        int m = 0;
+        strict = o && fscanf(o, "%d", &m) == 1 && m == 2;
+        if (o) fclose(o);
+    }
     char line[128];
-    unsigned long long k;
+    unsigned long long k, total = 0, avail = 0;
+    int have_avail = 0;
     FILE *f = fopen("/proc/meminfo", "r");
     if (f) {
         while (fgets(line, sizeof line, f)) {
-            if (sscanf(line, "CommitLimit: %llu kB", &k) == 1) *limit_mb = (double)(k >> 10);
-            else if (sscanf(line, "Committed_AS: %llu kB", &k) == 1) *used_mb = (double)(k >> 10);
+            if (sscanf(line, "CommitLimit: %llu kB", &k) == 1) { if (strict) *limit_mb = (double)(k >> 10); }
+            else if (sscanf(line, "Committed_AS: %llu kB", &k) == 1) { if (strict) *used_mb = (double)(k >> 10); }
+            else if (sscanf(line, "MemTotal: %llu kB", &k) == 1) total = k;
+            else if (sscanf(line, "MemAvailable: %llu kB", &k) == 1) avail = k, have_avail = 1;
         }
         fclose(f);
     }
+    if (!strict && total && have_avail)
+        *limit_mb = (double)(total >> 10), *used_mb = (double)((total > avail ? total - avail : 0) >> 10);
     uint64_t resident, private_bytes;
     plat_process_memory(&resident, &private_bytes);
     if (private_bytes) *proc_mb = (double)(private_bytes >> 20);

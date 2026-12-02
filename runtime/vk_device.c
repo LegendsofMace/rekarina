@@ -565,6 +565,9 @@ typedef struct {
 #ifdef VK_EXT_SHADER_FLOAT8_EXTENSION_NAME
     VkPhysicalDeviceShaderFloat8FeaturesEXT f8;
 #endif
+#if !defined(_WIN32) && defined(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)
+    VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR csd;   // Linux FSR 4 (vk_ffx.cpp): its auto exposure and INT8 models
+#endif
     VkPhysicalDevicePresentTimingFeaturesEXT pt;      // DEBUG-PRESENTTIMING
     VkPhysicalDevicePresentId2FeaturesKHR pid2;
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT mmp;   // Linux: driver-backed guest memory (vk_memory.c vk_mem_driver_backed)
@@ -678,9 +681,9 @@ static int create_device(void) {
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
 #ifdef GAME_NS2
-    const char *ext[61];   // (one for VK_EXT_memory_priority) one more: VK_EXT_mesh_shader (and one for DEBUG-PIPESTATS, one for cooperative matrices)
+    const char *ext[62];   // (one for VK_EXT_memory_priority) one more: VK_EXT_mesh_shader (and one for DEBUG-PIPESTATS, one for cooperative matrices, one for Linux FSR 4's compute derivatives)
 #else
-    const char *ext[60];   // (one for VK_EXT_memory_priority) two for FSR 4's extensions, two for the placed map (VK_KHR_map_memory2, VK_EXT_map_memory_placed), one for full-screen exclusive
+    const char *ext[61];   // (one for VK_EXT_memory_priority) three for FSR 4's extensions (Linux: compute derivatives too), two for the placed map (VK_KHR_map_memory2, VK_EXT_map_memory_placed), one for full-screen exclusive
 #endif
     uint32_t n_ext = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
@@ -916,6 +919,15 @@ static int create_device(void) {
                 fsr4_f8 = 1;
             }
         }
+#if !defined(_WIN32) && defined(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)
+        // The Linux build of FSR 4 (vk_ffx.cpp vk_ffx_load: fsr4up-vk) takes derivatives in compute shaders for its auto
+        // exposure, and its INT8 models for RDNA 2 and 3 need them in the network too: the application enables them,
+        // as it does the matrices above. Windows is left as it was (AMD's library there asks for nothing more).
+        if (has_ext(ep, ne, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) && n_ext + 1 <= sizeof ext / sizeof *ext) {
+            ext[n_ext++] = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME;
+            CHAIN(csd, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR);
+        }
+#endif
     }
 #endif
     // DEBUG-PIPESTATS: REKARINA_PIPESTATS=1: the driver's statistics of each pipeline (vk_pipeline.c pipestats_log)
@@ -941,6 +953,7 @@ static int create_device(void) {
         CHAIN(pid2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR);
         g_vk.has_present_timing = 1;
     }
+    int drm_node = has_ext(ep, ne, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME);   // vk_gpu_clock_hold below
     free(ep);
 
     // The driver fills the chain with what it supports; the same chain then enables all of it (robustBufferAccess
@@ -1096,6 +1109,10 @@ static int create_device(void) {
                      : " (the default here; REKARINA_NONUNIFORM=0 turns it off)");
     }
     if (r != VK_SUCCESS) { rt_log("vk: vkCreateDevice failed (%d)", (int)r); return 0; }
+    {   // the Steam Deck's GPU held at amdgpu's peak power state (vk_gpu_clock.c; Linux, REKARINA_GPU_CLOCK)
+        void vk_gpu_clock_hold(VkPhysicalDevice pd, int drm_ext);
+        vk_gpu_clock_hold(g_vk.phys, drm_node);
+    }
     vk_uc_init(g_vk.device);   // DEBUG-USECHECK: before the first image, view or semaphore
     if (pbin) vk_pbin_init(g_vk.device);   // vk_pipe_binary.c: its functions and the store's file
     vk_dlssg_device_ready(g_vk.device);

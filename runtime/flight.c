@@ -2,7 +2,8 @@
 // render-thread blocked time per perf kind, event counts) and a 320x180 thumbnail each (gfx_present.c, blitted on the
 // GPU by the present thread). A dump goes to <dir>/<YYYYMMDD-HHMMSS>-f<frame>/: frames.tsv and f<frame>.png per
 // thumbnail, written by a background thread. Triggers: F8 while the game window has focus, a frame interval over
-// REKARINA_FLIGHT_SPIKE_MS (100; 0 off; at most one dump per 10 s), and REKARINA_FLIGHT_AT=<frame>[,<frame>...]. A dump holds
+// REKARINA_FLIGHT_SPIKE_MS (100; 0 off; at most one dump per 10 s), and REKARINA_FLIGHT_AT=<frame>[,<frame>...] (t<tick>: the
+// first present at or past that 60 Hz tick of game time, frame_step_ticks, the clock of the input scripts). A dump holds
 // the frames up to FLIGHT_POST presents after the trigger, so the aftermath is in it too. tools/flight_view.py reads it.
 //
 // Records come from perf_present (prof_win.c) on the render thread; the counts are differences of the REKARINA_TRACE=perf
@@ -57,6 +58,7 @@ static uint64_t spike_ns, t0_ns;
 static uint64_t dump_at, trig_frame, trig_interval_us, last_spike_ns;
 static const char *trig_why;
 static uint64_t at_frames[16];
+static uint8_t at_tick[16];   // at_frames[i] is a tick (t<tick>), done once it fired
 static int n_at;
 static char base_dir[PLAT_PATH_MAX];
 static uint64_t prev_cnt[PERF_CNT_N], prev_xlated;
@@ -94,9 +96,10 @@ void flight_init(void) {
     spike_ns = (uint64_t)cfg_int("REKARINA_FLIGHT_SPIKE_MS") * 1000000ull;
     for (const char *p = cfg_get("REKARINA_FLIGHT_AT"); p && *p && n_at < 16;) {
         char *end;
-        unsigned long long f = strtoull(p, &end, 10);
-        if (end == p) break;
-        at_frames[n_at++] = f;
+        int tick = *p == 't';
+        unsigned long long f = strtoull(p + tick, &end, 10);
+        if (end == p + tick) break;
+        at_tick[n_at] = (uint8_t)tick, at_frames[n_at++] = f;
         p = *end == ',' ? end + 1 : end;
     }
     const char *d = cfg_get("REKARINA_FLIGHT_DIR");
@@ -403,7 +406,8 @@ void flight_frame(uint64_t frame, uint64_t now_ns, uint64_t interval_ns, const u
     if (key && !key_was) trigger(frame, interval_ns, "F8");
     key_was = key;
     for (int i = 0; i < n_at; i++)
-        if (at_frames[i] == frame) trigger(frame, interval_ns, "REKARINA_FLIGHT_AT");
+        if (at_tick[i] == 1 && frame_step_ticks() >= at_frames[i]) at_tick[i] = 2, trigger(frame, interval_ns, "REKARINA_FLIGHT_AT");
+        else if (!at_tick[i] && at_frames[i] == frame) trigger(frame, interval_ns, "REKARINA_FLIGHT_AT");
     if (spike_ns && interval_ns > spike_ns && recorded > 30 && (!last_spike_ns || now_ns - last_spike_ns >= FLIGHT_SPIKE_GAP_NS)) {
         if (!dump_at) last_spike_ns = now_ns;
         trigger(frame, interval_ns, "spike");

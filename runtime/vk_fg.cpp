@@ -47,6 +47,7 @@ struct {
     int asked = 0;               // REKARINA_FRAMEGEN was fsr3 at start (vk_fg_wanted)
     int instead = 0;             // running in place of DLSS Frame Generation (vk_fg_take_over)
     const char *why = nullptr;   // why it is not running although asked, for the menu's row (vk_fg_off_why)
+    const char *ver_want = nullptr;   // REKARINA_FG_VERSION when it names a version (vk_fg_create_swapchain)
     VkQueue present = VK_NULL_HANDLE, acquire = VK_NULL_HANDLE;
     uint32_t present_family = 0;   // the present queue's family: the graphics one, or the compute-only one (vk_fg_present_compute)
     VkQueue async = VK_NULL_HANDLE;   // the async compute queue of the generation work (vk_fg_async_wanted), or none
@@ -442,6 +443,24 @@ extern "C" VkResult vk_fg_create_swapchain(const VkSwapchainCreateInfoKHR *ci, V
     api.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_VK;
     api.version = FFX_FRAMEGENERATION_SWAPCHAIN_VK_VERSION;
     if (vk_ffx_sdk2()) d.header.pNext = &api.header;
+    // REKARINA_FG_VERSION (a test, after a restart): the swapchain's and the generation context's version, "auto" (or
+    // unset) the library's choice, "3" the first listed 3.x, a full name that one. On an RX 9070 XT the library's
+    // choice, swapchain 4.0.0, presented each generated frame right before the real one (PresentMon: half the presents
+    // under 2 ms apart, hazenkun); the 3.1 swapchain's pacing is published (FidelityFX SDK, FrameInterpolationSwapchainVK
+    // .cpp interpolationThread: half the averaged frame time between the two presents), 4.0.0's is not.
+    ffxOverrideVersion ov = {};
+    ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+    {
+        const char *want = cfg_get("REKARINA_FG_VERSION");
+        if (want && !strcmp(want, "auto")) want = nullptr;
+        char list[256];
+        ov.versionId = vk_ffx_version_pick(FFX_API_CREATE_CONTEXT_DESC_TYPE_FGSWAPCHAIN_VK, want, list, sizeof list);
+        F.ver_want = want && *want ? want : nullptr;
+        rt_log("fg: frame generation swapchain versions on this device: %s%s%s", list[0] ? list : "(none listed)",
+               ov.versionId ? "; REKARINA_FG_VERSION picks " : F.ver_want ? "; none is REKARINA_FG_VERSION's " : "",
+               F.ver_want ? F.ver_want : "");
+        if (ov.versionId) ov.header.pNext = d.header.pNext, d.header.pNext = &ov.header;
+    }
     fg_guard_arm("fsr3");   // a crash from here to the first generated frames: the next start goes without (report.c)
     ffxReturnCode_t r = vk_ffx_create(&F.sc, &d.header);
     if (r != FFX_API_RETURN_OK) {
@@ -520,6 +539,15 @@ extern "C" void vk_fg_frame(VkCommandBuffer cb, VkSwapchainKHR sc, VkFormat fmt,
         api.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
         api.version = FFX_FRAMEGENERATION_VERSION;
         api.header.pNext = vk_ffx_backend();
+        ffxOverrideVersion ov = {};   // REKARINA_FG_VERSION: the context's version as the swapchain's (vk_fg_create_swapchain)
+        ov.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+        if (F.ver_want) {
+            char list[256];
+            ov.versionId = vk_ffx_version_pick(FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, F.ver_want, list, sizeof list);
+            rt_log("fg: frame generation versions on this device: %s; REKARINA_FG_VERSION %s %s", list[0] ? list : "(none listed)",
+                   ov.versionId ? "picks" : "lists none of", F.ver_want);
+            if (ov.versionId) ov.header.pNext = api.header.pNext, api.header.pNext = &ov.header;
+        }
         // the HUD-less picture has the swapchain's format (gfx_present.c hudless_record)
         ffxCreateContextDescFrameGenerationHudless hl = {};
         hl.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_HUDLESS;

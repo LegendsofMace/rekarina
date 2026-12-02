@@ -203,7 +203,8 @@ uint64_t kern_now_ns(void) { return plat_now_ns(); }
 // every present over those frames, written to REKARINA_CRIT_OUT (default crit.bin) at the last one, for
 // tools/crit_path.py, which walks the chain of waits back from each present (holding G). REKARINA_CRIT=w<lo>-<hi> takes
 // world-clock seconds instead (frame_step_world_us): from the first present at or after lo to the first after hi, so a
-// session covers the same game time at any frame rate.
+// session covers the same game time at any frame rate. REKARINA_CRIT=t<lo>-<hi> takes 60 Hz ticks of game time since
+// the first present (frame_step_ticks), the clock of the input scripts, so a recording lands on a scripted moment.
 typedef struct { uint64_t ts, obj; uint32_t a, b; uint16_t kind, st; uint32_t pad; } CritEv;
 enum { CRIT_STATE, CRIT_WAKE, CRIT_FRAME };   // a: thread; b: its waker (STATE), the waker (WAKE); st: new S_* state
 #define CRIT_N (1u << 22)                // 128 MiB, about 2000 fight frames
@@ -212,6 +213,7 @@ static uint32_t g_crit_n;
 static int g_crit_on;
 static uint64_t g_crit_lo, g_crit_hi;   // frames; UINT64_MAX in world mode until the world clock fixes them
 static int64_t g_crit_wlo, g_crit_whi;  // world mode: the window in microseconds of world clock, else 0
+static int g_crit_ticks;                // the window is in ticks of frame_step_ticks (t<lo>-<hi>), not world clock
 
 static void crit_add(int kind, uint32_t a, uint32_t b, int st, uint64_t obj, uint64_t ts) {
     if (g_crit_n < CRIT_N) g_crit[g_crit_n++] = (CritEv){ts, obj, a, b, (uint16_t)kind, (uint16_t)st, 0};
@@ -1769,6 +1771,11 @@ static void crit_frame(RtThread *self, uint64_t frame) {
             g_crit_wlo = (int64_t)(wl * 1e6), g_crit_whi = (int64_t)(wh * 1e6);
             g_crit_lo = g_crit_hi = UINT64_MAX;
             rt_log("crit: recording world seconds %g-%g", wl, wh);
+        } else if (e && e[0] == 't' && sscanf(e + 1, "%llu-%llu", &lo, &hi) == 2 && lo < hi &&
+                   (g_crit = malloc(CRIT_N * sizeof *g_crit))) {
+            g_crit_ticks = 1, g_crit_wlo = (int64_t)lo, g_crit_whi = (int64_t)hi;
+            g_crit_lo = g_crit_hi = UINT64_MAX;
+            rt_log("crit: recording game ticks %llu-%llu", lo, hi);
         } else if (e && sscanf(e, "%llu-%llu", &lo, &hi) == 2 && lo < hi && (g_crit = malloc(CRIT_N * sizeof *g_crit))) {
             g_crit_lo = lo;
             g_crit_hi = hi;
@@ -1776,7 +1783,7 @@ static void crit_frame(RtThread *self, uint64_t frame) {
         }
     }
     if (g_crit && g_crit_whi && g_crit_hi == UINT64_MAX) {   // world mode: fix the frames as the clock passes lo and hi
-        int64_t w = frame_step_world_us();
+        int64_t w = g_crit_ticks ? (int64_t)frame_step_ticks() : frame_step_world_us();
         if (g_crit_lo == UINT64_MAX) {
             if (w < g_crit_wlo) return;
             g_crit_lo = frame;

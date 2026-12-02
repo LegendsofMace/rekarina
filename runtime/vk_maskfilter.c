@@ -198,7 +198,8 @@ static int camera(float out[16]) {
         for (int i = 0; i < M.ncam; i++)
             if (M.cam_n[i] > best) best = M.cam_n[i], addr = M.cam_addr[i];
     plat_mutex_unlock(&M.lock);
-    const float *rows = addr ? (const float *)vk_usnap_bytes(addr, OCAM_BYTES) : NULL;
+    float rowbuf[OCAM_BYTES / 4];
+    const float *rows = addr && vk_usnap_read(addr, rowbuf, OCAM_BYTES) ? rowbuf : NULL;
     if (!rows) {
         M.prev_ok = 0;
         return 0;

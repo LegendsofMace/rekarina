@@ -1403,11 +1403,22 @@ static int prompt_glyphs_pass(uint64_t text, uint32_t gen) {
                 // Drawn by character: the plot looks the character up in the table in use, but the glyph cache keys the
                 // picture by character, glyph 0 and size, so it gave the picture the character had when it was first
                 // drawn. So the record keeps 0 and its size (+0x1c and +0x20, the two floats the plot's size and the
-                // cache key come from: main+0x1512ea0) gets this change's mark in the lowest four bits of each: a key
-                // no earlier change used, at the same size to a millionth.
+                // cache key come from: main+0x1512ea0) gets this change's mark: k/64 of a pixel (k 1 to 15, so at most a
+                // quarter pixel larger), a size no earlier change used. The cache compares the exact floats, yet a mark
+                // in their lowest bits (a hundred-thousandth of a pixel) still drew the picture an earlier set left at
+                // that size: with the keyboard's prompts, then the pad's, the pause screen's guide showed the pad's
+                // stick and cross beside the keyboard's SHIFT for Back, and all three keyboard keys when the screen had
+                // been open under the keyboard before (2026-12-01, the owner; scratch/n29/pr/prompts4.txt). The
+                // sheet the game built held SHIFT under a key marked for the change; a mark k/64 px apart drew the
+                // circle. So the picture behind the cache is kept by a coarser size.
                 uint32_t sz[2], k = gen % 15 + 1;
                 memcpy(sz, rec + (size_t)size * i + 0x1c, 8);
-                uint32_t mk[2] = {(sz[0] & ~0xFu) | k, (sz[1] & ~0xFu) | k};
+                uint32_t mk[2];
+                for (int j = 0; j < 2; j++) {   // the mantissa bit worth 1/64 px at this exponent (bits 0..22)
+                    int e = (int)((sz[j] >> 23) & 0xff) - 127, b = 17 - e;
+                    b = b < 0 ? 0 : b > 19 ? 19 : b;
+                    mk[j] = (sz[j] & ~(0xFu << b)) | k << b;
+                }
                 if (mk[0] == sz[0] && mk[1] == sz[1]) continue;   // marked for this change already
                 if (!fixed && !large) {
                     uint64_t dp = 0;

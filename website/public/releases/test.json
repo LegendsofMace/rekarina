@@ -1,6 +1,328 @@
 {
  "releases": [
   {
+   "version": "2.0.7-rc.14",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.7-rc.14 (test build): calmer arrivals, Steam Deck and 8 GB cards\n\nWhat to test\n- Entering a new place (the field, the Market, the village, any door): the first frames after the loading screen should be smooth. The loading screen may stay up a fraction of a second longer, that's where the work went.\n- Steam Deck, and any PC on texture quality Half or Quarter (cards with 8 GB or less pick it by default): arrivals and turning the camera in a new place should hitch much less.\n- The first seconds after loading a save: smoother than before.\n\nChanged\n- Arrivals: the game loads a new place's textures in waves while its clock runs. Rekarina held the first frames back with the game's clock nearly stopped, so the waves came after the hold, in the frames you see. Now the game's clock runs during the hold and the waves come behind the loading screen: on my PC 2.75 instead of 6.5 slow frames per arrival, the fade-in the same.\n- Texture quality Half and Quarter: new textures' images are now made ahead on worker threads there too. Before, those settings made every image on the frame's own thread; one arrival on a Deck spent almost two seconds on it. Thanks Koe.\n- The first seconds after you load a save: the graphics card copied about 100 MB a frame of its own results back for about four seconds before it learned the game never reads them. That now stops after about a second, so the start is smoother.\n- The frame's main rendering thread no longer probes a big stack area on every draw (about 1 % of its time).\n- NVIDIA cards with 4 GB of video memory: DLSS frame generation stays off and the menu says why. The game alone fills such a card, and with generation on top NVIDIA's library ran out of memory and crashed the game or the card dropped out. Thanks SuperPieMan.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158192387,
+     "sha256": "11c0ad5ac6229e01f0bd3eef0b632ca8674ece4076e27c30358535a59798b2cd"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.14-windows.zip",
+     "size": 157743571,
+     "sha256": "8e062447a73a7377ccf234c8ea73fab190340e261c9daa97e66dc6326a80c5a6"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "90e297d6fc0c840bb1f7c6d3496541ef7c0027a609dd5842562d1b235f7f004e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.13",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.7-rc.13 (test build): smoother arrivals, a few percent more fps, RecompLauncher\n\nWhat to test\n- Entering a new place (the field, the Market, the village): the first seconds after the loading screen should have fewer and shorter hitches.\n- Frame rate in busy places like the Market: a few percent higher on the same PC.\n- The achievements screen: Esc now takes you back to the menu tab you came from.\n- Linux and Steam Deck: everything from rc.12, with a bit less memory in use.\n\nChanged\n- Arrivals: when video memory was tight, the textures of a new place were made in the middle of the first frames instead of ahead of them. They're now prepared ahead in that case too. On my RTX 5070 the field's arrival settled in 0.7 s instead of 2.1 s (6 slow frames instead of 10), the Market's in 1.3 s instead of 2.3.\n- The thread that builds each frame did three costly things it didn't need to: a fresh block of memory for every batch of occlusion results, reading the shadow filter's camera straight from video memory one value at a time, and about 50 small \"which memory did the game write\" queries to Windows a frame instead of a few large ones. About 4 % more fps in the field and the Market here.\n- Every thread of the game no longer carries 3 MB of the renderer's tables, only the renderer's own threads do: about 0.2-0.3 GB less memory in use.\n- The achievements tab is now the last tab of the menu, marked with the medal and your count, and its screen shows the way back: Esc returns to the tab you came from. Thanks oké.\n- Rekarina can now be set up and updated through RecompLauncher, with your own dump.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158190033,
+     "sha256": "8ea67744da034cc489beac46221e393ab8ea04a9f47d225e13bb5c65b8976dcf"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.13-windows.zip",
+     "size": 157741217,
+     "sha256": "3d97998fdf1ba952dd7b107c8f178d874b31056f66d442a9901cbef1b2edf404"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "3023b3a0c90476ab804abd4b1c7b2fbc36a96c3346596f256ce71b8c7958c16f"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.12",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.12 (test build): Steam Deck memory, a laptop shutdown guard\n\nWhat to test\n- Steam Deck and other Linux PCs: play as usual, a longer session if you can. The game should take much less of the system's memory, and the Deck shouldn't go down any more. With rc.11 the log said \"the PC's memory is nearly full\" all through play; that line should come far less often now.\n- If your PC or laptop shut down while the Settings menu was open: try it again.\n- Everything from rc.11.\n\nChanged\n- Linux: since rc.8 all of the game's memory went into the graphics driver's memory as soon as the game made it, about 3 GB of it texture data that only the CPU reads. The Deck's memory ran full and some Decks went down. That memory now stays normal memory until the GPU needs it. Thanks Koe for the logs and GavlanWantSoul for the runs.\n- Linux: some of the game's helper threads never started. Linux keeps each thread's private data inside its stack, ours is about 3 MB, and we asked for smaller stacks than that. So the game's own update check never ran on Linux, and every compute pipeline built during play was built inside the frame, a hitch of up to about 30 ms. Fixed (it showed in Koe's logs).\n- Steam Deck: the GPU is no longer held at its top clock. It took power from the CPU, which is what limits the Deck here, and cost battery for no frame gain (measured by GavlanWantSoul). `gpu_clock = 1` holds it as before.\n- If the computer goes down while the Settings menu reads the graphics card's temperature, power and clock, the next start reads them without the card maker's library. A GTX 1070 laptop shut down every time the menu opened; thanks JGalaxy. Delete perfmon-level.txt in the logs folder to try again.\n- A problem report made from the game's menu no longer says its own run \"ended without a word\", and Linux logs give the previous run's real start time.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158178851,
+     "sha256": "dc208b2677cb61058f2d8c7cd9e78f10001dc7bffc219a072a30f43462974502"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.12-windows.zip",
+     "size": 157730011,
+     "sha256": "3366ae60a8f0e2d8f52076909fa4dc6d1e01aaaa741da9e284c2ed7912098c70"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "289d1052bc16b533aa7407fe5c8df38106e3b085203d9759dcb881be5132a9ae"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.11",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.11 (test build): button keys after switching devices, an AMD frame generation test\n\nWhat to test\n- Switch between keyboard and a controller (or pick another prompt style in Settings), with the pause screen open and shut. The tabs and the bar at the bottom of the pause screen should show the buttons of the device you use.\n- Radeon with frame generation: `fg_version = 3` in rekarina.ini picks AMD's older frame generation swapchain, to compare its frame pacing with the newer one (hazenkun).\n- Everything from rc.10.\n\nChanged\n- The pause screen's bottom bar kept keyboard keys after you switched to a controller, and a switch made with the pause screen open changed neither the tabs nor the bar. The game keeps button pictures in a cache, and the way we told it to draw new ones was too fine for that cache; it now draws the new ones.\n- New test switch `fg_version` for AMD's frame generation (auto, or 3). The log now lists the versions your card offers.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158175508,
+     "sha256": "0a45358e5a22363ef6793399048acdb7c370c00ab7989f850a15693dcaad9a82"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.11-windows.zip",
+     "size": 157726668,
+     "sha256": "ec71a42cc04f7e9822fbad8d709668db7f0a957a7b56e54d4f2bf8211946177b"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "4ce41c3be2ec02c8e0a16aefe0c6f322a7a5c991ab16cd426d1213ce109b9b13"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.10",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.10 (test build): voices in other languages\n\nWhat to test\n- Settings, Game, Voice language: pick a language other than your text's (Japanese, German, French, and the rest) and play a scene with voices, like the forest's great tree. The first start after picking one takes a few seconds longer while it prepares the voices.\n- Everything from rc.9.\n\nChanged\n- Voices in another language than the text's were silent: the game looks up each line by a name that carries its language, and the other language's lines had different names, so no voice started at all. The lines are now renamed for the game at start, and every voice language speaks (thanks Koe for the report).\n- Canadian French voices use the game's own Canadian lines where it has them and the French ones elsewhere, as the game itself does.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158174280,
+     "sha256": "d878b66ac0b553ec88eeb59328b679a090650f033db7ce19b03cba430ee100b7"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.10-windows.zip",
+     "size": 157725440,
+     "sha256": "bfc7d385425c645fe3f98f207981d3f76acbf4f38deac646deb6048ac3ffc74f"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "7ecf1db1bc172b6e8810fa1bf38c931948da3a6c5a713dfa37affa74ca4b2eb2"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.9",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.9 (test build): Linux memory check, smoother arrivals when memory is nearly full\n\nWhat to test\n- Linux: moving between areas and coming back, and long sessions. In your log, the line \"the system's memory commit is short\" should now show up only when memory really runs low.\n- PCs and handhelds with 16 GB or less: arriving in big areas like the Market, the field and the forest.\n- Everything from rc.8.\n\nChanged\n- Linux: the game thought memory was short on almost every PC, because the kernel's memory accounting fooled our check. It then threw away textures it would need again and reloaded them after loading screens. It now asks how much memory is really free (thanks MozkoMor, oké and h2o, whose logs showed it).\n- With memory nearly full, arriving somewhere no longer stalls for up to a second while room is made for texture uploads: the upload memory is used again within the frame (thanks Sean).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158167911,
+     "sha256": "1221d72d3056ce1e65a5da73a27b6f4a525714a740a5ab675a031ec4aaf85e26"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.9-windows.zip",
+     "size": 157719071,
+     "sha256": "cebbd7bf6fea00ba27432144dc0b779a1487286c03d05aca7d6524116273fb25"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "5314e1da35fdfc19df2875812f11a474f42d3297fba4b3c189c3a55c3e926173"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.8",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.8 (test build): smoother arrivals and returns to areas\n\nWhat to test\n- Moving between areas, especially going back to one you just left, and long sessions on PCs and handhelds with 16 GB of memory or less.\n- Linux and the Steam Deck: warps and returns to the forest and the field.\n- Everything from rc.7.\n\nChanged\n- Arriving in an area with little free memory: textures the game needs again are now read from the disk cache in the background instead of in the middle of a frame. On a ROG Ally X a return to the forest spent 3.5 seconds on such reads (thanks Sean for the logs); on our test PC with memory as tight as that, those reads fell from 2.6 to 1.1 seconds over a tour of four areas, with the same or slightly higher fps.\n- A warp to another area always gets the short hold that keeps unfinished textures off screen. Since rc.3 a warp could slip through it when the game's loading went by too fast to notice, and the first seconds there stuttered (thanks Sean).\n- Two diagnostic counts no longer fill the log in every session.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158166309,
+     "sha256": "6ec4f97132b7787512b1bb498a530dd178c82544b3c01ba9492b785b9576e51b"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.8-windows.zip",
+     "size": 157717469,
+     "sha256": "b174b72e92eae798e25653e3196dde3f43e4b0263572a40f791b5384d0f33ecd"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "c07034abadda3b32a1bfd4d6f8772a600f186499affe245281e79f8c8680812e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.7",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.7 (test build): Linux and Steam Deck stutter fixed\n\nWhat to test\n- Linux and the Steam Deck: busy places and long sessions moving between areas; it should be as smooth as 2.0.6 again.\n- Everything from rc.6.\n\nChanged\n- Linux: a memory-watching shortcut that came back in the 2.0.7 test builds (\"hot blocks\") made busy places stutter badly on handhelds; it's off by default again, as in 2.0.6. On a ROG Ally X the same route went from a 1 % low of 8-15 fps back to 22-30 (thanks Sean for comparing every version and finding it). dirty_hot = 3 in rekarina.ini turns it back on.\n- Correction to rc.6's notes: rc.6 did not change how textures are prepared on Linux; what it added is tex_adopt from rekarina.ini and the careful tex_adopt = 2 mode.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158164232,
+     "sha256": "df4e2319dcff3936ae1b7fd2f205bb77fc1d308ffc0c239822b8fb96afc41d80"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.7-windows.zip",
+     "size": 157715392,
+     "sha256": "8b3b2bafbb1d66a6e90a80df0eceb5d3cf20976df4793df4d5a5010b828447c6"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "6e29b1622e6b055df9bcc2bd120ce9c78ed1e945b34a6577f16c2b3b85b8c36e"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.6",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.6 (test build): Linux stutter from texture uploads, a setting to test on Linux\n\nWhat to test\n- Linux and the Steam Deck: busy places and long sessions moving between areas, compared with rc.5 and 2.0.4.\n- Linux: tex_adopt = 2 in rekarina.ini, a careful way of reusing texture images; tell us whether anything turns black with it.\n- Everything from rc.5.\n\nChanged\n- Linux: textures the game moves around in memory are prepared in the background again. Since 2.0.5 they were read from the disk cache in the middle of frames, the likely cause of the stutter that grows in long sessions (thanks Sean for the comparison with 2.0.4 and the logs). The image cache also no longer holds up to 384 MB of video memory that nothing on Linux could use.\n- tex_adopt now works from rekarina.ini (before, only as an environment variable). tex_adopt = 2 is a new careful mode: an image is reused only after the texture's bytes are checked in full, which may let Linux reuse images again without the black buildings of 2.0.5; please try it and tell us.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158163973,
+     "sha256": "dda5a5a05b2e8eafb84e4c9f6fe29ee1f47c9e75f4ccb032ba39bb5d58cf94b7"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.6-windows.zip",
+     "size": 157715133,
+     "sha256": "c9612b438cd02d3735e47d988342a8487c78c384a0a1bd01be6ba62f6b6a579c"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "773e12743246b193263ae7d487ecf04f2ba37d098e8c8f600f17dd12fe0fb6ba"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.5",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.5 (test build): fewer slow frames in open areas, fewer first-time hitches\n\nWhat to test\n- Open areas like the field at 1440p and up: the slowest frames should be fewer and shorter than in rc.4.\n- Places where an effect or a cutscene used to hitch the first time you saw it (the first boss, a cave opened with a bomb).\n- Everything from rc.4.\n\nChanged\n- Windows: textures the game lets go of stay in video memory until 90 % of the budget instead of 75 %. The game keeps moving textures around in memory and picks those images back up; dropped too early, the textures were read from the disk cache in the middle of a frame. In the field at 1440p that happened hundreds of times a minute and made the slowest frames about 5 ms longer; now it's close to none. Linux and the Deck keep 75 %, where the budget works differently.\n- 530 more graphics pipelines are prepared at startup, ones a tester met in play: no hitch the first time those effects show (thanks story_arts).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158163437,
+     "sha256": "000652136a6d568a49a617c394245563cc8aff9eb4383ffc08d6ef4eea83b9c0"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.5-windows.zip",
+     "size": 157714597,
+     "sha256": "58e2f239b093e80d9f1047af7fa16c24f44cd3cf8e5279b8340dec0906243c74"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "65e7cb552325ca8b90e85eb0f70062a1f40f3585de897a9f9658925b2848d043"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.4",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.4 (test build): no dark frame after the item picker, right mouse opens the songs\n\nWhat to test\n- Hold the item button to open the item picker, pick something and let go: the world should come back at once, with no dark frame in between.\n- With the ocarina out, hold Right mouse: the list of songs should stay open as long as you hold it.\n- On an 8-core CPU (16 threads): busy places compared with rc.3.\n- Everything from rc.3.\n\nChanged\n- No dark frame when the item picker closes. The game closes its pages over one 60 Hz tick of game time, and at high frame rates that tick was several frames of the picker's fade with nothing behind it. Pages of the game (the item picker, the pause screens) now run at 60 fps, like on the console; the world itself keeps your limit. REKARINA_PAGE_FPS=0 turns it off (thanks MozkoMor for the report and the save).\n- Right mouse holds the ocarina's song list open again. The mouse-in-menus feature took the list for a menu and freed the pointer, which let go of the button (thanks xe.nei).\n- CPUs with 16 to 23 threads also prepare frames on 4 helper threads instead of 6: on an 8-core Ryzen that gave a slightly higher average and a better 1 % low.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158131106,
+     "sha256": "5ed7042e848836f1ca817ad34ca6bc1c64d992780cb9e69f67adc563f6803954"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.4-windows.zip",
+     "size": 157682266,
+     "sha256": "1e5fb10f40d0a7c927410970dc58adf045e3571971e306341829ee530c2d77a9"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "bf05457410adb0a335d06907c01388e7b27bbfa5b27734401b27a07b98940715"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.3",
+   "date": "2026-12-01",
+   "notes": "## Rekarina 2.0.7-rc.3 (test build): no freeze after a talk's log, smoother on 6-core CPUs\n\nWhat to test\n- Talk to someone, open the log of what was said, close it and finish the talk: the picture should go on at once, without a freeze.\n- On a 6-core CPU (12 threads): busy places like the Market, compared with rc.2.\n- Linux on a high-resolution screen with scaling (200 % and so on): the launcher's pages should no longer run over themselves.\n- Everything from rc.2: achievements, FSR 4 on Linux, HDR.\n\nChanged\n- No more freeze after closing the log of a talk. With no 3D scene on screen for a moment, the game was taken for loading a new area and the picture was held for up to 2.5 seconds while it waited for textures that were never coming (thanks Mewthree for the report and the log).\n- CPUs with 12 to 15 threads prepare frames on 4 helper threads instead of 6, which leaves the game's own threads room: steadier frame times on 6-core CPUs.\n- Linux launcher: text is sized for the window's own layout on screens with desktop scaling, so the pages no longer overlap (thanks bopol and oké).\n- Linux launcher: a FSR 4 library (fsr4up-vk) beside the game now shows in the launcher's list of libraries (thanks gallongg).\n- The touchpad of a PlayStation controller opens the menu like the Guide button, for streaming apps that keep the PS button (thanks SockFolderFan).\n- When an update can't be installed because its files are in use, the message now names the program holding them (thanks beast911).\n\nKnown\n- A dark frame behind the item picker when it closes (MozkoMor): ours, being fixed.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158129693,
+     "sha256": "bdcf4288c4ff011cd03be69bf40e41e438dff5a0ce4717f27b6f8aabc62da227"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.3-windows.zip",
+     "size": 157680853,
+     "sha256": "d47971b980e7bd03ec536084889c60608905c65873ae3add17832326aea94a21"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "b8a466bf4fb8eba4d543447428ee15b9a6ae8955b3b9988018d1090596ff9308"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.2",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.7-rc.2 (test build): achievements, FSR 4 on Linux\n\nWhat to test\n- Achievements: a new tab in the Esc menu. Play as usual and watch for the toasts; open the tab and check that your medals and defeated foes match your save. Your save is never touched: unlocks go to profile/achievements.txt.\n- Linux with a Radeon: FSR 4 through fsr4up-vk. Build it (github.com/auz466/fsr4up-vk) and put amd_fidelityfx_upscaler_vk.so in your game folder, or point fsr_lib in rekarina.ini at it, then pick AMD FSR as the upscaler. The log says \"ffx: ... loaded\" when it runs; without it FSR 1 runs as before.\n- Everything from rc.1: the Linux rocks and stumps against 2.0.6, the Deck's frame rate, hdr = 1.\n\nChanged\n- Achievements, in the game's own look: medals for the game's own counters (enemies, money, distance, songs and more, four steps each) and the hall of defeated foes, read live while you play. Names, captions, icons, fonts and sounds all come from your own game files, in your menu language. A toast with the game's own sound shows each new step. Achievements, toasts and their sound each have a switch in the Menu tab. Counter values from the Boomerang Tracker project (thanks luciethefool).\n- Linux: shaded walls no longer turn black after a while when video memory runs full. The game could not read its own memory where the graphics driver maps it, so it took the baked lighting for unused and unloaded it (thanks gallongg for the report and the test that pointed at it). If you added tex_evict_class = 2 for this, take it out and tell me if the black comes back.\n- Linux: FSR 4 runs when a Linux build of AMD's upscaler library is beside the game (thanks gallongg for asking and testing). It offers FSR 4 alone, so on a card that can't run it FSR 1 stays.\n- Everything in rc.1: fast Linux frame prep without the black shadows, HDR on every thread, the Deck's GPU clock hold.\n\nKnown\n- A dark frame behind the item picker when it closes (MozkoMor): reproduced, being fixed.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158123539,
+     "sha256": "f629d153344405636cfed4df9b00bed73f8b95fdcfed67c341b014117029cd1c"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.2-windows.zip",
+     "size": 157674699,
+     "sha256": "de331ad447ff12885683e554282e35f07e46eb0b55dc24003bd28c49ef59e46e"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "0c5a725dae9c43bb9671f24c17cb4da49176f17255436e747eaea2ffc03506d0"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.7-rc.1",
+   "date": "2026-11-30",
+   "notes": "## Rekarina 2.0.7-rc.1 (test build): fast Linux frame prep without the black shadows, HDR on every thread\n\nWhat to test\n- Linux: the rocks and stumps from 2.0.5's black-shadow report (their shadowed sides should look like 2.0.6's), and your frame prep on the overlay against 2.0.6 at the same spot. If you added dirty_hot = 0 to rekarina.ini, take it out for this.\n- Steam Deck: still the GPU clock from 2.0.6-rc.1 (the log line \"vk: GPU clock:\"), your frame rate in the forest and the field against 2.0.6.\n- hdr = 1 in rekarina.ini, on Windows or Linux: your frame rate against 2.0.6, with an HDR display or without one.\n\nChanged\n- Linux: memory pages the game writes every frame are left open again, which took an RX 9070 XT's frame prep from 20 to 10 ms in 2.0.5. That's what blacked out the shadows there: an open page always counted as just written, so the shadows the GPU had drawn looked out of date and were replaced by old data. Pages under anything the GPU draws into are now never left open (thanks Ashdeuzo for finding the setting behind it).\n- HDR: with hdr = 1 the game recorded the whole frame on one thread, also on a display with no HDR10 where the picture stays SDR (an RX 9070 XT under Linux had it). Now only the copy into the window stays on one thread, and only while the display really runs in HDR10.\n- Steam Deck: the game asks the graphics driver to keep the Deck's GPU at its peak clock while it runs (from 2.0.6-rc.1; gpu_clock = 0 turns it off).\n- The log says whether emulated plants take the narrow barriers (thanks GavlanWantSoul), and on Linux the launcher no longer mentions git beside an update when it runs from an AppImage.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158059793,
+     "sha256": "983960eacc7e12d0844f8328b1e1207f3fdb325157f67c343a27330a0c668c47"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.7-rc.1-windows.zip",
+     "size": 157610857,
+     "sha256": "435ffbc2f0bfa04fbc170b65761b3a722c54106dff86085a99d9bfe8dfc66307"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "fb4aa34be42f9f5b8c9e032f7f99c56d5d4adc41af849ccf910a67fa703489d8"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
    "version": "2.0.6-rc.1",
    "date": "2026-11-30",
    "notes": "## Rekarina 2.0.6-rc.1 (test build): the Steam Deck's GPU held at its peak clock\n\nWhat to test\n- Steam Deck: the forest and the field, your frame rate against 2.0.5 at the same spot. If you can, one walk with gpu_clock = 0 under [performance] in rekarina.ini and one without it. The log has a line starting \"vk: GPU clock:\" that says whether the clock is held.\n\nChanged\n- Steam Deck: the game asks the graphics driver to keep the Deck's GPU at its peak clock while it runs. Its automatic clock drops every time the frame waits on the GPU, and the next stretch of work then runs slow; another port measured +46% fps in the forest on a Deck from holding it, at the same power draw. When the game ends, the clock goes back to automatic by itself, and a clock you set yourself is left alone. gpu_clock = 0 turns it off; gpu_clock = 1 tries it on other AMD GPUs under Linux.\n- The log now says whether emulated plants take the narrow barriers (mesh_emu_barrier = narrow), which a Deck tester couldn't tell before (thanks GavlanWantSoul).\n- Linux: the launcher no longer says \"a source checkout is updated with git\" beside an update when it runs from an AppImage it can't replace.\n\nWindows plays as 2.0.5.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",

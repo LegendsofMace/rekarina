@@ -42,9 +42,60 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.6">
-          <div class="head"><h2>Rekarina 2.0.6</h2><span class="meta">30 November 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.7">
+          <div class="head"><h2>Rekarina 2.0.7</h2><span class="meta">2 December 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.7: smoother arrivals, Linux and Steam Deck fixes, achievements</h3>
+            <p>Updating</p>
+            <ul>
+              <li>The launcher's home screen offers it; press "Update now", then "Restart". Your saves, settings and shader cache stay. From 2.0.6 only the runtime is built again (a few minutes).</li>
+              <li>Linux and Steam Deck: the launcher updates its AppImage itself.</li>
+            </ul>
+            <p>New</p>
+            <ul>
+              <li>Achievements in the game's own look: medals for the game's own counters and the hall of defeated foes, read live while you play, with toasts and the game's own sounds. Each has a switch in the Menu tab. Counter values from the Boomerang Tracker project (thanks luciethefool). Esc on the achievements screen takes you back to the tab you came from (thanks oké).</li>
+              <li>Rekarina can be set up and updated through RecompLauncher.</li>
+            </ul>
+            <p>Smoother</p>
+            <ul>
+              <li>Entering a new place: the game's textures for it now load behind the loading screen instead of in the first frames you see, also when video memory is tight. On my PC 2.75 slow frames per arrival instead of 6.5 (thanks Sean for the logs).</li>
+              <li>The first seconds after loading a save are smoother: the graphics card stops copying its own results back after about a second instead of four.</li>
+              <li>Fewer slow frames at the same average: the thread that builds each frame stopped doing several costly things it didn't need. Against 2.0.6 on my PC, the slowest 1 % of frames went from 61 to 67 fps.</li>
+              <li>CPUs with 12 to 23 threads prepare frames on 4 helper threads instead of 6: steadier frame times on 6- and 8-core CPUs.</li>
+              <li>No more freeze after closing the log of a talk (thanks Mewthree), and no dark frame when the item picker closes (thanks MozkoMor).</li>
+              <li>530 more graphics pipelines are prepared at startup, so those effects no longer hitch the first time (thanks story_arts).</li>
+            </ul>
+            <p>Linux and Steam Deck</p>
+            <ul>
+              <li>Shaded walls no longer turn black after a while when video memory runs full (thanks gallongg, bopol and Koe).</li>
+              <li>The Deck's memory no longer runs full and takes the Deck down (thanks Koe and GavlanWantSoul).</li>
+              <li>Some of the game's helper threads never started on Linux; they do now, which also ends compute pipelines being built inside frames.</li>
+              <li>Linux thought memory was short on almost every PC and threw away textures it needed again (thanks MozkoMor, oké and h2o).</li>
+              <li>Busy places no longer stutter on handhelds from a memory-watching shortcut (thanks Sean). The Steam Deck's GPU clock is left to the driver again (gpu_clock = 1 holds it).</li>
+              <li>FSR 4 runs when a Linux build of AMD's upscaler library is beside the game (thanks gallongg). The Linux launcher's pages no longer overlap with desktop scaling (thanks bopol and oké).</li>
+            </ul>
+            <p>Also</p>
+            <ul>
+              <li>Voices in another language than the text's speak again (thanks Koe).</li>
+              <li>Texture quality Half and Quarter make new textures' images ahead on worker threads, like Full does (thanks Koe).</li>
+              <li>NVIDIA cards with 4 GB of video memory: DLSS frame generation stays off and the menu says why; it crashed the game there (thanks SuperPieMan).</li>
+              <li>HDR no longer slows frame preparation on displays that stay SDR.</li>
+              <li>The pause screen's button pictures follow a switch between keyboard and controller at once. Right mouse holds the ocarina's song list open again (thanks xe.nei). A PlayStation controller's touchpad opens the menu (thanks SockFolderFan).</li>
+              <li>If the PC goes down while the Settings menu reads the graphics card's sensors, the next start reads them without the card maker's library (thanks JGalaxy). An update blocked by files in use names the program holding them (thanks beast911).</li>
+            </ul>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.7/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.7/Rekarina-Setup-2.0.7-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.7/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.7</b><code>ebfb1d8828e7520a0f8880b10eb014adb44dc97b713039596dabe06cb4a898fc</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.6">
+          <div class="head"><h2>Rekarina 2.0.6</h2><span class="meta">30 November 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.6: black shadows on Linux fixed</h3>
             <p>Updating</p>

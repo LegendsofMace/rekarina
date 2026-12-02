@@ -13,7 +13,9 @@
 // markers from that start to the host present, all with the frame's number, the count of the game's presents up to it.
 // The mode is the swapchain's, so it is set again after each one (vk_dlssg_create_swapchain).
 #ifdef _WIN32
+#define COBJMACROS
 #include <windows.h>
+#include <dxgi.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,11 +78,57 @@ static int reflex_mode(void) {
     return m;
 }
 
+// A card of 4 GB has no room for DLSS Frame Generation beside the game: an RTX 3050 Ti Laptop (4 GB, the mod
+// dlssg_for_sm86, 2.0.6; SuperPieMan, 2026-12-01) held the game at 3.6 GB of a 3.3 GB budget, and as generation began
+// Streamline's own textures could not be made (createTexture2DResourceShared failed) and sl.common.dll crashed writing
+// address 0x40, or the graphics device was lost: two starts of three. Streamline is loaded before any Vulkan call
+// (vk_dlssg_early), so the card's size comes from DXGI: the largest dedicated memory of an NVIDIA adapter (0: unknown,
+// nothing is refused). REKARINA_FG_SMALL_VRAM=1 tries it all the same.
+#define FG_MIN_VRAM_MIB 4608   // a "4 GB" card reports a little under or over 4 GiB (installer/components.py preset)
+static uint64_t nvidia_vram_mib(void) {
+#ifdef _WIN32
+    static int64_t mib = -1;
+    if (mib >= 0) return (uint64_t)mib;
+    mib = 0;
+    HMODULE d = LoadLibraryW(L"dxgi.dll");   // stays loaded: Streamline and the driver load it anyway
+    typedef HRESULT(WINAPI * PFN_create)(REFIID, void **);
+    PFN_create create = d ? (PFN_create)(void *)GetProcAddress(d, "CreateDXGIFactory1") : NULL;
+    static const GUID iid_factory1 = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};
+    IDXGIFactory1 *f = NULL;
+    if (create && SUCCEEDED(create(&iid_factory1, (void **)&f)) && f) {
+        IDXGIAdapter1 *a = NULL;
+        for (UINT i = 0; i < 16 && IDXGIFactory1_EnumAdapters1(f, i, &a) == S_OK && a; i++) {
+            DXGI_ADAPTER_DESC1 desc;
+            if (SUCCEEDED(IDXGIAdapter1_GetDesc1(a, &desc)) && desc.VendorId == 0x10de &&
+                (int64_t)(desc.DedicatedVideoMemory >> 20) > mib)
+                mib = (int64_t)(desc.DedicatedVideoMemory >> 20);
+            IDXGIAdapter1_Release(a);
+            a = NULL;
+        }
+        IDXGIFactory1_Release(f);
+    }
+    return (uint64_t)mib;
+#else
+    return 0;
+#endif
+}
+static int vram_too_small(void) {
+    uint64_t m = nvidia_vram_mib();
+    return m && m < FG_MIN_VRAM_MIB && !rt_knob("FG_SMALL_VRAM", "0");
+}
+#define SMALL_VRAM_WHY "this card's 4 GB of video memory cannot hold the game and frame generation (it ran out and " \
+                       "stopped the game); REKARINA_FG_SMALL_VRAM=1 tries it anyway"
+
 int vk_dlssg_wanted(void) {
     if (S.wanted < 0) {
         S.asked = S.wanted = !strcmp(cfg_value("REKARINA_FRAMEGEN"), "dlss");
         if (S.wanted && fg_guard_blocked()) {   // it stopped the last start while being set up (report.c)
             S.why = FG_GUARD_WHY;
+            S.wanted = 0;
+        } else if (S.wanted && vram_too_small()) {
+            rt_log("dlssg: DLSS Frame Generation off: the NVIDIA card has %llu MiB of video memory, too little for the "
+                   "game and generation (REKARINA_FG_SMALL_VRAM=1 tries it anyway)", (unsigned long long)nvidia_vram_mib());
+            S.why = SMALL_VRAM_WHY;
             S.wanted = 0;
         } else if (S.wanted && !vk_dlaa_wanted()) {
             rt_log("dlssg: frame generation needs DLSS or FSR 3.1 upscaling (any mode): off");
@@ -293,6 +341,10 @@ int vk_dlssg_offered(const char **why) {
     int rtx = c && hw_pol.rtx_fg;
     if (!rtx) {
         *why = "DLSS frame generation needs an RTX 40 or 50 card";
+        return 0;
+    }
+    if (vram_too_small()) {
+        *why = "DLSS frame generation needs more than 4 GB of video memory";
         return 0;
     }
     static int have = -1;   // the files do not change while the game runs: looked at once

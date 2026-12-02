@@ -667,9 +667,9 @@ def stop_reason(dest, code, began):
 
 
 def settings_path():
-    """launcher.json: the folders of the last run, so the window opens on Play."""
-    base = os.environ.get('APPDATA') if os.name == 'nt' else os.environ.get('XDG_CONFIG_HOME')
-    return Path(base or Path.home() / '.config') / 'Rekarina' / 'launcher.json'
+    """launcher.json: the folders of the last run, so the window opens on Play. Under RecompLauncher in its data
+    folder (update.state_dir)."""
+    return update.state_dir() / 'launcher.json'
 
 
 def load_settings():
@@ -1396,7 +1396,15 @@ class RekarinaApp(App):
             self.cursor_keys = False
             self.set_cursor(None)
         if drawn:
+            # Hidden and also under the stage: a hidden window item stays mapped on X11, and gui.py's frame (lifted over
+            # the canvas to be shown in it) drew its step list and help over the build page on Linux (a tester's KDE,
+            # 2.0.6). Under the canvas it is covered wherever Tk leaves it mapped.
             self.stage.itemconfigure(self.body_item, state='hidden')
+            self.body.lower(self.stage)
+            # and the whole stage painted again: where the frame had been drawn, the pixels it left stayed on a KDE
+            # desktop (its steps and help showed through between the form's fields, which were drawn over them); a
+            # configure of the canvas redraws all of it
+            self.stage.configure(background=NIGHT)
             if name == 'home':
                 self.layout_home()
             elif name == 'mods':
@@ -1427,6 +1435,7 @@ class RekarinaApp(App):
                 f.pack_forget()
             self.frames[name].pack(fill='both', expand=True)
             self.stage.itemconfigure(self.body_item, state='normal')
+            self.body.lift(self.stage)
             self.size_panel()
             if changed:
                 self.panel_focus()
@@ -3551,7 +3560,10 @@ class RekarinaApp(App):
             if info['can_apply'] and info['asset']:
                 text, shown = self.cat('ui.oot_update_available', version=info['version']), [self.update_now] + page
             else:       # a checkout, or a release without the archive: the page has it
-                text = self.cat('ui.oot_update_available' if info['can_apply'] else 'ui.oot_update_available_dev',
+                # The git remark only for a source checkout: a Linux release not run from a writable AppImage (an
+                # AppImage on a read-only disk, an extracted one) said "a source checkout is updated with git" too
+                dev = not info['can_apply'] and getattr(self.layout, 'dev', False)
+                text = self.cat('ui.oot_update_available_dev' if dev else 'ui.oot_update_available',
                                 version=info['version'])
                 shown = page
             notes = notes_text(info.get('notes') or '') or self.cat('ui.oot_update_no_notes')
@@ -4918,6 +4930,20 @@ def fit_small_screen():
         pass
 
 
+def fixed_point_size(root):
+    """Off Windows: a point is 96/72 pixels, as on Windows. The stage is laid out in pixels (STAGE_W x STAGE_H) and the
+    fonts are sized in points (FONTS), which Tk turns into pixels by the display's DPI. Windows enlarges the whole
+    window by the display scale (fit_small_screen), but on Linux Tk takes the X server's DPI: on a desktop at 200 %
+    (192 DPI) every text came out twice its size in the same places and the rows of the setup page ran into each
+    other, its button out of sight (a tester's 2.0.6 AppImage under KDE at 3840x2160, 2026-12-01). The window keeps
+    its pixel size there, smaller on such a screen and whole."""
+    if os.name != 'nt':
+        try:
+            root.tk.call('tk', 'scaling', 96 / 72)
+        except tk.TclError:
+            pass
+
+
 APP_ID = 'Rekarina.Launcher'   # the launcher's application user model ID (app_id, App.set_taskbar_identity)
 
 
@@ -4955,6 +4981,7 @@ def main(argv=None):
     # the window's class is Rekarina (WM_CLASS on Linux), so a tiling window manager's rule can float it at its size:
     # on Hyprland it was tiled to about 480 pixels across and the pages were cut (a tester's rc.30)
     root = tk.Tk(className='Rekarina')
+    fixed_point_size(root)
     RekarinaApp(root, args.lang or windows_ui_language(), layout, args)
     root.mainloop()
     # The window is gone (closed, an update's restart, an uninstall): the process ends at once, as after Play

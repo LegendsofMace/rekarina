@@ -1,0 +1,497 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Rekarina",
+  "repo": "git.rekarina.dev/rekarina/rekarina",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your own dump of the game for Nintendo Switch 2, version 1.1.1: the .nup file, or the folder that holds it. The game reads it where it is, so keep it there.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "nup"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "nup_build_id": "e0f3ccfa"
+      }
+    }
+  ],
+  "start": {
+    "program": [
+      "recompdata/game/Rekarina.exe",
+      "recompdata/game/Rekarina",
+      "Rekarina-Launcher.exe",
+      "AppRun"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "python/python.exe",
+      "python/bin/python3"
+    ],
+    "args": [
+      "-c",
+      "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('installer.oot', run_name='__main__', alter_sys=True)",
+      "{install}",
+      "--game={input:game}",
+      "--dest",
+      "{data}/game",
+      "--temp",
+      "{data}/cache/setup",
+      "--progress-lines",
+      "--no-desktop-shortcut",
+      "--vendor-library",
+      "none"
+    ],
+    "label": "Building the game from your dump. The first time takes a while: the game's shaders are prepared too.",
+    "options": [
+      {
+        "id": "nvidia",
+        "label": "NVIDIA DLSS and DLSS Frame Generation",
+        "note": "Downloads NVIDIA's libraries from NVIDIA during the setup, so the game's menu offers DLSS, DLAA and DLSS Frame Generation.",
+        "gpu": "nvidia",
+        "os": [
+          "windows",
+          "linux"
+        ],
+        "args": [
+          "--vendor-library",
+          "nvidia"
+        ],
+        "license": {
+          "name": "NVIDIA RTX SDKs License",
+          "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt"
+        }
+      },
+      {
+        "id": "fsr",
+        "label": "AMD FSR 4 and FSR 3.1 upscaling and frame generation",
+        "note": "Downloads AMD's FSR libraries from AMD during the setup: FSR 4 on the Radeon cards that run it, FSR 3.1 on any other card.",
+        "os": [
+          "windows"
+        ],
+        "args": [
+          "--vendor-library",
+          "fsr"
+        ],
+        "license": {
+          "name": "MIT License (AMD FidelityFX SDK)",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md"
+        }
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/game/rekarina.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "help": "Borderless fullscreen on the window's monitor. F11 switches it while the game runs.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "0"
+      }
+    },
+    {
+      "id": "fps_limit",
+      "label": "Frame rate limit",
+      "help": "Display follows the monitor's refresh rate.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Display",
+          "set": {
+            "fps_limit": "display"
+          }
+        },
+        {
+          "label": "30",
+          "set": {
+            "fps_limit": "30"
+          }
+        },
+        {
+          "label": "60",
+          "set": {
+            "fps_limit": "60"
+          }
+        },
+        {
+          "label": "120",
+          "set": {
+            "fps_limit": "120"
+          }
+        },
+        {
+          "label": "144",
+          "set": {
+            "fps_limit": "144"
+          }
+        },
+        {
+          "label": "240",
+          "set": {
+            "fps_limit": "240"
+          }
+        }
+      ],
+      "defaults": {
+        "fps_limit": "display"
+      }
+    },
+    {
+      "id": "framegen",
+      "label": "Frame generation",
+      "help": "Extra frames between the game's own. DLSS needs an RTX 40 or 50 card and the NVIDIA libraries; FSR 3 runs on any card with AMD's libraries. Applies at the next start.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "framegen": "off"
+          }
+        },
+        {
+          "label": "DLSS",
+          "set": {
+            "framegen": "dlss"
+          }
+        },
+        {
+          "label": "FSR 3",
+          "set": {
+            "framegen": "fsr3"
+          }
+        }
+      ],
+      "defaults": {
+        "framegen": "off"
+      }
+    },
+    {
+      "id": "hdr",
+      "label": "HDR",
+      "help": "HDR output on an HDR display. Applies at the next start.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hdr": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hdr": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "hdr": "0"
+      }
+    },
+    {
+      "id": "perf_overlay",
+      "label": "Performance overlay",
+      "help": "The frame rate in the top right corner, or with the frame times too. F10 cycles it in the game.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "perf_overlay": "off"
+          }
+        },
+        {
+          "label": "Frame rate",
+          "set": {
+            "perf_overlay": "fps"
+          }
+        },
+        {
+          "label": "Full",
+          "set": {
+            "perf_overlay": "full"
+          }
+        }
+      ],
+      "defaults": {
+        "perf_overlay": "off"
+      }
+    },
+    {
+      "id": "voice_lang",
+      "label": "Voice language",
+      "help": "The language the characters speak in. Game follows the text's language. Applies at the next start.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Game",
+          "set": {
+            "voice_lang": "game"
+          }
+        },
+        {
+          "label": "English",
+          "set": {
+            "voice_lang": "en"
+          }
+        },
+        {
+          "label": "Japanese",
+          "set": {
+            "voice_lang": "ja"
+          }
+        },
+        {
+          "label": "German",
+          "set": {
+            "voice_lang": "de"
+          }
+        },
+        {
+          "label": "French",
+          "set": {
+            "voice_lang": "fr"
+          }
+        },
+        {
+          "label": "Italian",
+          "set": {
+            "voice_lang": "it"
+          }
+        },
+        {
+          "label": "Spanish (Spain)",
+          "set": {
+            "voice_lang": "es"
+          }
+        },
+        {
+          "label": "Spanish (Latin America)",
+          "set": {
+            "voice_lang": "es-419"
+          }
+        },
+        {
+          "label": "Portuguese (Brazil)",
+          "set": {
+            "voice_lang": "pt-BR"
+          }
+        },
+        {
+          "label": "French (Canada)",
+          "set": {
+            "voice_lang": "fr-CA"
+          }
+        }
+      ],
+      "defaults": {
+        "voice_lang": "game"
+      }
+    },
+    {
+      "id": "achievement_toasts",
+      "label": "Achievement notices",
+      "help": "A notice at the top of the screen for each achievement, with its sound.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "achievement_toasts": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "achievement_toasts": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "achievement_toasts": "1"
+      }
+    },
+    {
+      "id": "discord_rpc",
+      "label": "Discord status",
+      "help": "Shows in Discord that you are playing.",
+      "group": "Game",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "discord_rpc": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "discord_rpc": "1"
+          }
+        }
+      ],
+      "defaults": {
+        "discord_rpc": "1"
+      }
+    },
+    {
+      "id": "prompts",
+      "label": "Button prompts",
+      "help": "Auto follows the controller or keyboard you used last.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "prompts": "auto"
+          }
+        },
+        {
+          "label": "Nintendo",
+          "set": {
+            "prompts": "nintendo"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "prompts": "xbox"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "prompts": "playstation"
+          }
+        },
+        {
+          "label": "Keyboard and mouse",
+          "set": {
+            "prompts": "pc"
+          }
+        }
+      ],
+      "defaults": {
+        "prompts": "auto"
+      }
+    },
+    {
+      "id": "vibration",
+      "label": "Vibration",
+      "help": "Auto uses each controller's own motors; Basic its two main motors.",
+      "group": "Controls",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "vibration": "auto"
+          }
+        },
+        {
+          "label": "Basic",
+          "set": {
+            "vibration": "basic"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vibration": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "vibration": "auto"
+      }
+    }
+  ],
+  "saves": [
+    "{data}/game/profile"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/game/profile"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/game/logs"
+      }
+    ],
+    "game": [
+      {
+        "path": "{data}/game"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Saves",
+      "help": "Where your saves are kept.",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Logs",
+      "help": "The game's logs of its last five runs.",
+      "open": "logs"
+    },
+    {
+      "id": "game",
+      "label": "Game folder",
+      "help": "The built game, with its settings file and its mods folder.",
+      "open": "game"
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "linux": {
+      "glibc": "2.31",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    }
+  }
+}

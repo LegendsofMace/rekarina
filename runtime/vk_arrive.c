@@ -13,13 +13,22 @@
 // not presented, so the display keeps its last picture; the pool's slots wait for their stream jobs and resolve with a
 // long budget (vk_texpool.c update). The first frame shown is made after the backlog was worked off: the textures are
 // there and the frame rate is the place's own from its first picture. The hold ends when CALM_FRAMES frames in a row
-// found little left to do (pool slots waiting, textures made in the frame, stream jobs queued), or after
-// REKARINA_ARRIVE_HOLD_MS (default 2500), whichever comes first. Only the synchronous replay holds (the asynchronous one
-// presents on its own thread).
+// found little left to do (pool slots waiting, textures made in the frame, stream jobs queued), when STALL_FRAMES
+// frames in a row of a scene's arrival moved nothing (no stream job, no texture made, no slot resolved: the slots
+// still waiting wait for nothing that runs), or after REKARINA_ARRIVE_HOLD_MS (default 2500), whichever comes first.
+// Only the synchronous replay holds (the asynchronous one presents on its own thread).
+// A page of the game that draws no scene for a while (the log of what was said in a conversation, a pause screen)
+// looks like a loading screen here. Where the game tells (oot_map_loading: its "Sequence_IsLoadingBanc" flag) that it
+// loaded no map meanwhile, the return holds nothing: whatever the page left to make is made in view, frame by frame.
+// Otherwise the slots that were waiting when the last scene frame was shown are not the return's work: on the same
+// map only the slots waiting beyond those count. A player's run (2.0.6, 2026-11-30) held
+// every close of the conversation log for the full 2.5 s with the game at its shortest step, a freeze: some ninety
+// slots of the field waited through the whole stay and through every hold, with no job and no texture made for them.
 //
 // REKARINA_ARRIVE_HOLD=0 (or REKARINA_UPFRONT=0): every frame is shown as it is made, as before. The frame-time
 // summaries (perf.c) count no held frame: the player sees the last picture stay up for the hold's length, which the
 // hold's log line reports.
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,6 +42,7 @@
 
 #define COLD_LOAD 30        // frames without a scene that make a loading screen (vk_texture.c COLD_LOAD)
 #define CALM_FRAMES 4
+#define STALL_FRAMES 30    // frames in a row that moved nothing end a scene's hold (REKARINA_ARRIVE_STALL; 6 up to 2.0.7-rc.13)
 #define BURST_JOBS 128     // a burst while no scene is drawn: stream jobs queued
 #define BURST_MADE 64      // or textures made in one frame
 #define HELD_RING 1024
@@ -42,6 +52,7 @@ int vk_texture_scene_in_frame(void);                         // vk_texture.c: th
 void vk_tpool_backlog(int *registered, int *unresolved);     // vk_texpool.c
 int vk_texture_stream_live(void);                            // vk_texture.c: texture stream jobs queued or running
 uint64_t vk_texture_made_total(void);                        // vk_texture.c: entries made so far
+int oot_map_loading(void);   // oot_warp.c: 1 the game loads a map, 0 it does not, -1 not known (vk_texture.c: weak -1)
 void frame_step_hold(int on);                                // frame_rate.c
 
 // REKARINA_UPFRONT=0: the texture work of a start and an arrival as before 2026-11-17, every part at once: no arrival
@@ -63,6 +74,34 @@ static int hold_on(void) {
     return on;
 }
 
+// A scene's hold runs the game at its own step (REKARINA_ARRIVE_STEP=game, the default; short: the shortest step for
+// every hold, as up to 2.0.7-rc.13), and ends on STALL_FRAMES frames without progress. The game registers a new
+// place's textures in waves as its time runs: held at the shortest step, its time barely moved, so the hold found
+// nothing coming after a few frames (the field: 190 ms, "nothing more is coming") and the waves came in the frames
+// shown, 847 images and 256 MiB in the field's first two seconds, 4 to 11 frames over 25 ms an arrival (2026-12-01).
+// At the game's step they come while the frames are still held: the field's hold lasted 735 ms and the first frames
+// shown had none over 25 ms; four tours at 1440p, 2.75 frames over 25 ms an arrival against 6.5. The fade from black
+// starts at the first frame shown either way: frame by frame the same picture and brightness (videos of both,
+// scratch/n32/arrvid.sh). A burst while no scene is drawn (the opening after the logos) keeps the shortest step.
+static int step_game(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_ARRIVE_STEP");
+        on = !(e && !strcmp(e, "short"));
+        if (!on) rt_log("arrival hold: every hold runs the game at its shortest step (REKARINA_ARRIVE_STEP=short)");
+    }
+    return on;
+}
+static int stall_frames(void) {
+    static int n = -1;
+    if (n < 0) {
+        const char *e = cfg_get("REKARINA_ARRIVE_STALL");
+        n = e && *e ? atoi(e) : STALL_FRAMES;
+        if (n < 1) n = 1;
+    }
+    return n;
+}
+
 static uint64_t hold_cap_ns(void) {
     static uint64_t ns;
     if (!ns) {
@@ -77,6 +116,11 @@ static struct {
     int loading, holding, calm, kind;   // kind: 0 a scene's first frames, 1 a burst while no scene was drawn
     uint64_t t0, f0, made0, made_prev, last_frame;
     int unres0, jobs0, peak_unres;
+    int stall, last_unres;               // frames in a row that moved nothing; the fewest slots waiting in this hold
+    int game_loaded, game_known;         // while no scene was drawn: the game said it loads a map / said anything
+    uint64_t pages;                      // returns from a page of the game that needed no hold
+    int base_unres, base_hold;           // slots waiting when the last scene frame was shown; those of them this hold keeps
+    char base_map[64];                   // the map then
     uint64_t n_holds, held_frames, held_ns;
 } H = {.loading = COLD_LOAD + 1};   // the game starts behind its boot picture: a loading screen
 static uint64_t held_ring[HELD_RING];
@@ -107,6 +151,17 @@ static void release(uint64_t frame, uint64_t now, int unres, int jobs, uint64_t 
            (unsigned long long)H.n_holds, (unsigned long long)H.held_frames, H.held_ns / 1e9);
 }
 
+// The slots waiting as the scene leaves the screen (the first frame without one): a return to the same map does not
+// wait for them again.
+static void note_base(int unres) {
+    if (unres < 0) {
+        int reg;
+        vk_tpool_backlog(&reg, &unres);
+    }
+    H.base_unres = unres;
+    snprintf(H.base_map, sizeof H.base_map, "%s", prep_map_now());
+}
+
 // nvn_api_obj.c nvnQueuePresentTexture, before it paces the present: 1 when the frame about to be presented is held
 // (not shown, not paced). The render thread, once per present.
 int gfx_arrive_hold_next(void) {
@@ -122,6 +177,9 @@ int gfx_arrive_hold_next(void) {
         int reg, unres, jobs = vk_texture_stream_live();
         if (!scene) {
             if (++H.loading > COLD_LOAD) H.loading = COLD_LOAD + 1;
+            if (H.loading == 1) note_base(-1), H.game_loaded = H.game_known = 0;
+            int gl = oot_map_loading();
+            H.game_loaded |= gl == 1, H.game_known |= gl >= 0;
             // a burst of textures while no scene is drawn: the game's opening after its logos starts so, a loading
             // screen too (its picture is black or still): held the same way, so the first frames shown after it find
             // the textures made. A smaller burst is the pool's and the stream's business, frame by frame.
@@ -132,32 +190,54 @@ int gfx_arrive_hold_next(void) {
             int was_loading = H.loading > COLD_LOAD;
             H.loading = 0;
             if (!was_loading) return 0;
-            vk_tpool_backlog(&reg, &unres);
-            // the first scene frame after a loading screen: hold when it left work for the next ones
-            if (unres < 64 && made_frame < 32 && jobs < 32) {
+            // a page of the game (the log of a talk, a pause screen): no map came, and the map is the one the scene left.
+            // The game's loading flag is looked at ten times a second and some map changes do not show it: a ROG Ally X
+            // warping from the mountain trail to the forest was let through unheld (2.0.7-rc.6, Sean: 31 frames over
+            // 25 ms against 13 on 2.0.6), so a changed map always counts as an arrival.
+            if (H.game_known && !H.game_loaded && !strcmp(H.base_map, prep_map_now())) {
                 __atomic_store_n(&first_shown, 1, __ATOMIC_RELEASE);
-                rt_log("arrival hold: map %s, frame %llu: not needed (%d pool slots wait, %llu textures made, %d stream jobs)",
-                       prep_map_now(), (unsigned long long)frame, unres, (unsigned long long)made_frame, jobs);
+                if (H.pages++ < 8 || !(H.pages % 64))
+                    rt_log("arrival hold: map %s, frame %llu: not needed (the game loaded no map while no scene was drawn; "
+                           "%llu such returns)", prep_map_now(), (unsigned long long)frame, (unsigned long long)H.pages);
+                return 0;
+            }
+            vk_tpool_backlog(&reg, &unres);
+            // the first scene frame after a loading screen: hold when it left work for the next ones (on the map the
+            // last scene was on, beyond the slots that waited then)
+            int same = H.base_unres > 0 && !strcmp(H.base_map, prep_map_now());
+            H.base_hold = same ? H.base_unres : 0;
+            int fresh = unres > H.base_hold ? unres - H.base_hold : 0;
+            if (fresh < 64 && made_frame < 32 && jobs < 32) {
+                __atomic_store_n(&first_shown, 1, __ATOMIC_RELEASE);
+                rt_log("arrival hold: map %s, frame %llu: not needed (%d pool slots wait, %d of them waited before; %llu "
+                       "textures made, %d stream jobs)", prep_map_now(), (unsigned long long)frame, unres, unres - fresh,
+                       (unsigned long long)made_frame, jobs);
                 return 0;
             }
             H.kind = 0;
         }
-        H.holding = 1, H.calm = 0, H.t0 = now, H.f0 = frame, H.made0 = made - made_frame;
+        H.holding = 1, H.calm = 0, H.stall = 0, H.last_unres = unres, H.t0 = now, H.f0 = frame, H.made0 = made - made_frame;
         H.unres0 = H.peak_unres = unres, H.jobs0 = jobs;
-        frame_step_hold(1);
+        if (H.kind || !step_game()) frame_step_hold(1);
     } else {
         int reg, unres, jobs = vk_texture_stream_live();
         vk_tpool_backlog(&reg, &unres);
         if (unres > H.peak_unres) H.peak_unres = unres;
-        H.calm = unres < 32 && made_frame < 8 && jobs < 8 ? H.calm + 1 : 0;
+        int left = H.kind ? unres : unres > H.base_hold ? unres - H.base_hold : 0;
+        H.calm = left < 32 && made_frame < 8 && jobs < 8 ? H.calm + 1 : 0;
+        H.stall = jobs || made_frame || unres < H.last_unres ? 0 : H.stall + 1;   // last_unres: the fewest so far
+        if (unres < H.last_unres) H.last_unres = unres;
         if (scene) H.loading = 0;
         else if (++H.loading > COLD_LOAD) H.loading = COLD_LOAD + 1;
         if (!scene && !H.kind) {   // another loading screen began: nothing of this map to wait for
             release(frame, now, unres, jobs, made_frame, "a loading screen again");
             H.loading = 1;
+            note_base(unres);
             return 0;
         }
         if (H.calm >= CALM_FRAMES) { release(frame, now, unres, jobs, made_frame, "the textures are there"); return 0; }
+        // (not for a burst while no scene is drawn: the opening registers its textures in waves as its game time runs)
+        if (!H.kind && H.stall >= stall_frames()) { release(frame, now, unres, jobs, made_frame, "nothing more is coming"); return 0; }
         if (now - H.t0 >= hold_cap_ns()) { release(frame, now, unres, jobs, made_frame, "the longest hold"); return 0; }
     }
     held_ring[frame % HELD_RING] = frame;

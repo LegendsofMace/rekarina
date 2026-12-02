@@ -140,6 +140,34 @@ int main(void) {
         plat_mem_dirty_stats(&st);
         CHECK(!wrong && st.heated_pages == 0 && st.faults == 6, "every other reset: %d wrong, %llu turned hot, %llu faults",
               wrong, (unsigned long long)st.heated_pages, (unsigned long long)st.faults);
+        // cold pages (vk_texture.c: the storage of a texture the GPU draws into): a hot block made cold is reported at
+        // the next check and closed by it; written before every reset from then on it faults each time and never turns
+        // hot again
+        const uint64_t cb = BASE + (7000 & ~(B - 1)) * PG;
+        for (int r = 0; r < 4; r++) {   // hot from its third reset, kept open at the fourth
+            m[7000 * PG] = (uint8_t)r;
+            n = written(pages, 1);
+        }
+        plat_mem_dirty_stats(&st);
+        CHECK(st.heated_pages == B, "cold: the block did not turn hot first (%llu pages)", (unsigned long long)st.heated_pages);
+        plat_mem_dirty_cold(cb, B * PG);
+        plat_mem_dirty_stats(&st);
+        CHECK(st.cooled_pages == B, "cold: %llu hot pages made cold", (unsigned long long)st.cooled_pages);
+        n = written(pages, 1);
+        CHECK(n == B && pages[0] == cb, "cold: the check after the mark reported %llu pages", (unsigned long long)n);
+        n = written(pages, 1);
+        CHECK(n == 0, "cold: a cold block stayed open (%llu pages reported)", (unsigned long long)n);
+        wrong = 0;
+        for (int r = 0; r < 6; r++) {
+            m[7000 * PG + 16] = (uint8_t)r;
+            n = written(pages, 1);
+            wrong += n != B;
+        }
+        plat_mem_dirty_stats(&st);
+        CHECK(!wrong && st.heated_pages == 0 && st.faults == 6 && st.kept_pages == 0, "cold, written before every reset: "
+              "%d wrong, %llu turned hot, %llu faults, %llu kept", wrong, (unsigned long long)st.heated_pages,
+              (unsigned long long)st.faults, (unsigned long long)st.kept_pages);
+        CHECK(m[7000 * PG + 16] == 5, "cold: a write was lost");
     }
     // no write is lost across a swap: four threads count into their own pages while the range is unbacked and backed
     PlatThread *t[4];
@@ -162,6 +190,17 @@ int main(void) {
     }
     n = written(pages, 1);
     CHECK(n >= 1 && n <= (5 + 4) * B, "after the swaps: %llu dirty pages", (unsigned long long)n);
+    {   // the cold mark outlives unback and back
+        PlatDirtyStats st;
+        plat_mem_dirty_stats(&st);
+        for (int r = 0; r < 4; r++) {
+            m[7000 * PG] = (uint8_t)(r + 1);
+            n = written(pages, 1);
+        }
+        plat_mem_dirty_stats(&st);
+        CHECK(st.heated_pages == 0 && st.faults == 4, "cold after the swaps: %llu turned hot, %llu faults",
+              (unsigned long long)st.heated_pages, (unsigned long long)st.faults);
+    }
     // give it back: bytes kept, only the pages written since are reported
     CHECK(plat_mem_unback(BASE, N, release, NULL) == 1, "final unback");
     bad = 0;

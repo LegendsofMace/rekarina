@@ -100,6 +100,9 @@ static void save_touched(void) {
     plat_xchg64(&save_changed_ns, (int64_t)plat_now_ns());
     plat_xchg32(&save_dirty, 1);
 }
+// The save folder of the account (<profile>/save/<uid>); empty before the storage is set up.
+const char *fs_save_root(void) { return save_root; }
+
 int fs_save_busy(void) {
     if (plat_cas32(&save_writers, 0, 0) > 0) return 1;
     return plat_cas32(&save_dirty, 0, 0) &&

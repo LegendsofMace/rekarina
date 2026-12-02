@@ -284,13 +284,17 @@ void plat_mem_map_limit_events(uint64_t *wide_opens, uint64_t *close_fails);
 // faults and the time in their handler, closing protections and the pages they closed, resets' scans and their time,
 // pages reported while kept open, pages that turned hot; and the settings. Not on Windows.
 typedef struct {
-    uint64_t faults, fault_ns, closes, closed_pages, scans, scan_ns, kept_pages, heated_pages;
+    uint64_t faults, fault_ns, closes, closed_pages, scans, scan_ns, kept_pages, heated_pages, cooled_pages;
     int hot_after, hot_keep, block_pages;
 } PlatDirtyStats;
 void plat_mem_dirty_stats(PlatDirtyStats *s);
 // Linux: a driver-backed page reported written at `after` resets in a row stays open and reported written for `keep`
 // checks (0 after: every reset closes what it reports, as before 2.0.5-rc.8). Not on Windows.
 void plat_mem_dirty_hot(int after, int keep);
+// Linux: the pages of [addr, addr + n) never turn hot (the storage of a texture the GPU draws into, whose CPU writes
+// must count only when they happen). One hot now stays dirty until the next check reports it and closes it. Not on
+// Windows.
+void plat_mem_dirty_cold(uint64_t addr, uint64_t n);
 // A write that faulted on a read-only page at addr goes to fn first; fn returns 1 when it made the page writable and
 // the write should run again, 0 to let the fault go on (to the crash handler). One hook per process.
 void plat_mem_fault_hook(int (*fn)(uint64_t addr));
@@ -336,6 +340,10 @@ void plat_aligned_free(void *p);
 
 // ---- process
 _Noreturn void plat_exit(int code);       // ends the process at once: other threads stop, no atexit handlers run
+// A function plat_exit and plat_terminate call first (at most 8; each once, in the order given): what must be undone at
+// every orderly end, the crash handler's plat_exit(71) included (a process that dies without one leaves it undone).
+void plat_on_exit(void (*fn)(void));
+void plat_exit_hooks(void);
 // ends the process from any thread without the libraries' own ends (DLL detach): what plat_exit runs may wait on a
 // thread that never comes back (TerminateProcess on Windows, _exit on Linux)
 _Noreturn void plat_terminate(int code);

@@ -301,8 +301,8 @@
 # OoT: 1 = faster dialogue, the game's messages without the pauses between phrases (romfs-patches-fasttext, at start).
 # fast_text = 0
 # OoT: the language the game speaks in, apart from its text: game (the text's language), en, ja, de, fr, it, es,
-# es-419 or pt-BR (fr-CA has a few lines only). Voice files of that language replace the text language's at
-# start; text and menus stay as they are.
+# es-419, pt-BR or fr-CA (its own lines where the game has them, the French ones elsewhere, as the game does). Voice
+# files of that language replace the text language's at start; text and menus stay as they are.
 # voice_lang = game
 # Language of the settings menu and the overlay: en, de, es, fr, it, nl, pt, pt-BR, ru, ja, ko, zh-Hans or zh-Hant.
 # Default: the Windows display language, English if it is none of them.
@@ -320,6 +320,15 @@
 # discord_app_id = 1567232599846293504
 # The key of the application's uploaded art asset shown as the status's large image.
 # discord_image = totk_512x512
+
+[achievements]
+# OoT: achievements from the game's own counters (enemies defeated, distance, play time and the rest) and from the foes
+# defeated at least once, read while you play. What is unlocked is kept in profile/achievements.txt, beside the saves,
+# never in the game's save; the Achievements page of the menu (Esc) shows them. 0 = off: nothing is read.
+# achievements = 1
+# A notice at the top of the screen for each unlock, and its sound (the game's own).
+# achievement_toasts = 1
+# achievement_sound = 1
 
 [audio]
 # none mixes without opening an audio device.

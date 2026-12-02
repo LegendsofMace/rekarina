@@ -30,6 +30,7 @@
 #include "audio_reverb.h"
 #include "audren.h"
 #include "host.h"
+#include "host_sound.h"
 #include "ipc.h"
 
 #define MAX_FRAME 1024
@@ -1002,8 +1003,11 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
         }
         const float gain = host_volume() * background_gain() * atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
         const float *ch[6] = {0};
-        float raw[2 * MAX_FRAME];
+        float raw[2 * MAX_FRAME], host[2 * MAX_FRAME];
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
+        /* the port's own clips (host_sound.c: the achievements' sounds) join the front pair, under the same gain */
+        memset(host, 0, sizeof(float) * 2 * (size_t)frames);
+        const int hs = host_sound_mix(host, frames, m->rate);
         for (int k = 0; k < frames; k++) {
             float s[OUT_MAX] = {0};   /* FL FR C LFE RL RR */
             if (sink->input_count >= 6 && oc == 6) {
@@ -1015,6 +1019,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 s[1] = ff * (ch[1] ? ch[1][k] : 0) + cf * C + sf * (ch[5] ? ch[5][k] : 0);
             } else if (sink->input_count >= 2) { s[0] = ch[0] ? ch[0][k] : 0; s[1] = ch[1] ? ch[1][k] : 0; }
             else s[0] = s[1] = ch[0] ? ch[0][k] : 0;
+            if (hs) s[0] += host[2 * k], s[1] += host[2 * k + 1];
             raw[2 * k] = s[0] * gain; raw[2 * k + 1] = s[1] * gain;   /* REKARINA_AUDIO_DUMP: the front pair before clipping */
             for (int c = 0; c < oc; c++) {
                 float x = s[c] * gain;

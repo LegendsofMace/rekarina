@@ -946,7 +946,7 @@ Spin bench after these, three runs: first minute 99 fps, 1% low 42, 35-40 frames
 
 What is left in the window, after the pump, frames over 30 ms: +1 (207 ms: 95 ms in one alias bind of a 1600x1600 depth image, shadow atlas), +2, and a group at +28 to +37 from the second wave of registrations.
 
-Also: `REKARINA_MOVIE_FPS` (default 60) holds the frame rate while a movie plays, above and (since 2.0) below it, because the event script counts updates as 60 Hz frames (a 30 fps limit stalled the opening movie against its sound), and the NV12 copy tells the page tracking about its write. The window paints black until the first present (the white flash at launch).
+Also: `REKARINA_MOVIE_FPS` (default 60) holds the frame rate while a movie plays, above and (since 2.0) below it, because the event script counts updates as 60 Hz frames (a 30 fps limit stalled the opening movie against its sound), and the NV12 copy tells the page tracking about its write. The window paints black until the first present (the white flash at launch). `REKARINA_PAGE_FPS` (default 60, 2.0.7) does the same on a page of the game (the item picker, the pause screens: under 32 render passes a frame while no map loads), only lowering: the game closes such a page over one 60 Hz tick of game time, so at a quarter-tick step the picker's fade showed 2 to 3 dark frames without the world before the scene came back (`frame_rate.c` `page_cap_hz`).
 
 ## The one-frame flicker: queue order (2026-11-09)
 
@@ -6241,3 +6241,29 @@ free none of it: a desktop RTX 3080 on Linux kept 1,120 MiB of SPIR-V for the wh
 rc.11 log). The worker now drops its pins between two jobs. Our test folder with the release's shader-prepared.bin and no
 shader-warm-done.bin (scratch/o/park_ab.sh, 42,177 variants prepared in the game, then 60 s in the field): rc.15 parked
 392 shaders (114 MiB) in the run, the change 4,754 (603 MiB, the whole memory cache).
+
+## 2026-11-30: achievements from the game's own counters
+
+The console's companion app shows medals for the game's own stat counters, and the game keeps a hall of the foes it has
+seen defeated. Rekarina shows both as achievements on the menu's Achievements tab and as a toast while playing
+(`runtime/oot_achievements.c`, `runtime/ui/achievements_page.cpp`; settings `achievements`, `achievement_toasts`,
+`achievement_sound`).
+
+- The values are read live, a second apart, from the game data manager (`oot_warp.c oot_game_data`): one table per
+  value type 0xc0 bytes apart from +0x10 ({count, records, key map, slots}), the 32-bit integers the second, the 32-bit
+  unsigned ones the eleventh, the 64-bit ones the twelfth, found as the game's own getters find them (main+0x837070,
+  +0x1450, +0xe395f0). A key is the Murmur3 x86 32-bit hash, seed 0, of its name. The stat keys and their steps come
+  from the Boomerang Tracker value map (Sable / luciethefool, free to use with credit; the page credits it).
+- The foes of the hall are the labels of the game's foe messages (`ActorMsg/Enemy.msbt`) whose counter
+  `DefeatedEnemyNum.<label>` is in the game data (a mid-boss's counter drops `MiddleBoss_`); names and captions are read
+  from the player's dump in the game's language, so the sources hold hashes only.
+- A step unlocks when two looks in a row reach it; what a newly loaded save brings at once is one toast. Unlocks are
+  appended to `profile/achievements.txt` (never the game's save). The latest written `progress.sav` is read at start as
+  the fallback for the title screen.
+- The look is the game's own art, read at runtime (`runtime/oot_game_art.c`: the common interface archive streamed, only
+  nine textures kept; item icons; the Cetra Display Pro and Clarimo UD PE faces) and the sound the game's own BWAV clips
+  (`runtime/host_sound.c`, mixed into the device sink).
+- Left out until known: six stats with no key yet, the magic stat (its steps do not match the counter's unit), the
+  chests' last step ("all of them").
+- Test knob: `REKARINA_ACHIEVEMENT_TEST=<seconds>` queues one toast of each kind that long after the hero comes into
+  play, from the real data, without storing them.

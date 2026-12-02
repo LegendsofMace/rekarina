@@ -287,24 +287,33 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
 // buffer for the rest of its life.
 // The import runs with the pool lock shared (the pool cannot go meanwhile) and the import lock; the buffer is
 // published last, whole, and the pool generation moves after it, so a pool table built meanwhile is rebuilt.
-// Driver-backed pools (Linux) are made at once, as before. Shadow storage (Linux by default, Wine, REKARINA_SHADOW=1)
-// is made on demand the same way (REKARINA_SHADOW_ON_DEMAND, default 1; 0: with the pool, as before 2026-11-28): its
-// host-visible copy of the pool and the copy of the pages into it wait for the pool's first need of a buffer. A Steam
-// Deck's log (rc.17, the forest) counted 3840 shadowed pools of 4634 MiB, 3670 of them (1180 MiB) never named to the GPU
-// and 175 (3337 MiB) holding no buffer object, while the Deck's 16 GB were full and 12.7 GB went to swap.
+// Shadow storage (Linux without driver memory, Wine, REKARINA_SHADOW=1) is made on demand the same way
+// (REKARINA_SHADOW_ON_DEMAND, default 1; 0: with the pool, as before 2026-11-28): its host-visible copy of the pool and
+// the copy of the pages into it wait for the pool's first need of a buffer. A Steam Deck's log (rc.17, the forest)
+// counted 3840 shadowed pools of 4634 MiB, 3670 of them (1180 MiB) never named to the GPU and 175 (3337 MiB) holding no
+// buffer object, while the Deck's 16 GB were full and 12.7 GB went to swap.
+// Driver-backed pools (Linux, backed_pool) are made on demand too (REKARINA_IMPORT_LAZY, default 1 with driver memory;
+// 0: with the pool, as up to 2.0.7-rc.11). Made with the pool, every pool's bytes moved into driver memory at once: on
+// the Steam Deck (2.0.7-rc.9 and rc.11, 2026-12-01) the host heap held 4.5-5.3 GiB against its size and budget of
+// 3 GiB, the system's 14.8 GB were 13.6-14.2 in use all through play, and one player's Deck went down as a whole
+// five times in a day (Koe: allocations of 64 MiB taking 270 ms before the end, no word in the log). The pools the
+// texture code alone reads (3.3 GiB of them) now stay ordinary guest memory, which the system can page out like any
+// other, where driver memory is the GPU driver's and pinned for it.
 #define IMPORT_RETRY_NS 500000000ull
 static PlatMutex import_lock = PLAT_MUTEX_INIT;
 static int32_t n_lazy_made, n_lazy_imported, n_lazy_refused;
 static int import_lazy_on(void) {
     static int on = -1;
     if (on < 0) {
+        int dm = 0;
 #ifdef _WIN32
         on = rt_knob("IMPORT_LAZY", "1") != 0;
 #else
-        on = 0;
+        dm = driver_mem;
+        on = dm && rt_knob("IMPORT_LAZY", "1") != 0;   // plain imports on Linux (no driver memory): at once
 #endif
-        if (on) rt_log("vk: imports on demand: a CPU-visible pool is imported when it first needs a buffer "
-                       "(REKARINA_IMPORT_LAZY=0: when it is made)");
+        if (on) rt_log("vk: %s on demand: a CPU-visible pool %s when it first needs a buffer (REKARINA_IMPORT_LAZY=0: when "
+                       "it is made)", dm ? "driver memory" : "imports", dm ? "moves into driver memory" : "is imported");
     }
     return on;
 }
@@ -353,6 +362,7 @@ static void import_on_demand(uint64_t addr, const pool_t *key) {
             if (import_pool(c, &t, lo, size)) {
                 r->mem = t.mem, r->import_lo = t.import_lo, r->import_hi = t.import_hi, r->import_fail_ns = 0;
                 r->salloc = t.salloc, r->smap = t.smap, r->sgen = t.sgen;   // shadow storage (shadow_pool), before buf
+                r->drv_backed = t.drv_backed;   // driver memory (backed_pool): vk_pool_fini gives the pages back
                 __atomic_store_n(&r->buf, t.buf, __ATOMIC_RELEASE);
                 __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);   // the pool table takes it in
                 plat_inc32(&n_lazy_imported);
@@ -1159,9 +1169,6 @@ int vk_pool_init(pool_t *p) {
     } else {
         r->kind = POOL_IMPORT;
         int lazy = shadow_on ? shadow_lazy_on() : import_lazy_on();
-#ifndef _WIN32
-        if (driver_mem) lazy = 0;
-#endif
         if (lazy) {   // imported at its first need of a buffer (import_on_demand); the range as import_pool sets it
             uint64_t al = c->min_imported_host_alignment ? c->min_imported_host_alignment : 0x1000;
             r->import_lo = (uintptr_t)p->mem & ~(al - 1);
@@ -1720,7 +1727,7 @@ int vk_mem_commit_tight(void) {
         if (l != lw && __atomic_add_fetch(&ram_said, 1, __ATOMIC_RELAXED) <= 16)
             rt_log("mem: the PC's memory is %s: %.0f of %.0f MiB in use, %.0f available; this process has %.0f MiB of it "
                    "and %.0f MiB of commit%s", l ? "nearly full" : "no longer nearly full", ru, rt, rt - ru, rp, proc,
-                   l ? " (Windows pages memory out from here on: long frames with the CPU and the GPU idle)" : "");
+                   l ? " (the system pages memory out from here on: long frames with the CPU and the GPU idle)" : "");
     }
     return v;
 }
@@ -2170,6 +2177,94 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
         }
         r = k + 1;
     }
+    return calls;
+}
+
+// The global memory table's sync (vk_mem_gmem_sync) asks the OS about the regions of every mirror at once, in spans
+// that run across regions seen in this epoch, frozen regions and gaps of up to snap_gap regions (REKARINA_GMEM_SNAP_GAP,
+// default 4; -1: off, every mirror's regions asked on their own as before). A query that resets written pages costs
+// about 13 us however many it finds (1,100 or 1,800 pages a frame cost the same 0.63-0.67 ms over ~48 such queries in
+// the field and the Market, 2026-12-01 write-watch lines): the reset's TLB flush on every processor running the game's
+// threads, not the pages. Scanning a page that holds nothing costs ~0.55 us a MiB, so a gap of 4 regions (8 MiB) costs
+// less than the query it saves. Field and Market tour at 1440p base, three pairs: 56 queries a frame became 23, the
+// write-watch time 0.65 -> 0.47 ms, the replay's p50 0.38-0.57 ms lower, 105.2 -> 107.1 fps. The same spans at the
+// submission's begin (before the bindings that sync one pool at a time) cost more than they saved: 31 us a query
+// there against 22, the game's threads still running on most processors, and no fps.
+static int snap_gap = -2;
+static uint64_t span_pages[16384];   // gen_lock
+static int snap_gap_get(void) {
+    if (snap_gap == -2) {
+        const char *e = cfg_get("REKARINA_GMEM_SNAP_GAP");
+        snap_gap = e && *e ? atoi(e) : 4;
+        if (snap_gap < -1) snap_gap = -1;
+        rt_log("mem: the global memory table's sync asks about its mirrors' regions %s (REKARINA_GMEM_SNAP_GAP)",
+               snap_gap < 0 ? "pool by pool" : "in merged spans");
+    }
+    return snap_gap;
+}
+
+// gen_lock held exclusively. One query over the regions r0..r1 (every one not seen in epoch, or frozen, or between);
+// all of them count as seen afterwards. Returns the queries made.
+static uint64_t snap_span(uint64_t r0, uint64_t r1, uint32_t epoch) {
+    uint64_t a = r0 << SNAP_SHIFT, b = (r1 + 1) << SNAP_SHIFT, n = 0, calls = 0;
+    VkMemGen g = 0;
+    for (;;) {
+        uint64_t t0 = qpc();
+        uint64_t got = mem_written_pages(a, b - a, span_pages, sizeof span_pages / sizeof *span_pages);
+        uint64_t dt = qpc() - t0;
+        calls++;
+        ww_ticks += dt, ww_calls++, ww_bytes += b - a;
+        if (got == UINT64_MAX) {   // not one watched reservation: region by region as before
+            if (calls > 1) break;
+            return snap_regions(r0, r1, epoch);
+        }
+        if (got) {
+            ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += got;
+            if (!g) g = gen_next();
+            for (uint64_t j = 0; j < got; j++) stamp_page(span_pages[j], g), cpuw_mark(span_pages[j]);
+            if (rt_trace & RT_TRACE_PERF) wwc_note(span_pages, got);   // DEBUG-WWCLASS
+        }
+        n += got;
+        if (got < sizeof span_pages / sizeof *span_pages) break;   // a full answer may have left pages for the next call
+    }
+    for (uint64_t j = r0; j <= r1; j++) {
+        if (snap_at[j] == epoch) continue;
+        snap_at[j] = epoch, snap_untracked[j] = 0;
+        if (freeze_idle && !mem_frozen(j << SNAP_SHIFT) && ww_ep - reg_last[j] >= (uint32_t)freeze_idle &&
+            ww_ep - reg_tried[j] >= (uint32_t)freeze_idle) {
+            reg_tried[j] = ww_ep;
+            if (nfcand == cfcand) grow((void **)&fcand, &cfcand, sizeof *fcand);
+            fcand[nfcand++] = (uint32_t)j;
+        }
+    }
+    (void)n;
+    return calls;
+}
+
+// gen_lock held exclusively. The regions of the pools v[0..n-1] (by import_lo) that are not seen in epoch and not
+// frozen, asked about in merged spans (snap_span). Returns the queries made.
+static uint64_t snap_pools_merged(PoolRec *const *v, int n, uint32_t epoch) {
+    uint64_t calls = 0, s0 = 0, s1 = 0;
+    int have = 0;
+    for (int i = 0; i < n; i++) {
+        if (v[i]->mstate != MS_ON) continue;
+        uint64_t k0 = v[i]->import_lo >> SNAP_SHIFT, k1 = (v[i]->import_hi - 1) >> SNAP_SHIFT;
+        if (k1 >= SNAP_REGIONS) continue;   // left to mirror_sync
+        for (uint64_t k = k0; k <= k1; k++) {
+            if (have && k <= s1) continue;   // in the span already (pools share regions; by import_lo, none starts before it)
+            if (snap_at[k] == epoch) continue;
+            if (mem_frozen(k << SNAP_SHIFT)) {   // unchanged since its freeze: seen without a query, as snap_regions does
+                snap_at[k] = epoch, snap_untracked[k] = 0;
+                continue;
+            }
+            if (have && k <= s1 + 1 + (uint64_t)snap_gap) s1 = k;
+            else {
+                if (have) calls += snap_span(s0, s1, epoch);
+                s0 = s1 = k, have = 1;
+            }
+        }
+    }
+    if (have) calls += snap_span(s0, s1, epoch);
     return calls;
 }
 
@@ -3719,11 +3814,16 @@ void vk_mem_driver_memory(int placed) {
         rt_log("mem: no frozen regions with driver memory (REKARINA_FREEZE_IDLE=<submissions> freezes anyway)");
     }
     // Hot blocks (platform linux.c): a page written between every check of it for REKARINA_DIRTY_HOT checks in a row
-    // stays open and counts as written for the next 60, instead of a fault and two protections each time. Off by
-    // default since 2.0.6: on an RX 9070 XT under Linux (2.0.5, Ashdeuzo) the shadowed sides of rocks and stumps came
-    // out black with them and right with REKARINA_DIRTY_HOT=0. A page kept open is reported written at every check,
-    // also after the GPU drew into it in the same frame, and its copy in guest memory then goes over what the GPU
-    // wrote. They took that PC's frame prep from 20 to 10 ms: worth bringing back once such pages are left out.
+    // stays open and counts as written for the next 60, instead of a fault and two protections each time: an RX 9070
+    // XT under Linux went from 20 to 10 ms of frame prep with them (2.0.5, Ashdeuzo). 2.0.5 also blacked out the
+    // shadowed sides of rocks and stumps on that PC: a page kept open is reported written at every check, so a
+    // texture the GPU drew into looked overwritten by the CPU right after each render, and a new image at its address
+    // was filled from the stale storage instead (2.0.6 turned them off). Since 2.0.7 the storage of a texture the GPU
+    // draws into never turns hot (vk_texture.c vk_texture_gpu_written, platform linux.c PB_COLD). Off by default again
+    // (REKARINA_DIRTY_HOT=0, as 2.0.6): on a ROG Ally X under Bazzite the 2.0.7 test builds with them stuttered far more
+    // than 2.0.6 on the same route (1 % low 8-15 against 25-33 fps, 75 frames over 50 ms a minute against 16; Sean,
+    // 2026-12-01) and allocated two to three times the video memory a minute; rc.6 with dirty_hot = 0 alone ran as 2.0.6
+    // (59 fps, 1 % low 22-30, 19 frames over 50 ms a minute). The RX 9070 XT's gain above is the price.
     // vk_mem_census logs what the write watch cost.
     if (driver_mem) {
         const char *h = cfg_get("REKARINA_DIRTY_HOT");
@@ -3744,10 +3844,10 @@ static void dirty_log(uint64_t frame) {
     last = frame;
     rt_log("mem: driver memory write watch, frames %.0f to %llu, per frame: %.1f write faults (%.3f ms in the handler), "
            "%.1f resets taking %.3f ms with %.1f closings of %.1f pages, %.1f pages reported while kept open, %.2f turned "
-           "hot (blocks of %d pages; hot after %d, kept %d)",
+           "hot, %.2f hot ones made cold by a render into them (blocks of %d pages; hot after %d, kept %d)",
            (double)frame - f, (unsigned long long)frame, s.faults / f, s.fault_ns / f / 1e6, s.scans / f,
-           s.scan_ns / f / 1e6, s.closes / f, s.closed_pages / f, s.kept_pages / f, s.heated_pages / f, s.block_pages,
-           s.hot_after, s.hot_keep);
+           s.scan_ns / f / 1e6, s.closes / f, s.closed_pages / f, s.kept_pages / f, s.heated_pages / f,
+           s.cooled_pages / f, s.block_pages, s.hot_after, s.hot_keep);
 }
 #endif
 
@@ -4994,6 +5094,11 @@ void vk_mem_gmem_sync(void) {
     for (int i = 0; v && i < nm; i++)
         if (mlist[i]->mstate == MS_ON && mlist[i]->acc_sub != msub) v[n++] = mlist[i];
     plat_mutex_unlock_shared(&pool_lock);
+    if (n && snap_gap_get() >= 0) {   // the queries for them all first, merged (snap_pools_merged); mirror_sync then reads stamps
+        plat_mutex_lock(&gen_lock);
+        mrep.sync_queries += snap_pools_merged(v, n, mepoch);
+        plat_mutex_unlock(&gen_lock);
+    }
     for (int i = 0; i < n; i++)   // a finalized pool's record outlives the submission being recorded (mirror_retire)
         if (v[i]->acc_sub != msub) mirror_sync(v[i]);
     free(v);
@@ -5431,7 +5536,22 @@ static void rw_open_cb(void *arg) { RwRange *q = arg; mem_result_release(q->addr
 // pages that are open. The parts of a range before and after its whole pages are written back as before. A pool that
 // is finalized opens its pages without their bytes (lz_pool_gone).
 #define LAZY_MIN (64u << 10)
-#define LZ_K 240      // writes of a page without an access before it goes cold
+// LZ_K: writes of a page without an access before it goes cold (REKARINA_LAZY_K; 240 until 2026-12-02). The GPU writes
+// ~106 MiB a frame into such ranges after the start of play, and with 240 all of it went back to guest memory for the
+// first ~4 s (about 450 frames, one or two writes a frame): the GPU's frame 10.4-10.7 ms against 9.3 after. With 60 that
+// part ends after about a second and the GPU's frame is 9.5 ms there; the pages the CPU then fetches stay as few (146 to
+// 150 fetches in a tour of the forest, the field and the Market, three pairs at 1440p, no flash in the flash watch).
+#define LZ_K 60
+static int lz_k(void) {
+    static int k = -1;
+    if (k < 0) {
+        const char *e = cfg_get("REKARINA_LAZY_K");
+        k = e && *e ? atoi(e) : LZ_K;
+        if (k < 2 || k > 250) k = LZ_K;
+        if (k != LZ_K) rt_log("mem: write-back on demand: a page goes cold after %d writes without an access (REKARINA_LAZY_K)", k);
+    }
+    return k;
+}
 #define LZ_HOT 0xff
 #define LZ_COLD 0xfe
 #define LZ_POOLS 128
@@ -5626,7 +5746,7 @@ static int lazy_split(PoolRec *r, uint64_t off, uint64_t size, int shader, int *
             uint8_t was = pre ? pre[(p - p0) >> 12] : 0;
             if (!s) n = was ? (was == 1 ? 1 : LZ_HOT)   // watched from now on (or not closable: written back for good)
                             : mem_lazy_close(p, 0) ? 1 : LZ_HOT;
-            else if (s + 1 >= LZ_K) {
+            else if (s + 1 >= lz_k()) {
                 if (!listed) {   // the fetch needs the pool's buffers
                     plat_mutex_lock(&lz_lock);
                     int at = -1;
@@ -8078,12 +8198,41 @@ static void cmd_take(void) {   // cmd_lock; RL_UPL: how long the replay thread w
     plat_rmutex_lock(&cmd_lock);
 }
 
+// Where memory is tight, the uploads of one frame took a new staging block for every 64 MiB: the open batch holds
+// its staging until it is submitted and done, and an arrival records hundreds of uploads before the frame's next part
+// submits it. A ROG Ally X's return to the forest recorded 655 MiB of uploads in one frame and made seven 64 MiB
+// staging blocks for them, 115 to 739 ms each with its memory nearly full (2.0.7-rc.6, Sean). So when the open batch
+// already holds STG_SPLIT_MB of staging and memory is tight (stg_mem_tight), the next upload span first submits it and
+// waits for it (vk_upload_flush(1); it goes ahead of the frame's later parts in queue order, as it would at their
+// submission), and its staging is used again. RTX 5070, 1080p, the forest, the field, the forest and the Market with
+// the commit taken as short, two ABBA pairs: 10 and 8 staging blocks made against 22 and 24, eight splits a run waiting
+// 54 and 59 ms in all (3 to 13 ms each, at the arrivals), frames over 25 ms 18 / 18 and 21 / 28 a minute against
+// 40 / 45 and 23 / 27. REKARINA_STAGING_SPLIT=0: one batch however large, as before.
+#define STG_SPLIT_MB 96
+static uint64_t stg_open_bytes;   // staging owned by the open batch or taken by an upload span since it was submitted
+static int stg_mem_tight(VkCtx *c);
+static uint64_t stg_splits, stg_split_ns;
+
 VkCommandBuffer vk_upload_begin(void) {
     plat_once(&cmd_once, cmd_init, NULL);
     cmd_take();
     if (cmd_lock.depth == 1) cmd_holder_site = __builtin_return_address(0), cmd_holder_ns = plat_now_ns();
     VkCtx *c = vk_ctx();
     if (!c) rt_fatal("vk: upload before vk_init");
+    static int split = -1;
+    if (split < 0) split = rt_knob("STAGING_SPLIT", "1") != 0;
+    if (open_active && cmd_lock.depth == 1 && split && __atomic_load_n(&stg_open_bytes, __ATOMIC_RELAXED) >= ((uint64_t)STG_SPLIT_MB << 20) &&
+        stg_mem_tight(c)) {
+        uint64_t t0 = plat_now_ns(), mb = __atomic_load_n(&stg_open_bytes, __ATOMIC_RELAXED) >> 20;
+        vk_upload_flush(1);   // (cmd_lock is recursive: still ours after it)
+        uint64_t ns = plat_now_ns() - t0;
+        stg_splits++, stg_split_ns += ns;
+        if (stg_splits <= 8 || !(stg_splits & 255))
+            rt_log("vk: frame %llu: memory is tight, so %llu MiB of uploads went to the GPU before the frame's end and were "
+                   "waited for (%.1f ms) to use their staging again (%llu times so far, %.0f ms in all; REKARINA_STAGING_SPLIT)",
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1, (unsigned long long)mb,
+                   ns / 1e6, (unsigned long long)stg_splits, stg_split_ns / 1e6);
+    }
     if (open_active) return open_b.cb;
     if (!cmd_pool) {
         VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -8221,6 +8370,25 @@ static VkResult stg_kept_alloc(VkCtx *c, const VkBufferCreateInfo *bi, const Vma
     if (r == VK_SUCCESS && (r = vmaBindBufferMemory(c->vma, *a, *b)) != VK_SUCCESS) vmaFreeMemory(c->vma, *a);
     if (r != VK_SUCCESS) vkDestroyBuffer(c->device, *b, NULL), *b = VK_NULL_HANDLE, *a = NULL;
     return r;
+}
+
+// The staging heap past 85 % of its budget, or the system's memory commit (Linux: the memory) within
+// STG_COMMIT_ROOM_MB of its limit (stg_kept_tick's tight), or short as vk_mem_commit_tight says (REKARINA_COMMIT_TIGHT_MB,
+// 4096 by default): looked at every 250 ms at most (vk_upload_begin's split).
+static int stg_mem_tight(VkCtx *c) {
+    static uint64_t at;
+    static int tight;
+    uint64_t now = plat_now_ns();
+    if (at && now - at < 250000000ull) return tight;
+    at = now;
+    if (!stg_pool) return tight = 0;   // (no staging type known yet)
+    VmaBudget vb[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(c->vma, vb);
+    const VmaBudget *h = &vb[c->mem_props.memoryTypes[stg_type].heapIndex];
+    double proc, used, limit;
+    plat_commit_info(&proc, &used, &limit);
+    double room = limit > 0 && used > 0 ? limit - used - STG_COMMIT_ROOM_MB : 1e9;
+    return tight = (h->budget && h->usage > h->budget / 100 * 85) || room < 0 || vk_mem_commit_tight() || stg_keep_on == 2;
 }
 
 // Every 250 ms at most, from a staging request: a kept block notes when it was last found empty; one idle for
@@ -8405,6 +8573,8 @@ static void *staging_get(VkDeviceSize size, VkBuffer *buf, VmaAllocation *alloc,
         if (open_b.nstg == open_b.cap) grow((void **)&open_b.stg, &open_b.cap, sizeof *open_b.stg);
         open_b.stg[open_b.nstg++] = (Staging){b, a};
     }
+    if (!alloc || (__atomic_load_n(&cmd_lock.owner, __ATOMIC_RELAXED) == plat_thread_id() && cmd_lock.depth))
+        __atomic_add_fetch(&stg_open_bytes, bi.size, __ATOMIC_RELAXED);   // (vk_upload_begin's split)
     sec_end(SEC_STAGING, sec0);
     return info.pMappedData;
 }
@@ -8496,6 +8666,7 @@ uint64_t vk_upload_flush(int wait) {
         if (ninflight == cap_inflight) grow((void **)&inflight, &cap_inflight, sizeof *inflight);
         inflight[ninflight++] = open_b;
         open_active = 0;
+        __atomic_store_n(&stg_open_bytes, 0, __ATOMIC_RELAXED);
     }
     if (c && wait) {
         while (ninflight && done_seq < seq) {

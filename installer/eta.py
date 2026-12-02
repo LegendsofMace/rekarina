@@ -121,6 +121,10 @@ def cores():
 
 
 def timings_path():
+    # (under RecompLauncher its data folder: its games write nothing outside their folder, its docs/DEVELOPERS.md)
+    data = os.environ.get('RECOMPLAUNCHER_DATA') if os.environ.get('RECOMPLAUNCHER') == '1' else None
+    if data:
+        return Path(data) / 'timings.json'
     base = os.environ.get('APPDATA') if os.name == 'nt' else os.environ.get('XDG_CONFIG_HOME')
     return Path(base or Path.home() / '.config') / 'Rekarina' / 'timings.json'
 

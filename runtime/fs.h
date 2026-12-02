@@ -42,6 +42,7 @@ const char *romfs_image_path(void);                        // the romfs.bin path
 uint8_t *romfs_entry_read(uint64_t i, uint64_t *size);     // the whole of index row i, malloc'd (host walks of the index)
 // The whole of RomFS file rel as the game reads it (an overlay first), malloc'd; NULL, logged with keeps, when missing.
 void *romfs_read_whole(const char *rel, size_t *n, const char *keeps);
+int romfs_read_part(const char *rel, uint64_t at, void *buf, uint64_t n, uint64_t *total);   // a piece of it; 1 when all came
 int romfs_image_identity(uint64_t *size, uint64_t *write_time);   // 0: no image open
 size_t romfs_overlay_count(void);
 int romfs_patches_loaded(void);                            // a romfs-patches manifest gave at least one file
@@ -56,6 +57,18 @@ const char *romfs_prompts(void);
 // path with the chosen language's code into buf, NULL when the setting is off or path is not a voice file.
 void voice_lang_init(void);
 const char *voice_lang_path(const char *path, char *buf, size_t n);
+// The chosen language's code ("JPja"), NULL when the setting is off; path's twin in it whatever the archives' state
+// (voice_lang_twin); an archive's entries renamed to the names of the archive it replaces (voice_lang_bars_rename:
+// entries renamed, -1 when raw is not a BARS); after romfs.c served the renamed archives, voice_lang_path leaves
+// archives alone.
+const char *voice_lang_code(void);
+const char *voice_lang_twin(const char *path, char *buf, size_t n);
+const char *voice_lang_twin_fallback(const char *path, char *buf, size_t n);   // in the fallback's code (fr-CA: EUfr)
+const char *voice_lang_path_fallback(const char *path, char *buf, size_t n);
+int voice_lang_bars_rename(unsigned char *raw, size_t n, const char *code, unsigned char *orig, size_t on);
+void voice_lang_bars_served(void);
+int voice_lang_bars_build(const void *zs, size_t n, const void *orig, size_t on, const void *zsdic_pack, size_t dn,
+                          const char *code, void **out, size_t *out_n);
 int romfs_prompts_live(void);   // each present: applies a changed prompts setting to the running game where it can
 void romfs_pads_live(void);     // each present: the System page's controller picture for the pad and prompts in use
 void romfs_hint_pad_layout(int layout);   // input.c: the open gamepad's layout (PAD_LAYOUT_*), for the action hint's places
@@ -84,5 +97,6 @@ void fs_host_set_profile(const char *dir);                 // profile directory;
                                                            // (default rt_config()->profile)
 int fs_save_busy(void);                                    // a save is being written: a save file open for writing,
                                                            // or save data changed in the last 3 s and not committed
+const char *fs_save_root(void);                            // <profile>/save/<uid>; empty before the first mount
 void fs_save_flush(void);                                  // wait for a save Commit still running in the background;
                                                            // every exit path calls it before the process ends

@@ -497,6 +497,9 @@ static int resolve_slot(int id, uint32_t reg) {
     if (reg && (!T.img[id] || (!T.dirty[id] && defer_old_on())) && vk_texture_stream_defer(id)) {
         if (ndefer < DEFER_N) defer_ids[ndefer++] = id;
         else defer_over = 1;
+        // a look of the sweep at a slot that did not change: the next update looks at it all the same (it passes over
+        // slots whose registration it already resolved, and the sweep comes back to this one seconds later)
+        if (T.reg[id] == reg && !T.dirty[id]) T.reg[id] = 0;
         return 1;
     }
     lf_count(LF_POOL_RES, 1);

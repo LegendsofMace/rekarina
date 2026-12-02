@@ -190,6 +190,44 @@ static int movie_cap_hz(void) {
     return hz;
 }
 
+// REKARINA_PAGE_FPS (default 60, 0 off): the frame rate while a page of the game is open, a screen that draws no 3D scene
+// while the game loads no map (the item picker, the pause screens, the log of a talk). The game's own transitions out
+// of such a page take a 60 Hz tick of game time: closing the item picker draws its backdrop's fade with no world under it
+// until a whole tick has passed, so at small real-time steps (200 fps: a quarter tick) that tick was several dark frames
+// before the world came back (MozkoMor; the console and another port show none). With whole ticks on the page the
+// transition ends in the update that starts it: the flash watch found the dark frames at a 240 fps limit (2 frames,
+// luma 21 against 53) and none at a 60 fps limit or with the game's fixed step, same save, same presses (2026-12-01).
+// The step is the average of the last five display intervals, so it is a whole tick by the time a page closes.
+// A page is told by the render passes the replay began since the last present: the picker records 8 a frame, the pause
+// screens 8 to 20, a scene 80 to 400 (548 flight recordings, 2026-12-01); inside a scene no frame went under PAGE_PASSES
+// but in runs of 40 and more, the pages and loading screens. vk_texture_scene_in_frame does not serve: the picker's
+// item pictures make it 111 first texture lookups a submission, over its 24.
+#define PAGE_PASSES 32
+#define PAGE_FRAMES 3   // frames in a row under PAGE_PASSES before the cap
+uint64_t vk_exec_passes_ever(void);   // vk_exec.c
+int oot_map_loading(void);            // oot_warp.c (vk_texture.c's weak one says -1, unknown, elsewhere)
+static int page_cap_hz(void) {
+    static int hz = -1;
+    static uint64_t seen, passes, quiet;   // the frame last looked at, the pass count then, frames in a row under PAGE_PASSES
+    if (hz < 0) {
+        const char *e = cfg_get("REKARINA_PAGE_FPS");
+        hz = e && *e ? atoi(e) : 60;
+        if (hz && hz < LIMIT_MIN_HZ) hz = 60;
+    }
+    if (!hz) return 0;
+    uint64_t f = gfx_stats().frames;
+    if (f != seen) {
+        uint64_t p = vk_exec_passes_ever(), dp = p - passes;
+        quiet = dp < PAGE_PASSES ? quiet + 1 : 0;
+        seen = f, passes = p;
+    }
+    if (quiet < PAGE_FRAMES || oot_map_loading() != 0) return 0;
+    static int logged;
+    if (logged++ < 3) rt_log("frame rate: a page of the game is open (no scene, no map loading): %d fps until the scene is back "
+                             "(REKARINA_PAGE_FPS)", hz);
+    return hz;
+}
+
 uint64_t frame_step_cap_ns(void) {
     frame_limit_live();
     double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
@@ -197,6 +235,8 @@ uint64_t frame_step_cap_ns(void) {
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
     int mhz = movie_cap_hz();
     if (mhz) hz = mhz;   // above or below: the movie's script keeps its own 60 Hz count (movie_cap_hz)
+    int phz = page_cap_hz();
+    if (phz && phz < hz) hz = phz;   // only lowers: a page at a 30 or 45 fps limit stays at it
     // Frame generation shows two or more frames for each the game draws, so the limit counts the frames on the screen:
     // AMD's two; DLSS's multiplier (vk_dlssg.c REKARINA_FRAMEGEN_MULT: 2, 3 or 4). Before 2.0 only AMD's was counted:
     // with DLSS a limit of 165 had the game draw 165.

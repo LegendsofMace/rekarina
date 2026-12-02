@@ -872,6 +872,13 @@ static uint64_t now_seen_ns;
 
 // The map the hero is in and his age, for the Discord status (oot_place_names.c): 1 when he was seen in the last
 // 5 s (a title screen or a long load has no hero, and the status then names no place).
+// The game data manager (GAME_DATA_SLOT) for readers on other threads (oot_achievements.c): memory reads only, 0
+// before the game made it.
+uint64_t oot_game_data(void) {
+    const RtLoaded *m = ldr_module(0);
+    return m ? singleton(m->base, GAME_DATA_SLOT) : 0;
+}
+
 int oot_place_current(char *map, size_t n, int *child) {
     plat_mutex_lock(&place_lock);
     int ok = now_map[0] && now_seen_ns && plat_now_ns() - now_seen_ns < 5000000000ull;

@@ -49,6 +49,11 @@
 // The item choice held open with R in play (a carousel turned by the d-pad): a screen with a focused button, yet play
 // goes on under it and the mouse stays the camera's.
 #define ITEM_CHOICE_VTABLE (MOD_MAIN_BASE + 0x4bed430ull)
+// The ocarina's list of songs, shown while ZL is held with the ocarina out (13 buttons in an arc; the screen comes with
+// the ocarina and takes the focus with ZL): taken as a menu, it released the pointer, mouse buttons stop counting while
+// the pointer is free (input.c poll_merged), so the right button's ZL let go and the list closed at once; Z held it
+// open (xe.nei, 2026-12-01). Like the item choice, it leaves the mouse to play.
+#define SONG_LIST_VTABLE (MOD_MAIN_BASE + 0x4bea4f8ull)
 
 static int rd(uint64_t a, void *out, size_t n) { return a >= 0x10000 && a < RT_ADDRESS_LIMIT && plat_mem_read(a, out, n); }
 static uint64_t rd64(uint64_t a) {
@@ -285,7 +290,8 @@ static void menu_update(Cpu *c) {
     me->seen = now;
     if (me->n++ % 6 == 0) {
         int had = me->focus;
-        me->focus = me->vt != ITEM_CHOICE_VTABLE && rd64(rd64(screen + 32) + 96) && has_focus(screen);
+        me->focus = me->vt != ITEM_CHOICE_VTABLE && me->vt != SONG_LIST_VTABLE && rd64(rd64(screen + 32) + 96) &&
+                    has_focus(screen);
         if (had && !me->focus) me->lost = now;
         if (log_on() && had != me->focus)
             rt_log("menu mouse: screen %#llx %s a focused button", (unsigned long long)screen, me->focus ? "has" : "lost");

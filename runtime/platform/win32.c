@@ -1418,6 +1418,7 @@ __attribute__((constructor)) static void pgo_flush_start(void) {
 #endif
 
 void plat_exit(int code) {
+    plat_exit_hooks();
 #ifdef REKARINA_PGO_GEN
     __llvm_profile_dump();
 #endif
@@ -1427,6 +1428,7 @@ void plat_exit(int code) {
 }
 
 void plat_terminate(int code) {
+    plat_exit_hooks();
     fflush(stdout);
     fflush(stderr);
     TerminateProcess(GetCurrentProcess(), (UINT)code);

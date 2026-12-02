@@ -6,7 +6,7 @@ the wake that ended the wait names the waker: the time from that signal to the e
 the walk goes on on the waker at the moment it signalled. A wait no guest thread ended (a timeout, a host signal)
 counts whole. The sums per frame add up to the frame interval.
 
-Usage: crit_path.py <crit.bin> [--top N]
+Usage: crit_path.py <crit.bin> [--top N] [--slow MS]
 """
 import argparse
 import bisect
@@ -44,6 +44,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('crit')
     ap.add_argument('--top', type=int, default=30)
+    ap.add_argument('--slow', type=float, default=0,
+                    help='only the frames whose interval is over this many ms, and the slowest of them one by one')
     a = ap.parse_args()
     threads, ev = load(a.crit)
     seg = defaultdict(lambda: ([], [], []))   # per thread: starts, states, wakers at the start
@@ -64,6 +66,7 @@ def main():
             frames.append((int(e['ts']), int(e['a']), int(e['obj'])))
     tot = Counter()
     lens = []
+    slow = []   # --slow: (interval, start, parts) of each frame over the line
     for (t0, p0, _), (t1, p1, _) in zip(frames, frames[1:]):
         x, t, steps = p1, t1, 0
         acc = Counter()
@@ -97,11 +100,20 @@ def main():
             else:
                 acc[(x, 'wait ' + STATES[st] + ' (no guest waker)')] += t - lo
                 t = lo
+        if a.slow and t1 - t0 <= a.slow * 1e6:
+            continue
         tot.update(acc)
         lens.append(t1 - t0)
+        if a.slow:
+            slow.append((t1 - t0, t0, acc))
     n = len(lens)
     if not n:
-        raise SystemExit('fewer than two presents recorded')
+        raise SystemExit('no frame over --slow' if a.slow else 'fewer than two presents recorded')
+    if a.slow:
+        print(f'the {min(len(slow), 12)} slowest of {n} frames over {a.slow:g} ms, each with its five largest parts:')
+        for ns, t0, acc in sorted(slow, key=lambda s: -s[0])[:12]:
+            parts = ', '.join(f'{label(h, threads)} {kind} {v / 1e6:.1f}' for (h, kind), v in acc.most_common(5))
+            print(f'  {ns / 1e6:6.1f} ms at {(t0 - frames[0][0]) / 1e9:6.2f} s: {parts}')
     frame_ms = sum(lens) / n / 1e6
     print(f'{n} frames, mean interval {frame_ms:.2f} ms; critical path per frame (ms, share):')
     for (h, kind), ns in tot.most_common(a.top):

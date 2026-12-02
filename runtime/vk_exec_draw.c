@@ -1313,7 +1313,8 @@ int vk_exec_views_gone(VkImage image) {
 #define SHADER_SETS 2048
 #define SHADER_WAYS 4
 typedef struct { uint64_t serial; int stage; int used; GfxShaderAnswers a; const GfxShader *s; } ShaderEnt;
-static _Thread_local ShaderEnt shader_tab[SHADER_SETS][SHADER_WAYS];
+static _Thread_local ShaderEnt (*shader_tab)[SHADER_WAYS];   // SHADER_SETS sets: rec_tables
+static void rec_tables(void);
 
 #ifdef GAME_NS2
 // The replay's stage slot of a program's shader i (nvn_ctl.h: NVN reads control +0x714; NVN2 the stage byte or the SPH,
@@ -1614,6 +1615,7 @@ static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pendin
     ShaderEnt *set = NULL;
     if (serial) {
         uint64_t h = (serial * 0x9E3779B97F4A7C15ull ^ (uint64_t)stk) ^ nvn_hm_hash(&a, sizeof a);   // a is zero-padded
+        if (__builtin_expect(!shader_tab, 0)) rec_tables();
         set = shader_tab[(h ^ h >> 29) & (SHADER_SETS - 1)];
         for (int w = 0; w < SHADER_WAYS && set[w].used; w++) {
             ShaderEnt *e = &set[w];
@@ -1813,6 +1815,7 @@ static int c0_on(void) {   // REKARINA_FIX_C0=0: c0 reads zeros instead of the d
 }
 
 // c0 from replay scratch; a bank equal to the stage's previous one reuses its range, so it costs no copy.
+static VkDescriptorBufferInfo c0_refill(VkExec *ex, int st, int k, typeof(B.c0_in[0]) *pin, int cs, uint32_t dim0);
 static VkDescriptorBufferInfo c0_info(VkExec *ex, int st) {
     int k = C0_K(st);
     // vk_c0_fill reads the storage slots, and the uniform slots and dispatch size for compute or the base instance for
@@ -1829,6 +1832,13 @@ static VkDescriptorBufferInfo c0_info(VkExec *ex, int st) {
                (cs ? !memcmp(pin->ubo, ex->ubo[st], sizeof pin->ubo) && pin->dim[1] == c0_dim[1] && pin->dim[2] == c0_dim[2]
                    : pin->binst == c0_binst);
     if (same) return (VkDescriptorBufferInfo){B.c0_buf[k], B.c0_off[k], VK_C0_BYTES};
+    return c0_refill(ex, st, k, pin, cs, dim0);
+}
+
+// c0_info's fill when its inputs changed: out of line, so the 2.5 KiB bank it builds is not on the stack of every
+// uniform binding that inlines the comparison above.
+static __attribute__((noinline)) VkDescriptorBufferInfo c0_refill(VkExec *ex, int st, int k, typeof(B.c0_in[0]) *pin, int cs,
+                                                                  uint32_t dim0) {
     memcpy(pin->ssbo, ex->ssbo[st], sizeof pin->ssbo);
     pin->dim[0] = dim0;
     if (cs) memcpy(pin->ubo, ex->ubo[st], sizeof pin->ubo), pin->dim[1] = c0_dim[1], pin->dim[2] = c0_dim[2];
@@ -2628,7 +2638,8 @@ static int td_mode(void) {
 // texture bindings change the whole-scan memo below, but the handles they bind were mostly looked up before, in this
 // pass or an earlier one. Direct-mapped.
 #define FM_N 8192
-static _Thread_local struct { uint64_t h, tok; uint32_t gen; SubRange r; } FM[FM_N];
+typedef struct { uint64_t h, tok; uint32_t gen; SubRange r; } FmEnt;
+static _Thread_local FmEnt *FM;   // FM_N entries: rec_tables
 
 static SubRange sampled_sub(uint64_t h) {   // texture lock held
     view_t v;
@@ -2655,6 +2666,7 @@ static uint32_t feedback_scan(VkExec *ex, const GfxShader *fs) {
             int slot = res[r].slot + k;
             uint64_t h = ex->tex[NVN_STAGE_FS][slot];
             if (!h) continue;
+            if (__builtin_expect(!FM, 0)) rec_tables();
             typeof(FM[0]) *f = &FM[(h * 0x9E3779B97F4A7C15ull) >> 51];
             // (a chunk whose limit leaves out a write at the slot's storage neither takes nor keeps a memo: vk_texture.c
             // "lookups as of a place")
@@ -2765,14 +2777,27 @@ void vk_exec_pool_dummies(VkImageView *view_2d, VkImageView *view_2d_array, VkSa
 // not kept. Direct-mapped; texture lock held. REKARINA_TEX_MEMO=0 turns it off; =check computes every hit again and stops
 // on a difference.
 #define TD_N 8192
-static _Thread_local struct {
+typedef struct {
     uint64_t h, tok;
     uint32_t gen, epoch, sgen;
     uint16_t type;
     uint8_t separate, valid;
     VkImage image;
     VkDescriptorImageInfo out;
-} TD[TD_N];
+} TdEnt;
+static _Thread_local TdEnt *TD;   // TD_N entries: rec_tables
+
+// The recording threads' tables (shader_tab, FM, TD; 2.3 MiB), made by a thread at its first use. As thread-local
+// arrays every thread of the process carried them, the game's own threads and every worker: the static TLS was 3.04
+// MiB (the .tls section of the 2.0.7-rc.12 map), which each thread got and touched when it started (the loader and glibc
+// copy and clear a thread's whole TLS block), and which glibc takes out of a thread's stack (platform linux.c
+// plat_thread_new_ex). Now only the replay thread and the chunk recorders hold them.
+static void rec_tables(void) {
+    if (!shader_tab) shader_tab = calloc(SHADER_SETS, sizeof *shader_tab);
+    if (!FM) FM = calloc(FM_N, sizeof *FM);
+    if (!TD) TD = calloc(TD_N, sizeof *TD);
+    if (!shader_tab || !FM || !TD) rt_fatal("vk: out of memory for a recording thread's tables");
+}
 
 // bind_resources_ leaves the texture lock to the lookups (td_lock: its flag): a descriptor taken from the memo below
 // needs none (the slot's token and the generations are read unlocked, as bind_sig and answers_for read them; a slot
@@ -2945,6 +2970,7 @@ static void tex_info_lookup_(VkExec *ex, const GfxShaderRes *r, uint64_t h, int 
                              VkDescriptorImageInfo *out, int *memo_hit) {
     int td_on = td_mode();
     VkImage image;
+    if (__builtin_expect(!TD, 0)) rec_tables();
     if (!td_listed) {   // DEBUG-WHONAMES
         td_listed = 1;
         int i = __atomic_fetch_add(&td_all_n, 1, __ATOMIC_RELAXED);
@@ -5499,7 +5525,9 @@ static int dt_by_ms(const void *a, const void *b) {
     double x = ((const DtAgg *)a)->ms, y = ((const DtAgg *)b)->ms;
     return x < y ? 1 : x > y ? -1 : 0;
 }
-static void dt_report(void) {
+// Out of line: its tables (12 KiB of stack) made the frame of every draw that inlined dt_stamp 13 KiB, a stack probe
+// (___chkstk_ms) on each of a frame's ~2,000 draws (0.7 % of the render thread's samples in the field).
+static __attribute__((noinline, cold)) void dt_report(void) {
     VkCtx *c = vk_ctx();
     uint64_t *ts = malloc(sizeof *ts * DT.n);
     if (!ts) return;
@@ -6352,6 +6380,10 @@ static int mesh_emu_narrow(VkExec *ex) {
     if (on < 0) {
         const char *e = cfg_get("REKARINA_MESH_EMU_BARRIER");
         on = e && !strcmp(e, "narrow");
+        // said once: a Deck tester could not tell from the log whether mesh_emu_barrier = narrow was read (rc.3)
+        rt_log("vk_exec: emulated mesh draws: %s", on ? "narrow barriers and the slot ring (mesh_emu_barrier = narrow)"
+                                                      : "a full barrier before their kernels (mesh_emu_barrier = narrow "
+                                                        "narrows them)");
     }
     return on && !ex->nfbl;
 }
@@ -7514,6 +7546,7 @@ static void op_update_ub(VkExec *ex, const p_update_ub *u) {
 static void prefetch_handles(const uint64_t *row, int cap, const p_bind_handles *b) {
     if (!row || b->first < 0 || b->n <= 0 || b->n > 32 || b->first + b->n > cap) return;
     if (vk_par_walk && !vk_par_worker) return;   // the walk of a stretch: the chunks' threads look the handles up
+    if (!TD || !FM) return;                        // nothing looked up on this thread yet (rec_tables)
     for (int i = 0; i < b->n; i++) {
         uint64_t h = row[b->first + i];
         if (!h) continue;

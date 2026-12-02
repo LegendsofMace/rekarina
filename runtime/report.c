@@ -209,6 +209,25 @@ int report_folder(char *out, size_t n) {
 
 typedef struct { char *buf; size_t cap, at; } Text;
 static int os_events_of(const char *log, char *out, size_t size, int64_t *started, int64_t *written);   // below
+// The log this process writes (rt_log_path), whatever the separators: a report made from the game's own menu finds
+// it open, not ended (a Steam Deck's report called its own run's log "ended without a word", 2026-12-01).
+static int own_log(const char *p) {
+    const char *o = rt_log_path();
+    if (!o || !p) return 0;
+    for (;;) {
+        int so = *o == '/' || *o == '\\', sp = *p == '/' || *p == '\\';
+        if (so && sp) {
+            while (*o == '/' || *o == '\\') o++;
+            while (*p == '/' || *p == '\\') p++;
+            continue;
+        }
+        char a = *o >= 'A' && *o <= 'Z' ? (char)(*o + 32) : *o, b = *p >= 'A' && *p <= 'Z' ? (char)(*p + 32) : *p;
+        if (a != b) return 0;
+        if (!a) return 1;
+        o++, p++;
+    }
+}
+
 static void utc_text(int64_t t, char *o, size_t n) {   // seconds since 1970 as "YYYY-MM-DD HH:MM:SS" (UTC)
     time_t tt = (time_t)t;
     struct tm *g = gmtime(&tt);
@@ -374,13 +393,18 @@ int report_make(char *path, size_t n) {
         char *ev = malloc(32 * 1024);
         int64_t started = 0, written = 0;
         snprintf(p, sizeof p, "%s/logs/" RT_FILE_STEM ".log", dir);
-        int n = ev ? os_events_of(p, ev, 32 * 1024, &started, &written) : -1;
+        int n = ev && !own_log(p) ? os_events_of(p, ev, 32 * 1024, &started, &written) : -1;
         if (n >= 0) {
             char head[256], when[40];
             utc_text(started, when, sizeof when);
+#ifdef _WIN32
             int k = snprintf(head, sizeof head, "logs/" RT_FILE_STEM ".log (started %s UTC, last written %lld s later) ended "
                              "without a word; Windows recorded %d event%s since it started%s\n", when,
                              (long long)(written - started), n, n == 1 ? "" : "s", n ? ":" : "");
+#else
+            int k = snprintf(head, sizeof head, "logs/" RT_FILE_STEM ".log (started %s UTC, last written %lld s later) ended "
+                             "without a word\n", when, (long long)(written - started));
+#endif
             size_t l = strlen(ev);
             char *all = malloc((size_t)k + l + 2);
             if (all) {
@@ -495,9 +519,15 @@ static void last_run_os_events(void *arg) {
     if (n >= 0) {
         char when[40];
         utc_text(started, when, sizeof when);
+#ifdef _WIN32
         rt_log("report: the previous run (%s, started %s UTC, last written %lld s later) ended without a word in its log: "
                "%d event%s Windows recorded since it started%s", log, when, (long long)(written - started), n,
                n == 1 ? "" : "s", n ? ":" : " (none: ended from outside, by the power, or Windows kept nothing)");
+#else   // plat_os_events reads nothing here
+        rt_log("report: the previous run (%s, started %s UTC, last written %lld s later) ended without a word in its log: "
+               "a crash its own handler did not see, ended from outside, by the power, or the system went down", log, when,
+               (long long)(written - started));
+#endif
         if (n) os_events_line_out(text);
     }
     free(text);

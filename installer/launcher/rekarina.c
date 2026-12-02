@@ -11,12 +11,17 @@
    the folder does, so it is the one place where the folder's files are free to be moved: apply_update moves each
    entry the new release brings into update-old-<n> and the staged entry into its place, all renames on one disk. A
    failed move (another program holds a file of the old release open) moves everything back and the old version
-   starts; ready.txt is renamed to failed.txt so a start is never held up twice by the same failure.
+   starts; ready.txt is renamed to failed.txt so a start is never held up twice by the same failure. The message then
+   names the programs Windows' Restart Manager finds holding the entry's program files (holders): a launcher window
+   that never closed, an antivirus scanner, a sync client. A player saw the message at every try with no Rekarina
+   window open (2.0.6, 2026-11-30), and the bare message left both of us guessing.
    REKARINA_LAUNCHER_QUIET=1 keeps the message boxes away (tests).
 
    Build: llvm/bin/llvm-windres -I runtime -O coff installer/launcher/rekarina.rc -o rekarina_rc.o, then
    llvm/bin/clang -O2 -mwindows -municode installer/launcher/rekarina.c rekarina_rc.o -o Rekarina-Launcher.exe */
 #include <windows.h>
+#include <restartmanager.h>
+#include <string.h>
 #include <wchar.h>
 
 #define PATH_CHARS (MAX_PATH * 2)
@@ -25,6 +30,87 @@
 #define MOVE_WAIT_MS 15000   /* how long the first move waits for the window that started us to let go of its files */
 
 static int exists(const wchar_t *path) { return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; }
+
+/* The programs holding files of a folder (or a file) the update could not move, as "name (pid), other (pid)" in out:
+   the Restart Manager (rstrtmgr.dll, loaded here so the build links nothing new) asked about its program files (.exe,
+   .dll, .pyd: what a running program keeps open), at most HOLD_FILES of them. Empty when none is named. */
+#define HOLD_FILES 4096
+#define HOLD_CHARS 256
+typedef DWORD (WINAPI *RmStartSession_t)(DWORD *, DWORD, WCHAR *);
+typedef DWORD (WINAPI *RmRegisterResources_t)(DWORD, UINT, LPCWSTR *, UINT, RM_UNIQUE_PROCESS *, UINT, LPCWSTR *);
+typedef DWORD (WINAPI *RmGetList_t)(DWORD, UINT *, UINT *, RM_PROCESS_INFO *, DWORD *);
+typedef DWORD (WINAPI *RmEndSession_t)(DWORD);
+
+static int program_file(const wchar_t *name)
+{
+    size_t n = wcslen(name);
+    return n > 4 && (!_wcsicmp(name + n - 4, L".exe") || !_wcsicmp(name + n - 4, L".dll") || !_wcsicmp(name + n - 4, L".pyd"));
+}
+
+static void collect(const wchar_t *dir, wchar_t **paths, UINT *n, int depth)
+{
+    wchar_t pattern[PATH_CHARS], child[PATH_CHARS];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    if (depth > 8 || swprintf(pattern, PATH_CHARS, L"%ls\\*", dir) < 0) return;
+    h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (swprintf(child, PATH_CHARS, L"%ls\\%ls", dir, fd.cFileName) < 0) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) collect(child, paths, n, depth + 1);
+        } else if (program_file(fd.cFileName) && *n < HOLD_FILES) {
+            paths[*n] = HeapAlloc(GetProcessHeap(), 0, (wcslen(child) + 1) * sizeof(wchar_t));
+            if (paths[*n]) wcscpy(paths[*n], child), (*n)++;
+        }
+    } while (*n < HOLD_FILES && FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static void holders(const wchar_t *path, wchar_t *out, size_t out_chars)
+{
+    HMODULE rm = LoadLibraryW(L"rstrtmgr.dll");
+    RmStartSession_t start_session = rm ? (RmStartSession_t)(void *)GetProcAddress(rm, "RmStartSession") : NULL;
+    RmRegisterResources_t register_files = rm ? (RmRegisterResources_t)(void *)GetProcAddress(rm, "RmRegisterResources") : NULL;
+    RmGetList_t get_list = rm ? (RmGetList_t)(void *)GetProcAddress(rm, "RmGetList") : NULL;
+    RmEndSession_t end_session = rm ? (RmEndSession_t)(void *)GetProcAddress(rm, "RmEndSession") : NULL;
+    wchar_t **paths = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, HOLD_FILES * sizeof(wchar_t *));
+    WCHAR key[CCH_RM_SESSION_KEY + 1] = {0};
+    DWORD session, reasons = 0;
+    UINT n = 0, i, need = 0, count = 0;
+    RM_PROCESS_INFO *info = NULL;
+    out[0] = 0;
+    if (!start_session || !register_files || !get_list || !end_session || !paths) goto done;
+    if (GetFileAttributesW(path) & FILE_ATTRIBUTE_DIRECTORY)
+        collect(path, paths, &n, 0);
+    else if ((paths[0] = HeapAlloc(GetProcessHeap(), 0, (wcslen(path) + 1) * sizeof(wchar_t))))
+        wcscpy(paths[0], path), n = 1;
+    if (!n || start_session(&session, 0, key) != ERROR_SUCCESS) goto done;
+    if (register_files(session, n, (LPCWSTR *)paths, 0, NULL, 0, NULL) == ERROR_SUCCESS &&
+        get_list(session, &need, &count, NULL, &reasons) == ERROR_MORE_DATA && need) {
+        count = need;
+        info = HeapAlloc(GetProcessHeap(), 0, count * sizeof *info);
+        if (info && get_list(session, &need, &count, info, &reasons) == ERROR_SUCCESS) {
+            size_t used = 0;
+            for (i = 0; i < count && used + 48 < out_chars; i++) {
+                int w = swprintf(out + used, out_chars - used, L"%ls%.40ls (%lu)", used ? L", " : L"", info[i].strAppName,
+                                 (unsigned long)info[i].Process.dwProcessId);
+                if (w < 0) break;
+                used += (size_t)w;
+            }
+        }
+    }
+    end_session(session);
+done:
+    if (info) HeapFree(GetProcessHeap(), 0, info);
+    if (paths) {
+        for (i = 0; i < n; i++) HeapFree(GetProcessHeap(), 0, paths[i]);
+        HeapFree(GetProcessHeap(), 0, paths);
+    }
+    if (rm) FreeLibrary(rm);
+}
+static wchar_t held_by[HOLD_CHARS];   /* apply_update: who held the entry whose move failed */
 
 static int quiet(void) { return GetEnvironmentVariableW(L"REKARINA_LAUNCHER_QUIET", NULL, 0) > 0; }
 
@@ -125,7 +211,7 @@ static int apply_update(const wchar_t *root)
         swprintf(a, PATH_CHARS, L"%ls\\%ls", root, names[i]);
         swprintf(b, PATH_CHARS, L"%ls\\%ls", old, names[i]);
         if (exists(a)) {
-            if (!move_wait(a, b, wait)) { result = -1; break; }
+            if (!move_wait(a, b, wait)) { holders(a, held_by, HOLD_CHARS); result = -1; break; }
             moved_old[i] = 1;
         }
         wait = 2000;   /* the first move waited for the window to close; a later failure is not that */
@@ -148,6 +234,19 @@ static int apply_update(const wchar_t *root)
         if (result == -1) RemoveDirectoryW(old);
         DeleteFileW(failed);
         MoveFileExW(ready, failed, 0);
+        if (held_by[0]) {   /* failed.txt keeps who held the files too: "held by: name (pid), ..." */
+            char utf8[HOLD_CHARS * 3 + 16] = "held by: ";
+            HANDLE f = CreateFileW(failed, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            int len = WideCharToMultiByte(CP_UTF8, 0, held_by, -1, utf8 + 9, (int)sizeof utf8 - 11, NULL, NULL);
+            if (f != INVALID_HANDLE_VALUE) {
+                DWORD wrote;
+                if (len > 0) {
+                    strcpy(utf8 + 9 + len - 1, "\n");
+                    WriteFile(f, utf8, (DWORD)strlen(utf8), &wrote, NULL);
+                }
+                CloseHandle(f);
+            }
+        }
     } else {
         DeleteFileW(ready);
         remove_tree(staging);
@@ -187,9 +286,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
             if (start(python, command, folder)) return 0;
             arguments = L"--after-update";
             break;
-        case -1:
-            message(L"The update could not be installed: files of the launcher are in use. Close every Rekarina window and "
-                    L"press Update now again. The current version starts now.",
+        case -1: {
+            static wchar_t en[1024], ru[1024];
+            swprintf(en, 1024, L"%ls%ls%ls",
+                    L"The update could not be installed: files of the launcher are in use. Close every Rekarina window and "
+                    L"press Update now again. The current version starts now.", held_by[0] ? L"\n\nHeld by: " : L"", held_by);
+            swprintf(ru, 1024, L"%ls%ls%ls",
                     L"\x041e\x0431\x043d\x043e\x0432\x043b\x0435\x043d\x0438\x0435 \x043d\x0435 "
                     L"\x0443\x0441\x0442\x0430\x043d\x043e\x0432\x043b\x0435\x043d\x043e: \x0444\x0430\x0439\x043b\x044b "
                     L"\x043b\x0430\x0443\x043d\x0447\x0435\x0440\x0430 \x0437\x0430\x043d\x044f\x0442\x044b. "
@@ -197,8 +299,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
                     L"\x0432\x044b\x0431\x0435\x0440\x0438\x0442\x0435 \x043e\x0431\x043d\x043e\x0432\x043b\x0435\x043d\x0438\x0435 "
                     L"\x0441\x043d\x043e\x0432\x0430. \x0421\x0435\x0439\x0447\x0430\x0441 "
                     L"\x0437\x0430\x043f\x0443\x0441\x0442\x0438\x0442\x0441\x044f \x0442\x0435\x043a\x0443\x0449\x0430\x044f "
-                    L"\x0432\x0435\x0440\x0441\x0438\x044f.", MB_ICONWARNING);
+                    L"\x0432\x0435\x0440\x0441\x0438\x044f.",
+                    held_by[0] ? L"\n\n\x0424\x0430\x0439\x043b\x044b \x0434\x0435\x0440\x0436\x0438\x0442: " : L"", held_by);
+            message(en, ru, MB_ICONWARNING);
             break;
+        }
         case -2:
             message(L"The update stopped halfway and the launcher's folder is incomplete. Unpack the Rekarina archive over "
                     L"this folder again. Your game folder, saves and settings are not affected.",

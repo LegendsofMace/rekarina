@@ -54,6 +54,7 @@ from pathlib import Path
 from . import components, eta, mods, net
 from . import state as statefile
 from .events import Reporter
+from .progress_lines import ProgressLines
 from .runner import Context, InstallError, Step, run_steps
 
 EXIT = {'ok': 0, 'failed': 1, 'cancelled': 3}
@@ -911,6 +912,19 @@ def components_failure(failed, untrusted=()):
             {'files': ', '.join(n for n in failed if n != '*') or '-', 'detail': failed[first][:300]})
 
 
+# --vendor-library: which publishers' libraries the components step may download. RecompLauncher's setup screen shows
+# each as a tick with its license (recomplauncher.json, prepare.options), and its setup step passes "none" first and
+# then one argument per ticked publisher. Without the option (the launcher's own setup) every group the card can use.
+VENDOR_GROUPS = {'fsr': ('fsr',), 'nvidia': ('dlss', 'dlssg')}
+
+
+def vendor_groups(ctx):
+    asked = getattr(ctx.options, 'vendor_library', None)
+    if not asked:
+        return None
+    return {g for name in asked for g in VENDOR_GROUPS.get(name, ())}
+
+
 class Components(Step):
     """The upscaler libraries for this machine's graphics card, beside the game (components.py: which, from where,
     under which license). Never fails the setup: without them the game runs in its base mode, the record says what
@@ -926,7 +940,8 @@ class Components(Step):
         # (RenHDrum's library for any card, when the release carries it: 1.2.9 and older carried none, and a folder
         # they set up gets it at its next update)
         ours += [(RENHDRUM, ctx.layout.renhdrum)] if ctx.layout.renhdrum.is_file() else []
-        return fingerprint('oot-components-1', components.pins_digest(), components.gpu_key(gpu), *ours)
+        return fingerprint('oot-components-1', components.pins_digest(), components.gpu_key(gpu), *ours,
+                           *(['vendors', *sorted(vendor_groups(ctx))] if vendor_groups(ctx) is not None else []))
 
     def current(self, ctx, record):
         return not record.get('failed') and all((ctx.dest / n).is_file() for n in record.get('files') or [])
@@ -945,7 +960,11 @@ class Components(Step):
             if ctx.layout.renhdrum.is_file():   # ours too, bundled: the Vibration setting plays pads through it
                 shutil.copy2(ctx.layout.renhdrum, ctx.dest / RENHDRUM)
                 ours.append(RENHDRUM)
-            result = components.install(ctx.dest, gpu, ctx.temp / 'components', log=rep.log,
+            allowed = vendor_groups(ctx)
+            files = components.FILES if allowed is None else [f for f in components.FILES if f.group in allowed]
+            if allowed is not None:
+                rep.log(f'components: the libraries asked for: {", ".join(sorted(allowed)) or "none"} (--vendor-library)')
+            result = components.install(ctx.dest, gpu, ctx.temp / 'components', log=rep.log, files=files,
                                         progress=lambda group, done, total: rep.progress(self.id, group, done, total, 'bytes'))
             failed, untrusted = result['failed'], result.get('untrusted', [])
             files = result['installed'] + result['present'] + result['kept'] + ours
@@ -1924,6 +1943,12 @@ def main(argv=None):
     ap.add_argument('--no-textures', action='store_true',
                     help='do not prepare the textures for play (about 12 GiB on the disk; the game then prepares each one '
                          'at its first use)')
+    ap.add_argument('--progress-lines', action='store_true',
+                    help='"progress <0-1> <text>" lines on stdout in place of the JSON events, the reason of a failure '
+                         "last (RecompLauncher's setup step; progress_lines.py)")
+    ap.add_argument('--vendor-library', action='append', choices=('none', 'fsr', 'nvidia'),
+                    help="the publishers whose libraries the components step may download, once per publisher; 'none' "
+                         'alone: none (default: every one the graphics card can use)')
     ap.add_argument('--background', action='store_true',
                     help="the launcher's work after the setup for the game in --dest: the driver's shader libraries and "
                          'the texture cache (background_main); nothing else runs')
@@ -1939,7 +1964,7 @@ def main(argv=None):
         layout = find_layout(args.root, args.toolchain)
         temp, moved = work_folder(layout.temp, args.temp, dest)
         log = temp / 'logs' / time.strftime('install-%Y%m%d-%H%M%S.log')
-        rep = TimedReporter(log_path=log)
+        rep = TimedReporter(log_path=log, out=ProgressLines() if args.progress_lines else None)
         if moved:
             rep.log(f'The disk of the setup has {moved} GiB free and the working files need about {NEED_TEMP >> 30}: '
                     f'they go into the game folder, {temp}')
@@ -1970,13 +1995,15 @@ def main(argv=None):
             rep.cases['oot_prepare'] = shader_case(ctx)
         rep.emit('eta', **eta.estimates(rep.cases))
         result = run_steps(steps, ctx)
-        if result != 'cancelled' and (ctx.dest / GAME_EXE).is_file():
-            launcher_shortcuts(ctx)   # at every run, so they follow the setup that ran last
+        # at every run, so they follow the setup that ran last; not under RecompLauncher, whose page starts the game
+        # and whose games write nothing outside their folder (its docs/DEVELOPERS.md, "Where your game writes")
+        if result != 'cancelled' and (ctx.dest / GAME_EXE).is_file() and os.environ.get('RECOMPLAUNCHER') != '1':
+            launcher_shortcuts(ctx)
     except Exception as e:
         # A failure outside the steps (run_steps reports its own): the traceback goes to the log, and the window gets
         # an error and the end of the run instead of a process that ended without either ("stopped unexpectedly").
         if rep is None:   # no log yet: stderr, which the window reads with stdout
-            rep = TimedReporter()
+            rep = TimedReporter(out=ProgressLines() if getattr(args, 'progress_lines', False) else None)
             traceback.print_exc()
         rep.log(traceback.format_exc())
         rep.error('internal', {'exception': type(e).__name__, 'detail': str(e)})

@@ -962,7 +962,12 @@ static void oq_seg_done(const OqSegment *s) {
 // (vk_exec_oq_submit_end).
 typedef struct { uint32_t bytes, cap; uint8_t data[]; } OqBatch;
 static OqBatch *oq_batch;                // replay: segments not handed over yet
-static OqBatch *volatile oq_batch_spare; // a finished batch's memory, taken again by the replay
+// Finished batches kept for the replay to take again (oq_batch_cb puts them back, oq_segment takes them): the replay
+// hands over several batches a frame and the completion thread returns them a frame or two later, so the one spare
+// slot this was before stood empty at most takes, and each such take was a fresh 256 KiB block from the CRT heap:
+// 4 % of the render thread's samples in the field (2026-12-01, REKARINA_PROFILE_RENDER: oq_segment < malloc < ntdll).
+#define OQ_SPARES 16
+static OqBatch *volatile oq_spares[OQ_SPARES];
 
 static size_t oq_rec_size(uint32_t n) { return (sizeof(OqSegment) + sizeof(uint32_t) * n + 7) & ~(size_t)7; }
 
@@ -974,8 +979,11 @@ static void oq_batch_cb(void *arg) {
         off += (uint32_t)oq_rec_size(s->n);
     }
     b->bytes = 0;
-    OqBatch *old = __atomic_exchange_n(&oq_batch_spare, b, __ATOMIC_ACQ_REL);
-    free(old);
+    for (int i = 0; i < OQ_SPARES; i++) {
+        OqBatch *none = NULL;
+        if (__atomic_compare_exchange_n(&oq_spares[i], &none, b, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    }
+    free(b);
 }
 
 static void oq_batch_flush(uint64_t fence) {
@@ -989,7 +997,9 @@ static void oq_segment(VkExec *ex, uint64_t addr, int reset, uint64_t seq) {
     oq_close(ex);
     size_t need = oq_rec_size(oq_nseg);
     if (!oq_batch) {
-        oq_batch = __atomic_exchange_n(&oq_batch_spare, NULL, __ATOMIC_ACQ_REL);
+        for (int i = 0; i < OQ_SPARES && !oq_batch; i++)
+            if (__atomic_load_n(&oq_spares[i], __ATOMIC_RELAXED))
+                oq_batch = __atomic_exchange_n(&oq_spares[i], NULL, __ATOMIC_ACQ_REL);
         if (oq_batch && oq_batch->cap < need) free(oq_batch), oq_batch = NULL;
         if (!oq_batch) {
             uint32_t cap = need > 256 * 1024 ? (uint32_t)need : 256 * 1024;

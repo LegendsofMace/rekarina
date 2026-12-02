@@ -193,6 +193,10 @@ def signing_keys():
 
 
 def state_dir():
+    # (under RecompLauncher its data folder, RECOMPLAUNCHER_DATA: its games write nothing outside their folder)
+    data = os.environ.get('RECOMPLAUNCHER_DATA') if under_recomplauncher() else None
+    if data:
+        return Path(data)
     base = os.environ.get('APPDATA') if os.name == 'nt' else os.environ.get('XDG_CONFIG_HOME')
     return Path(base or Path.home() / '.config') / 'Rekarina'
 
@@ -236,9 +240,17 @@ def newer(candidate, current):
     return bool(a) and a > b
 
 
+def under_recomplauncher():
+    """RecompLauncher installed this folder (it sets RECOMPLAUNCHER=1 for every program it starts): it delivers the
+    updates, so nothing here asks for one or installs one (its docs/DEVELOPERS.md: never update yourself under it)."""
+    return os.environ.get('RECOMPLAUNCHER') == '1'
+
+
 def can_apply(root=None):
     """True in a release folder: its own Python and launcher beside VERSION, and no checkout around it. On Linux: run
-    from an AppImage whose folder can be written (appimage())."""
+    from an AppImage whose folder can be written (appimage()). Never under RecompLauncher."""
+    if under_recomplauncher():
+        return False
     if appimage():
         return True
     root = Path(root or net.ROOT)
@@ -344,6 +356,8 @@ def check(root=None, force=False, now=None):
     newer release. force skips the six-hour reuse and a rate limit's waiting time. 'kept': the folder runs the
     earlier version the player keeps (kept_version): nothing is asked and no update is offered; force lets it go."""
     current = net.local_version(root)
+    if under_recomplauncher():   # nothing asked, nothing cached for the game's notice
+        return result({}, current, 'unknown', 'recomplauncher', root=root)
     now = int(time.time() if now is None else now)
     cache = load_cache()
     chan = channel(root)

@@ -605,6 +605,37 @@ void *romfs_read_whole(const char *rel, size_t *n, const char *keeps) {
     return read_served(rel, &base, n, keeps);
 }
 
+// Bytes [at, at + n) of RomFS file rel as the game reads it (an overlay that replaces it first) into buf, for host
+// readers of files too big to hold whole (oot_game_art.c streams the common texture archive); *total: the file's size.
+// 1 when all n bytes came (n may be 0 to learn the size). Any thread, as romfs_read_whole.
+int romfs_read_part(const char *rel, uint64_t at, void *buf, uint64_t n, uint64_t *total) {
+    uint64_t i = lower(rel);
+    if (i >= file_count || strcmp(entry_name(entry(i)), rel)) return 0;
+    Overlay *base = NULL;
+    for (size_t k = 0; k < noverlay; k++)
+        if (overlays[k].index == i) base = &overlays[k];
+    Entry e = entry(i);
+    uint64_t size = base ? base->size : e.size;
+    *total = size;
+    if (at > size || n > size - at || n > UINT32_MAX) return 0;
+    if (!n) return 1;
+    if (base) {
+        PlatFile *f = open_read(base->path);
+        int ok = f && read_at(f, buf, (uint32_t)n, at) == (int64_t)n;
+        if (f) plat_file_close(f);
+        return ok;
+    }
+    if (nup_mode && nup_compressed(i)) {
+        nup_acquire(i);
+        const uint8_t *p = nup_inflated(image, i, e.offset, e.size);
+        if (p) memcpy(buf, p + at, (size_t)n);
+        nup_release(i);
+        return p != NULL;
+    }
+    return read_at(image, buf, (uint32_t)n, e.offset + at) == (int64_t)n;
+}
+
+static int serve_quiet;   // serve_generated logs nothing per file (voice_overlays: hundreds of them)
 // Serves out[0..out_n) (malloc'd, freed here) in place of RomFS file `rel` and of an overlay that replaces it (base):
 // written to <profile>/<sub>/<file name of rel>. `what` names the change in the log. 0 when it cannot be written.
 static int serve_generated(const char *rel, Overlay *base, void *out, size_t out_n, const char *sub, const char *what,
@@ -617,9 +648,11 @@ static int serve_generated(const char *rel, Overlay *base, void *out, size_t out
     // A file that already holds these bytes stays as it is: the entry step's texture walk (--scan-textures, a child
     // process) makes the same tables at its start, and a rewrite changed the file under the game, which
     // checks each overlay's identity at every open (FATAL "missing or changed since the start check").
+    // out NULL: the file written at an earlier start is served as it is (voice_overlays), out_n its size
     uint64_t have_n = 0;
-    uint8_t *have = plat_file_size(file) == (int64_t)out_n ? plat_file_read(file, &have_n) : NULL;
-    int ok = have && have_n == out_n && !memcmp(have, out, out_n) ? 1 : plat_file_write(file, out, out_n);
+    uint8_t *have = out && plat_file_size(file) == (int64_t)out_n ? plat_file_read(file, &have_n) : NULL;
+    int ok = !out ? plat_file_size(file) == (int64_t)out_n
+                  : have && have_n == out_n && !memcmp(have, out, out_n) ? 1 : plat_file_write(file, out, out_n);
     free(have);
     free(out);
     PlatFile *r = ok ? open_read(file) : NULL;
@@ -646,7 +679,8 @@ static int serve_generated(const char *rel, Overlay *base, void *out, size_t out
         need(name != NULL, "overlay path copy");
         overlays[noverlay++] = (Overlay){lower(rel), out_n, copy, name, id};
     }
-    rt_log("RomFS overlay: %s (%zu bytes, %s) replaces %s", file, out_n, what, base ? "the mod's file" : "the original");
+    if (!serve_quiet)
+        rt_log("RomFS overlay: %s (%zu bytes, %s) replaces %s", file, out_n, what, base ? "the mod's file" : "the original");
     return 1;
 }
 
@@ -702,10 +736,23 @@ static Restbl *restbl_unpack(const void *z, size_t n) {
 // version merged in (an entry larger than the game's wins), the entries a mod's table for another version gives for
 // that mod's files, and each served mod file's entry raised to what its size needs (restbl_grow for a file the game
 // has, restbl_estimate for an added one). Never lowers the game's entries.
+// Entries to raise besides the mods' (voice_overlays: a voice archive served as a larger one of another language).
+static struct { char *key; uint32_t size; } *xraise;
+static size_t nxraise, xraise_cap;
+static void xraise_add(const char *key, uint32_t size) {
+    if (nxraise == xraise_cap) {
+        xraise_cap = xraise_cap ? xraise_cap * 2 : 64;
+        xraise = realloc(xraise, xraise_cap * sizeof *xraise);
+        need(xraise != NULL, "size table raises");
+    }
+    xraise[nxraise].key = strdup(key), xraise[nxraise].size = size;
+    need(xraise[nxraise++].key != NULL, "size table raise");
+}
+
 static void restbl_overlay(void) {
     int player = 0;
     for (size_t k = 0; k < noverlay; k++) player |= overlays[k].mod || overlays[k].prio == 1;
-    if (!player || !restbl_rel[0]) return;
+    if ((!player && !nxraise) || !restbl_rel[0]) return;
     static const char keeps[] = "mod files that grew may fail to load";
     double t0 = now_s();
     uint64_t gi = lower(restbl_rel);
@@ -768,6 +815,10 @@ static void restbl_overlay(void) {
         }
         raised += want && restbl_raise(out, key, want);
     }
+    int vraised = 0;
+    for (size_t x = 0; x < nxraise; x++) vraised += restbl_raise(out, xraise[x].key, xraise[x].size);
+    if (nxraise) rt_log("RomFS: resource size table: %d entries raised for the voice archives of another language", vraised);
+    raised += vraised;
     restbl_free(base);
     if (!merged && !raised && !served) {
         restbl_free(out);
@@ -834,6 +885,151 @@ static void camera_overlay(void) {
 }
 
 #ifdef GAME_OOT
+// With voice_lang: every voice archive of another language (Voice/Resource/<code>_*.bars.zs, the companion's
+// Sound/Resource/NV_<code>_*.bars.zs) served as the chosen language's twin with its entries renamed to that language
+// (voice_lang.c voice_lang_bars_rename: the game finds an entry by the CRC-32 of its name, which carries the language),
+// written to <profile>/voice/. voice_lang_path then leaves archives to their overlays and serves only the streams by
+// path. A twin larger than the slot the resource size table gives the file it replaces gets that file's entry raised
+// to the twin's (restbl_overlay; 340 of the 968 for Japanese). <profile>/voice/manifest.txt names what was made for
+// which RomFS and language: a later start with the same serves those files without making them again (3.8 s the first
+// time, 0.3 s after, on a 9700X).
+#define VOICE_BUILD 2   // this builder's form: a change of what voice_lang_bars_rename writes makes the files again
+// name's twin in the chosen language, else in its fallback (fr-CA: EUfr), that the RomFS has; NULL for none
+static const char *voice_twin_in_romfs(const char *name, char *twin, size_t n) {
+    for (int k = 0; k < 2; k++) {
+        const char *t = k ? voice_lang_twin_fallback(name, twin, n) : voice_lang_twin(name, twin, n);
+        uint64_t ti = t ? lower(t) : file_count;
+        if (ti < file_count && !strcmp(entry_name(entry(ti)), t)) return t;
+    }
+    return NULL;
+}
+static void voice_overlays(void) {
+    const char *want = voice_lang_code();
+    if (!want) return;
+    static const char keeps[] = "those voices keep the game's language";
+    double t0 = now_s();
+    Overlay *dic_base;
+    size_t dn = 0;
+    void *dic = read_served("Pack/ZsDic.pack.zs", &dic_base, &dn, keeps);
+    Restbl *table = NULL;
+    if (restbl_rel[0]) {
+        uint64_t gi = lower(restbl_rel);
+        Entry ge = entry(gi);
+        void *gz = ge.size < (64u << 20) ? malloc((size_t)ge.size) : NULL;
+        if (gz && game_read(gi, ge, gz, ge.size)) table = restbl_unpack(gz, (size_t)ge.size);
+        free(gz);
+    }
+    int served = 0, raised = 0, failed = 0, cached = 0;
+    // the manifest's key: the builder, the language and every twin's name and size in the RomFS this start serves
+    uint64_t key = 1469598103934665603ull;
+    for (uint64_t i = 0; dic && i < file_count; i++) {
+        const char *name = entry_name(entry(i));
+        size_t len = strlen(name);
+        char twin[4096];
+        if (len < 9 || strcmp(name + len - 8, ".bars.zs") || !voice_twin_in_romfs(name, twin, sizeof twin)) continue;
+        uint64_t ti = lower(twin);
+        uint64_t size = ti < file_count && !strcmp(entry_name(entry(ti)), twin) ? entry(ti).size : 0;
+        for (const char *s = name; *s; s++) key = (key ^ (uint8_t)*s) * 1099511628211ull;
+        key = (key ^ size) * 1099511628211ull;
+    }
+    key = (key ^ (VOICE_BUILD * 131 + (uint8_t)want[0] * 7 + (uint8_t)want[1])) * 1099511628211ull;
+    char mpath[2200];
+    need(snprintf(mpath, sizeof mpath, "%s/voice/manifest.txt", rt_config()->profile) < (int)sizeof mpath, "voice manifest path");
+    uint64_t mn = 0;
+    char *man = dic ? (char *)plat_file_read(mpath, &mn) : NULL;
+    char head[64];
+    snprintf(head, sizeof head, "rekarina voice %s %016llx\n", want, (unsigned long long)key);
+    serve_quiet = 1;
+    if (man && mn > strlen(head) && !memcmp(man, head, strlen(head))) {   // made at an earlier start: served as they are
+        man = realloc(man, mn + 1);
+        man[mn] = 0;
+        for (char *line = man + strlen(head), *next; line && *line; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            char name[4096];
+            unsigned long long size = 0;
+            unsigned raise = 0;
+            if (sscanf(line, "%4095[^\t]\t%llu\t%u", name, &size, &raise) != 3) continue;
+            uint64_t i = lower(name);
+            if (i >= file_count || strcmp(entry_name(entry(i)), name)) continue;
+            Overlay *base = NULL;
+            for (size_t k = 0; k < noverlay; k++)
+                if (overlays[k].index == i) base = &overlays[k];
+            if (!serve_generated(name, base, NULL, (size_t)size, "voice", "voice_lang", keeps)) {
+                failed++;
+                continue;
+            }
+            served++, cached++;
+            if (raise) {
+                char rk[4200];
+                xraise_add(restbl_key(name, rk, sizeof rk), raise), raised++;
+            }
+        }
+        free(man);
+        man = NULL;
+    } else {
+        free(man);
+        FILE *mf = NULL;
+        char tmp[2300];
+        snprintf(tmp, sizeof tmp, "%s.tmp", mpath);
+        for (uint64_t i = 0; dic && i < file_count; i++) {
+            const char *name = entry_name(entry(i));
+            size_t len = strlen(name);
+            if (len < 9 || strcmp(name + len - 8, ".bars.zs") ||
+                (strncmp(name, "Voice/Resource/", 15) && strncmp(name, "Sound/Resource/NV_", 18)))
+                continue;
+            char twin[4096];
+            if (!voice_twin_in_romfs(name, twin, sizeof twin)) continue;
+            const char *leaf = strrchr(name, '/') + 1;
+            char code[5];
+            memcpy(code, leaf + (!strncmp(leaf, "NV_", 3) ? 3 : 0), 4), code[4] = 0;
+            uint32_t raise = 0;
+            if (table) {   // the twin's slot against the replaced file's
+                char k1[4200], k2[4200];
+                uint32_t s1, s2;
+                if (restbl_get(table, restbl_key(name, k1, sizeof k1), &s1) &&
+                    restbl_get(table, restbl_key(twin, k2, sizeof k2), &s2) && s2 > s1)
+                    raise = s2;
+            }
+            Overlay *tb, *ob, *base = NULL;
+            size_t n = 0, on = 0;
+            void *in = read_served(twin, &tb, &n, keeps), *orig = in ? read_served(name, &ob, &on, keeps) : NULL, *out = NULL;
+            size_t out_n = 0;
+            int r = in ? voice_lang_bars_build(in, n, orig, on, dic, dn, code, &out, &out_n) : -1;
+            free(in);
+            free(orig);
+            if (r <= 0) {
+                free(out);
+                failed += r < 0;
+                continue;
+            }
+            for (size_t k = 0; k < noverlay; k++)
+                if (overlays[k].index == i) base = &overlays[k];
+            size_t made = out_n;
+            if (!serve_generated(name, base, out, out_n, "voice", "voice_lang", keeps)) {
+                failed++;
+                continue;
+            }
+            served++;
+            if (raise) {
+                char rk[4200];
+                xraise_add(restbl_key(name, rk, sizeof rk), raise), raised++;
+            }
+            if (!mf && (mf = fopen(tmp, "wb"))) fputs(head, mf);
+            if (mf) fprintf(mf, "%s\t%llu\t%u\n", name, (unsigned long long)made, raise);
+        }
+        if (mf && !fclose(mf) && !failed) plat_file_replace(tmp, mpath);
+        else if (mf) remove(tmp);
+    }
+    serve_quiet = 0;
+    free(dic);
+    restbl_free(table);
+    if (served) voice_lang_bars_served();
+    rt_log("voice: %d voice archives of other languages served as the %s ones with their entries renamed (%s, %.2f s; %d "
+           "size table entries raised, %d that could not be made)", served, want, cached ? "made at an earlier start" : "made now",
+           now_s() - t0, raised, failed);
+}
+
 // A mod's Bootup pack with the port's scene scale (scene_pack.c): served from <profile>/mods/ in place of the mod's
 // own, which overlay_contest let win over the port's. The port's own pack, or none, is left as it is.
 #define BOOTUP "Pack/Bootup.Nin_Ounce_NVN2.pack.zs"
@@ -2290,6 +2486,7 @@ static void overlay_init(void) {
     heapdef_overlay();
 #ifdef GAME_OOT
     scene_overlay();
+    voice_overlays();
 #endif
     // A mod's resource size table is merged with the game's and the port's (restbl_overlay), for both games: served
     // as it came, a mod's table built from the game's own gave the port's larger button font (romfs-patches
@@ -2541,6 +2738,7 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     char vbuf[4096];   // a voice file in the voice language's place (voice_lang.c), when that language has it
     const char *v = voice_lang_path(p, vbuf, sizeof vbuf);
     uint64_t vi = v ? file_index(v) : UINT64_MAX;
+    if (vi == UINT64_MAX && (v = voice_lang_path_fallback(p, vbuf, sizeof vbuf))) vi = file_index(v);   // fr-CA: EUfr
     if (vi != UINT64_MAX) {
         static int told;
         if (__atomic_fetch_add(&told, 1, __ATOMIC_RELAXED) < 3) rt_log("voice: %s served as %s", p, v);
@@ -2685,9 +2883,10 @@ uint32_t romfs_entry_type(int *out, const char *path) {
     char rel[4096];
     const char *p = romfs_path_relative(mount_of(path), path, rel, sizeof rel);
     if (!p) return FS_R_PATH_NOT_FOUND;
-    char vbuf[4096];
-    const char *v = voice_lang_path(p, vbuf, sizeof vbuf);
-    if (file_index(p) != UINT64_MAX || (v && file_index(v) != UINT64_MAX)) {   // as romfs_open serves it
+    char vbuf[4096], fbuf[4096];
+    const char *v = voice_lang_path(p, vbuf, sizeof vbuf), *fb = voice_lang_path_fallback(p, fbuf, sizeof fbuf);
+    if (file_index(p) != UINT64_MAX || (v && file_index(v) != UINT64_MAX) ||
+        (fb && file_index(fb) != UINT64_MAX)) {   // as romfs_open serves it
         *out = FS_ENTRY_FILE;
         return 0;
     }

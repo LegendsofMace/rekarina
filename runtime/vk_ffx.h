@@ -32,5 +32,8 @@ ffxReturnCode_t vk_ffx_destroy(ffxContext *ctx);
 ffxReturnCode_t vk_ffx_configure(ffxContext *ctx, const ffxConfigureDescHeader *desc);
 ffxReturnCode_t vk_ffx_query(ffxContext *ctx, ffxQueryDescHeader *desc);
 ffxReturnCode_t vk_ffx_dispatch(ffxContext *ctx, const ffxDispatchDescHeader *desc);
+// The versions the library lists on this device for a context of create_type, into list ("3.1.5, 4.0.0"); the id of
+// the first whose name starts with want (a generation "3", or a full name), 0 for none or an empty want.
+uint64_t vk_ffx_version_pick(uint64_t create_type, const char *want, char *list, size_t list_n);
 }
 #endif

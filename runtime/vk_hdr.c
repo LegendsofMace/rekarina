@@ -425,7 +425,10 @@ void vk_hdr_draw(VkExec *ex, const VkPipeInfo *info) {
 }
 
 void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *format) {
-    if (!vk_hdr_wanted()) return;
+    // Only while the swapchain is HDR10: with hdr = 1 on a display that offers no HDR10 format the picture stays SDR
+    // and the window texture is presented as it is, so nothing needs its draws noted (an RX 9070 XT under Linux had
+    // the tracking, and with it no chunked recording, for nothing: 2.0.5)
+    if (!vk_hdr_wanted() || !vk_hdr_active()) return;
     vk_hdr_track = 1;
     plat_mutex_lock(&rec_lock);
     int r = -1;
@@ -437,6 +440,15 @@ void vk_hdr_present_source(const VkTexImage *win, VkImage *image, VkFormat *form
     plat_mutex_unlock(&rec_lock);
     static int logged;
     if (!logged && *image != win->image) logged = 1, rt_log("hdr: the present reads the game's float picture");
+}
+
+// A presented window texture (vk_hdr_draw's records): the one pass whose draws must stay in order for the note of
+// the last copy into it, so vk_exec.c par_try records that pass alone and the frame's other passes in chunks.
+int vk_hdr_is_window(VkImage image) {
+    if (!vk_hdr_track || !image) return 0;
+    for (int i = 0; i < 4; i++)
+        if (__atomic_load_n(&recs[i].win, __ATOMIC_RELAXED) == image) return 1;
+    return 0;
 }
 
 void vk_hdr_image_gone(VkImage image) {   // a texture image went away: forget it as window or source

@@ -163,6 +163,13 @@ void update_note_start(void) {
         rt_log("update: the check is off (UPDATE_CHECK=0)");
         return;
     }
+    // RecompLauncher installed this game and delivers its updates (it sets RECOMPLAUNCHER=1 for what it starts): no
+    // check here, and no update.json written outside the game's folder (RecompLauncher's docs/DEVELOPERS.md).
+    char rl[8];
+    if (plat_getenv("RECOMPLAUNCHER", rl, sizeof rl) && !strcmp(rl, "1")) {
+        rt_log("update: RecompLauncher delivers the updates (RECOMPLAUNCHER=1): no check here");
+        return;
+    }
     // once a run: at start, or when the menu switches the check on later (ui/menu.cpp tab_menu)
     static _Atomic int started;
     if (atomic_exchange(&started, 1)) return;
