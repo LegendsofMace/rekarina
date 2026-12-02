@@ -3185,13 +3185,16 @@ static int bloom_guest_index(uint32_t serial, uint32_t level, uint32_t layer) {
     return -1;
 }
 
-VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle) {
+static VkImageView prebloom_view(const VkExec *execution, uint64_t handle, VkExtent2D *extent) {
     if (!scene_prebloom() || !handle) return VK_NULL_HANDLE;
     const int dof = (execution->draw_role & DRAW_ROLE_DOF) != 0;
     if (execution->draw_role == VK_BLOOM_EXTRACT || execution->draw_role == VK_BLOOM_TONEMAP ||
         (execution->draw_role & DRAW_ROLE_DOF)) {
-        if (prebloom_source(handle))
+        if (prebloom_source(handle)) {
+            if (extent) *extent = D.scene.dof_next == 4 ?
+                (VkExtent2D){D.last->dof_color.width, D.last->dof_color.height} : (VkExtent2D){D.last->ow, D.last->oh};
             return D.scene.dof_next == 4 ? D.last->dof_color.view : D.last->out_view;
+        }
     }
     view_t view = {0};
     int explicit_view = 0;
@@ -3221,7 +3224,30 @@ VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle) {
     }
     for (unsigned attachment = 0; attachment < execution->pass_ncolor; ++attachment)
         if (execution->color[attachment].image == target->image) return VK_NULL_HANDLE;
+    if (extent) *extent = (VkExtent2D){target->width, target->height};
     return target->view;
+}
+
+VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle) {
+    return prebloom_view(execution, handle, NULL);
+}
+
+VkExtent2D vk_dlaa_bloom_resized_source(const VkExec *ex, uint64_t handle) {
+    VkExtent2D extent = {0};
+    if (!handle || !vk_dlaa_prebloom_active()) return extent;
+    vk_texture_lock();
+    if (prebloom_view(ex, handle, &extent)) {
+        view_t view = {0};
+        int has_view = 0;
+        const VkTexImage *guest = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &has_view);
+        const unsigned level = has_view && view.set_levels ? view.base_level : 0;
+        const uint32_t width = guest && level < 32 ? guest->width >> level : 0;
+        const uint32_t height = guest && level < 32 ? guest->height >> level : 0;
+        if (!guest || level >= 32 || (extent.width == (width ? width : 1) && extent.height == (height ? height : 1)))
+            extent = (VkExtent2D){0};
+    }
+    vk_texture_unlock();
+    return extent;
 }
 
 int vk_dlaa_scene_sample(const VkExec *execution, unsigned role, uint64_t handle) {

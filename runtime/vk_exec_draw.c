@@ -3259,11 +3259,15 @@ static void pipe_prep(VkPipeInfo *info) {
     info->prep = 1;
 }
 
-static void bind_resources_(VkExec *ex, const VkPipeInfo *info);
-static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
+static void bind_resources_(VkExec *ex, const VkPipeInfo *info, VkDescriptorBufferInfo bloom_taps);
+static void bind_resources_with_bloom_taps(VkExec *ex, const VkPipeInfo *info, VkDescriptorBufferInfo bloom_taps) {
     uint64_t t = sec_begin();
-    bind_resources_(ex, info);
+    bind_resources_(ex, info, bloom_taps);
     sec_end(info->bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? SEC_BIND_CS : SEC_BIND_RES, t);   // BIND_CS: dispatches
+}
+
+static void bind_resources(VkExec *ex, const VkPipeInfo *info) {
+    bind_resources_with_bloom_taps(ex, info, (VkDescriptorBufferInfo){0});
 }
 
 static int tex_hold_short(void) {   // REKARINA_TEX_HOLD: binding (the default since 2026-11-17) or draw (as before)
@@ -3272,14 +3276,15 @@ static int tex_hold_short(void) {   // REKARINA_TEX_HOLD: binding (the default s
     return on;
 }
 
-static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
+static void bind_resources_(VkExec *ex, const VkPipeInfo *info, VkDescriptorBufferInfo bloom_taps) {
     static _Thread_local VkWriteDescriptorSet w[MAX_BINDINGS];
     static _Thread_local VkDescSlot d[MAX_DESC];
     static _Thread_local VkBufferView bv[MAX_DESC];
     if (info->n_bindings > MAX_BINDINGS) rt_fatal("vk: %u descriptor bindings exceed the replay's %d", info->n_bindings, MAX_BINDINGS);
     bind_stats(info);
     int gfx = info->bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS;
-    int skip = gfx ? bind_skip_on() : 0, same = 0, was_valid = B.res_valid;
+    if (bloom_taps.buffer) B.res_valid = 0;
+    int skip = gfx && !bloom_taps.buffer ? bind_skip_on() : 0, same = 0, was_valid = B.res_valid;
     if (skip) {
         same = bind_sig(ex, info);
         if (same && was_valid && skip == 1) {
@@ -3330,6 +3335,10 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
         } else if (b->kind == GFX_RES_UBO) {
             for (uint32_t k = 0; k < cnt; k++) {
                 int slot = b->slot + (int)k;
+                if (bloom_taps.buffer && st == NVN_STAGE_VS && slot == 3) {
+                    o[k].buffer = bloom_taps;
+                    continue;
+                }
                 if (!sc || (unsigned)st >= 6 || slot < 3 || slot - 3 >= 18) {
                     o[k].buffer = ubo_info(ex, st, slot);
                     continue;
@@ -3582,6 +3591,32 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
 }
 
 // ---- draws
+
+static VkDescriptorBufferInfo bloom_tap_ubo(VkExec *ex, const GfxShader *vs) {
+    const unsigned role = ex->draw_role;
+    if (!vs || (role != VK_BLOOM_EXTRACT && role != VK_BLOOM_PYRAMID)) return (VkDescriptorBufferInfo){0};
+    uint64_t words = 0, hash = 0xcbf29ce484222325ull;
+    const uint8_t *code = (const uint8_t *)gfx_shader_spirv(vs, &words);
+    for (uint64_t i = 0; code && i < words * 4; ++i) hash = (hash ^ code[i]) * 0x100000001b3ull;
+    const int extract = role == VK_BLOOM_EXTRACT && hash == 0x6da624d716a32696ull;
+    const int horizontal = role == VK_BLOOM_PYRAMID && hash == 0xadf0cbe770b495b5ull;
+    const int vertical = role == VK_BLOOM_PYRAMID && hash == 0x465ed98aa6a1ec17ull;
+    if (!extract && !horizontal && !vertical) return (VkDescriptorBufferInfo){0};
+    const VkExtent2D source = vk_dlaa_bloom_resized_source(ex, ex->tex[NVN_STAGE_FS][0]);
+    if (!source.width || !source.height) return (VkDescriptorBufferInfo){0};
+
+    // These exact vertex shaders read only the indicated components of c3. Leave the fragment bank untouched.
+    float c3[8][4] = {0};
+    if (extract) c3[4][2] = 1.0f / source.width, c3[4][3] = 1.0f / source.height;
+    if (horizontal) c3[7][0] = 1.0f / source.width;
+    if (vertical) c3[7][1] = 1.0f / source.height;
+    VkDescriptorBufferInfo taps = {.range = sizeof c3};
+    memcpy(scratch(ex, sizeof c3, &taps.buffer, &taps.offset), c3, sizeof c3);
+    if (vk_dlaa_pathlog())
+        rt_log("PATHLOG bloom %s taps use %ux%u source", extract ? "extract" : horizontal ? "horizontal" : "vertical",
+               source.width, source.height);
+    return taps;
+}
 
 static void bind_pipeline(VkExec *ex, VkPipelineBindPoint bp, VkPipeline p) {
     int k = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
@@ -4324,7 +4359,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     repeat_stats(ex, info);
     if (output && vk_interface_coverage_source(output->image))
         ex->interface_copy_source = output->image;
-    bind_resources(ex, info);
+    bind_resources_with_bloom_taps(ex, info, bloom_tap_ubo(ex, s.vs));
     if (fbl & ex->fb_dirty) feedback_barrier(ex);
     feedback_written(ex, &s);
     bind_vertex_buffers(ex);
