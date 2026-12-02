@@ -2037,7 +2037,18 @@ void vk_exec_par_join(void) {
     int why = par_why & 127, open = PAR.njobs - __atomic_load_n(&PAR.ndone, __ATOMIC_ACQUIRE);   // DEBUG-PARWHY
     par_why = 0;
     uint64_t s0 = sec_begin();
-    while (par_take_run()) PAR.lg_own++;   // chunks no thread had taken: the replay thread records them
+    int own = 0;
+    while (par_take_run()) PAR.lg_own++, own++;   // chunks no thread had taken: the replay thread records them
+    // What this thread keeps of the command buffer it records (vk_exec_draw.c B: the pipeline, vertex and index buffers,
+    // descriptor sets and pushes last bound) now describes the last chunk it recorded, not the replay's own command
+    // buffer: par_run starts each chunk from nothing and leaves the chunk's state behind. The replay's next draws took
+    // that for their own and left out binds their command buffer did not have, and drew with another object's index and
+    // vertex buffers: a GPU hang or a read of an unmapped address. With three replay threads (6 to 11 logical
+    // processors: up to 7 chunks for 2 chunk threads, so the replay thread records some itself) it lost the device at
+    // the same draw every time in the hall the dream scene opens (an RTX 5070 Ti on a Ryzen 9800X3D with SMT off, every
+    // visit; reproduced on a 9700X held to 8 logical processors, and on all 16 with REKARINA_REPLAY_THREADS=3; never
+    // with 1 or 4). Forgotten as at a new command buffer, so the next draw binds all it needs.
+    if (own) vk_exec_draw_new_cb();
     uint64_t s1 = s0 ? sec_clock() : 0;
     int n = PAR.njobs;
     // A chunk is recorded within a millisecond or so; one still out after PAR.join_spin pauses waits itself, mostly for a

@@ -42,9 +42,34 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.7">
-          <div class="head"><h2>Rekarina 2.0.7</h2><span class="meta">2 December 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.8">
+          <div class="head"><h2>Rekarina 2.0.8</h2><span class="meta">2 December 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.8: a crash fix for 6- to 11-thread CPUs and the Steam Deck</h3>
+            <p>Updating</p>
+            <ul>
+              <li>The launcher's home screen offers it; press "Update now", then "Restart". Your saves, settings and shader cache stay. From 2.0.7 only the runtime is built again (a few minutes).</li>
+              <li>Linux and Steam Deck: the launcher updates its AppImage itself.</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>The game could stop with a lost graphics device on PCs with 6 to 11 CPU threads (for example 8 cores with SMT off, or 4 cores with 8 threads) and on the Steam Deck. On those machines the frame's main thread sometimes records part of a frame's draws itself, and afterwards it took the state it had just set up there for its own, so a later draw ran with another object's data. In the hall that the dream scene opens it happened at every visit. Thanks Chachito for the save beside the bed that made it reproducible.</li>
+              <li>Intel Arc: closing the game while its first start still prepares graphics no longer crashes Intel's driver and loses the preparation (thanks Arcade). That first start can take several minutes on Arc cards; let it finish.</li>
+            </ul>
+            <p>Everything from 2.0.7 is in.</p>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.8/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.8/Rekarina-Setup-2.0.8-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.8/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.8</b><code>b794eeef67444f879a596f39b1c3403df35bb09f7deb34176e940ed37d029f6d</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.7">
+          <div class="head"><h2>Rekarina 2.0.7</h2><span class="meta">2 December 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.7: smoother arrivals, Linux and Steam Deck fixes, achievements</h3>
             <p>Updating</p>

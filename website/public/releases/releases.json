@@ -425,6 +425,29 @@
     }
    ],
    "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.8",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.8: a crash fix for 6- to 11-thread CPUs and the Steam Deck\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. From 2.0.7 only the runtime is built again (a few minutes).\n- Linux and Steam Deck: the launcher updates its AppImage itself.\n\nFixed\n- The game could stop with a lost graphics device on PCs with 6 to 11 CPU threads (for example 8 cores with SMT off, or 4 cores with 8 threads) and on the Steam Deck. On those machines the frame's main thread sometimes records part of a frame's draws itself, and afterwards it took the state it had just set up there for its own, so a later draw ran with another object's data. In the hall that the dream scene opens it happened at every visit. Thanks Chachito for the save beside the bed that made it reproducible.\n- Intel Arc: closing the game while its first start still prepares graphics no longer crashes Intel's driver and loses the preparation (thanks Arcade). That first start can take several minutes on Arc cards; let it finish.\n\nEverything from 2.0.7 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158193122,
+     "sha256": "b794eeef67444f879a596f39b1c3403df35bb09f7deb34176e940ed37d029f6d"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.8-windows.zip",
+     "size": 157744306,
+     "sha256": "fa0fb8e29bc1b586a6793b7bf50dd42e380443ba061a7c9e4c52c31eb217d90a"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 178,
+     "sha256": "1a0a26ac13dff0281eb94dab377d2dd88ceb27af34b74f1b631866751ed8fbc7"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
   }
  ]
 }

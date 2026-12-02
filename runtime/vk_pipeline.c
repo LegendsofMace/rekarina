@@ -5998,6 +5998,18 @@ void vk_pipeline_save(void) {
     }
     gfx_shader_record_flush(1);
     if (!P.ready || !P.cache || !P.cache_path[0] || P.cache_unloaded) return;
+    // Intel Arc (an A580, driver 101.9175, 2.0.6): closing the window while the start's entry step still built pipelines
+    // into this cache crashed inside vkGetPipelineCacheData (igvk64.dll, a read at 0x190), at every close. A few of the
+    // game's pipelines take that driver over a minute each, so the step's black screen looked stuck and the player
+    // closed it, and the crash lost what the step had built. Under Intel's driver the copy waits for the step: the file
+    // keeps what it had, and the next save (an autosave in play, or the exit after the step) writes the step's builds.
+    if (hw_pol.intel && __atomic_load_n(&K.pw, __ATOMIC_ACQUIRE)) {
+        static int said;
+        if (!said++)
+            rt_log("vk_pipeline: the pipeline cache is not copied while the entry step builds (Intel's driver crashed "
+                   "copying it then)");
+        return;
+    }
     // Not under P.lock: the driver synchronises P.cache, and holding P.lock through the copy and the file write (about
     // 60 ms on the 1.4.3 fight) stopped every pipeline lookup of the replay, a freeze at each 20 s autosave.
     plat_mutex_lock(&save_lock);

@@ -1,29 +1,29 @@
 {
- "tag_name": "v2.0.7",
- "name": "Rekarina 2.0.7",
+ "tag_name": "v2.0.8",
+ "name": "Rekarina 2.0.8",
  "html_url": "https://rekarina.dev/",
- "body": "## Rekarina 2.0.7: smoother arrivals, Linux and Steam Deck fixes, achievements\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. From 2.0.6 only the runtime is built again (a few minutes).\n- Linux and Steam Deck: the launcher updates its AppImage itself.\n\nNew\n- Achievements in the game's own look: medals for the game's own counters and the hall of defeated foes, read live while you play, with toasts and the game's own sounds. Each has a switch in the Menu tab. Counter values from the Boomerang Tracker project (thanks luciethefool). Esc on the achievements screen takes you back to the tab you came from (thanks oké).\n- Rekarina can be set up and updated through RecompLauncher.\n\nSmoother\n- Entering a new place: the game's textures for it now load behind the loading screen instead of in the first frames you see, also when video memory is tight. On my PC 2.75 slow frames per arrival instead of 6.5 (thanks Sean for the logs).\n- The first seconds after loading a save are smoother: the graphics card stops copying its own results back after about a second instead of four.\n- Fewer slow frames at the same average: the thread that builds each frame stopped doing several costly things it didn't need. Against 2.0.6 on my PC, the slowest 1 % of frames went from 61 to 67 fps.\n- CPUs with 12 to 23 threads prepare frames on 4 helper threads instead of 6: steadier frame times on 6- and 8-core CPUs.\n- No more freeze after closing the log of a talk (thanks Mewthree), and no dark frame when the item picker closes (thanks MozkoMor).\n- 530 more graphics pipelines are prepared at startup, so those effects no longer hitch the first time (thanks story_arts).\n\nLinux and Steam Deck\n- Shaded walls no longer turn black after a while when video memory runs full (thanks gallongg, bopol and Koe).\n- The Deck's memory no longer runs full and takes the Deck down (thanks Koe and GavlanWantSoul).\n- Some of the game's helper threads never started on Linux; they do now, which also ends compute pipelines being built inside frames.\n- Linux thought memory was short on almost every PC and threw away textures it needed again (thanks MozkoMor, oké and h2o).\n- Busy places no longer stutter on handhelds from a memory-watching shortcut (thanks Sean). The Steam Deck's GPU clock is left to the driver again (gpu_clock = 1 holds it).\n- FSR 4 runs when a Linux build of AMD's upscaler library is beside the game (thanks gallongg). The Linux launcher's pages no longer overlap with desktop scaling (thanks bopol and oké).\n\nAlso\n- Voices in another language than the text's speak again (thanks Koe).\n- Texture quality Half and Quarter make new textures' images ahead on worker threads, like Full does (thanks Koe).\n- NVIDIA cards with 4 GB of video memory: DLSS frame generation stays off and the menu says why; it crashed the game there (thanks SuperPieMan).\n- HDR no longer slows frame preparation on displays that stay SDR.\n- The pause screen's button pictures follow a switch between keyboard and controller at once. Right mouse holds the ocarina's song list open again (thanks xe.nei). A PlayStation controller's touchpad opens the menu (thanks SockFolderFan).\n- If the PC goes down while the Settings menu reads the graphics card's sensors, the next start reads them without the card maker's library (thanks JGalaxy). An update blocked by files in use names the program holding them (thanks beast911).\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+ "body": "## Rekarina 2.0.8: a crash fix for 6- to 11-thread CPUs and the Steam Deck\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. From 2.0.7 only the runtime is built again (a few minutes).\n- Linux and Steam Deck: the launcher updates its AppImage itself.\n\nFixed\n- The game could stop with a lost graphics device on PCs with 6 to 11 CPU threads (for example 8 cores with SMT off, or 4 cores with 8 threads) and on the Steam Deck. On those machines the frame's main thread sometimes records part of a frame's draws itself, and afterwards it took the state it had just set up there for its own, so a later draw ran with another object's data. In the hall that the dream scene opens it happened at every visit. Thanks Chachito for the save beside the bed that made it reproducible.\n- Intel Arc: closing the game while its first start still prepares graphics no longer crashes Intel's driver and loses the preparation (thanks Arcade). That first start can take several minutes on Arc cards; let it finish.\n\nEverything from 2.0.7 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
  "assets": [
   {
-   "name": "Rekarina-Setup-2.0.7-windows.zip",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.7/Rekarina-Setup-2.0.7-windows.zip",
-   "size": 157743565,
-   "digest": "sha256:6ba4ebcb04a58f1a321d371ce0ec62ffb7dd4e14a3bec82ac405e3776912a169"
+   "name": "Rekarina-Setup-2.0.8-windows.zip",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/Rekarina-Setup-2.0.8-windows.zip",
+   "size": 157744306,
+   "digest": "sha256:fa0fb8e29bc1b586a6793b7bf50dd42e380443ba061a7c9e4c52c31eb217d90a"
   },
   {
    "name": "Rekarina.exe",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.7/Rekarina.exe",
-   "size": 158192381,
-   "digest": "sha256:ebfb1d8828e7520a0f8880b10eb014adb44dc97b713039596dabe06cb4a898fc"
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/Rekarina.exe",
+   "size": 158193122,
+   "digest": "sha256:b794eeef67444f879a596f39b1c3403df35bb09f7deb34176e940ed37d029f6d"
   },
   {
    "name": "SHA256SUMS",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.7/SHA256SUMS",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/SHA256SUMS",
    "size": 178
   },
   {
    "name": "SHA256SUMS.sig",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.7/SHA256SUMS.sig",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/SHA256SUMS.sig",
    "size": 129
   }
  ]
