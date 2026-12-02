@@ -368,10 +368,10 @@ With `REKARINA_DLSS_PREBLOOM=1` (the default) on OoT 1.1.1, a successful early D
 bloom composite a private output-sized attachment. The checked guest draw and helper calls record
 pyramid levels for replay. Replacement extents are shifts of the reconstruction extent; replay
 does not infer a level from the guest image size. Untagged draws retain their guest targets.
-Replay gives each replacement an output-sized viewport and scissor. When an extraction or blur source changes size,
-the checked bloom vertex shaders
-use the reciprocal width and height of the sampled replacement, not the guest tap spacing. This leaves same-size
-sources, fragment constants and sampler mip bias unchanged. The private tone-map target
+Replay gives each replacement an output-sized viewport and scissor. Guest CPU draw sites identify extraction and
+each blur direction. If descriptor binding substitutes a differently sized source, replay uses that source's
+reciprocal dimensions for the corresponding vertex taps. Same-size sources, fragment constants and sampler mip bias
+are unchanged. The private tone-map target
 matches the guest tone-map format: R11G11B10F in Native HDR or RGBA16F in RenoDX HDR. The guest AA
 passes still run against the render-size fallback. Replay matches the blend and reconstruction CPU
 call sites and checks that reconstruction reads the recorded blend output, whether packed RGB9E5

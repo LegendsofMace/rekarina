@@ -188,6 +188,7 @@ typedef struct { int32_t face, value_mask, mask, ref, which; } p_stencil;  // wh
 typedef struct { float factor, units, clamp; } p_poly_offset;
 enum {
     VK_BLOOM_EXTRACT = 1, VK_BLOOM_AUXILIARY, VK_BLOOM_TONEMAP, VK_BLOOM_PYRAMID,
+    VK_BLOOM_BLUR_X, VK_BLOOM_BLUR_Y,
     VK_BLOOM_ROLE_MASK = 7, VK_BLOOM_LEVEL_SHIFT = 3,
     DRAW_ROLE_INTERFACE = 1u << 8,
     DRAW_ROLE_SCENE_COMPOSITE = 1u << 9,

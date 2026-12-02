@@ -3159,18 +3159,22 @@ static void hudless_at_pass(VkExec *ex) {
     hudless_log();
 }
 
-static int prebloom_source(uint64_t handle) {
-    if (!handle || !D.scene.color.img) return 0;
-    view_t view = {0};
-    int explicit_view = 0;
-    const VkTexImage *texture = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &explicit_view);
-    if (texture != D.scene.color.img || texture->image != D.scene.color.image) return 0;
+static int prebloom_source_matches(const VkTexImage *texture, view_t view, int explicit_view) {
+    if (!texture || texture != D.scene.color.img || texture->image != D.scene.color.image) return 0;
     if (explicit_view && view.set_format) {
         TexVkFormat format;
         if (!tex_vk_format(view.format, &format) || format.vk != D.scene.color.format) return 0;
     }
     return D.scene.color.level == (explicit_view && view.set_levels ? view.base_level : 0) &&
            D.scene.color.base_layer == (explicit_view && view.set_layers ? view.min_layer : 0);
+}
+
+static int prebloom_source(uint64_t handle) {
+    if (!handle || !D.scene.color.img) return 0;
+    view_t view = {0};
+    int explicit_view = 0;
+    const VkTexImage *texture = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &explicit_view);
+    return prebloom_source_matches(texture, view, explicit_view);
 }
 
 int vk_dlaa_prebloom_active(void) {
@@ -3185,21 +3189,31 @@ static int bloom_guest_index(uint32_t serial, uint32_t level, uint32_t layer) {
     return -1;
 }
 
-static VkImageView prebloom_view(const VkExec *execution, uint64_t handle, VkExtent2D *extent) {
+static void bloom_resized_extent(VkExtent2D *resized, const VkTexImage *texture, unsigned level,
+                                 uint32_t width, uint32_t height) {
+    if (!resized || level >= 32) return;
+    const uint32_t w = texture->width >> level, h = texture->height >> level;
+    if (width != (w ? w : 1) || height != (h ? h : 1)) *resized = (VkExtent2D){width, height};
+}
+
+VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle, VkExtent2D *resized) {
     if (!scene_prebloom() || !handle) return VK_NULL_HANDLE;
     const int dof = (execution->draw_role & DRAW_ROLE_DOF) != 0;
-    if (execution->draw_role == VK_BLOOM_EXTRACT || execution->draw_role == VK_BLOOM_TONEMAP ||
-        (execution->draw_role & DRAW_ROLE_DOF)) {
-        if (prebloom_source(handle)) {
-            if (extent) *extent = D.scene.dof_next == 4 ?
-                (VkExtent2D){D.last->dof_color.width, D.last->dof_color.height} : (VkExtent2D){D.last->ow, D.last->oh};
-            return D.scene.dof_next == 4 ? D.last->dof_color.view : D.last->out_view;
-        }
-    }
     view_t view = {0};
     int explicit_view = 0;
     const VkTexImage *texture = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &explicit_view);
-    if (!texture || (texture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(dof && texture->format == VK_FORMAT_R8_UNORM)) ||
+    if (!texture) return VK_NULL_HANDLE;
+    const unsigned level = explicit_view && view.set_levels ? view.base_level : 0;
+    if (execution->draw_role == VK_BLOOM_EXTRACT || execution->draw_role == VK_BLOOM_TONEMAP ||
+        (execution->draw_role & DRAW_ROLE_DOF)) {
+        if (prebloom_source_matches(texture, view, explicit_view)) {
+            if (D.scene.dof_next == 4)
+                bloom_resized_extent(resized, texture, level, D.last->dof_color.width, D.last->dof_color.height);
+            else bloom_resized_extent(resized, texture, level, D.last->ow, D.last->oh);
+            return D.scene.dof_next == 4 ? D.last->dof_color.view : D.last->out_view;
+        }
+    }
+    if ((texture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(dof && texture->format == VK_FORMAT_R8_UNORM)) ||
         (explicit_view && (view.set_swizzle || (view.set_target && view.target != NVN_TEXTURE_TARGET_2D)))) return VK_NULL_HANDLE;
     if (explicit_view && view.set_format) {
         TexVkFormat format;
@@ -3224,30 +3238,8 @@ static VkImageView prebloom_view(const VkExec *execution, uint64_t handle, VkExt
     }
     for (unsigned attachment = 0; attachment < execution->pass_ncolor; ++attachment)
         if (execution->color[attachment].image == target->image) return VK_NULL_HANDLE;
-    if (extent) *extent = (VkExtent2D){target->width, target->height};
+    bloom_resized_extent(resized, texture, level, target->width, target->height);
     return target->view;
-}
-
-VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle) {
-    return prebloom_view(execution, handle, NULL);
-}
-
-VkExtent2D vk_dlaa_bloom_resized_source(const VkExec *ex, uint64_t handle) {
-    VkExtent2D extent = {0};
-    if (!handle || !vk_dlaa_prebloom_active()) return extent;
-    vk_texture_lock();
-    if (prebloom_view(ex, handle, &extent)) {
-        view_t view = {0};
-        int has_view = 0;
-        const VkTexImage *guest = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &has_view);
-        const unsigned level = has_view && view.set_levels ? view.base_level : 0;
-        const uint32_t width = guest && level < 32 ? guest->width >> level : 0;
-        const uint32_t height = guest && level < 32 ? guest->height >> level : 0;
-        if (!guest || level >= 32 || (extent.width == (width ? width : 1) && extent.height == (height ? height : 1)))
-            extent = (VkExtent2D){0};
-    }
-    vk_texture_unlock();
-    return extent;
 }
 
 int vk_dlaa_scene_sample(const VkExec *execution, unsigned role, uint64_t handle) {
@@ -3256,7 +3248,7 @@ int vk_dlaa_scene_sample(const VkExec *execution, unsigned role, uint64_t handle
     int match = prebloom_source(handle);
     if (!match && replay_scene_live() && scene_prebloom() && D.scene.replay.bloom_written && role == VK_BLOOM_TONEMAP) {
         VkExec sample = {.draw_role = role};
-        match = vk_dlaa_prebloom_view(&sample, handle) != VK_NULL_HANDLE;
+        match = vk_dlaa_prebloom_view(&sample, handle, NULL) != VK_NULL_HANDLE;
     }
     vk_texture_unlock();
     return match;
@@ -3549,7 +3541,7 @@ int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, cons
         int follows_bloom = 0;
         vk_texture_lock();
         for (unsigned slot = 0; slot < 128 && !follows_bloom; ++slot)
-            follows_bloom = vk_dlaa_prebloom_view(execution, execution->tex[NVN_SHADER_STAGE_FRAGMENT][slot]) != VK_NULL_HANDLE;
+            follows_bloom = vk_dlaa_prebloom_view(execution, execution->tex[NVN_SHADER_STAGE_FRAGMENT][slot], NULL) != VK_NULL_HANDLE;
         vk_texture_unlock();
         for (unsigned index = 0; index < execution->pass_ncolor && !follows_bloom; ++index) {
             const VkExecTarget *guest = &guest_targets[index];

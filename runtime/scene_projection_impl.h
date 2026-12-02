@@ -295,6 +295,12 @@ static unsigned bloom_draw_stage(unsigned role, unsigned level) {
 
 unsigned scene_bloom_draw_role(uint64_t return_address) {
     if (bloom_scope && return_address == MOD_MAIN_BASE + 0x24c254) return bloom_draw_stage(VK_BLOOM_EXTRACT, 2);
+    if ((bloom_stage & VK_BLOOM_ROLE_MASK) == VK_BLOOM_PYRAMID) {
+        // The helper also downsamples; only these two draws use the blur tap constants.
+        const unsigned level = bloom_stage >> VK_BLOOM_LEVEL_SHIFT;
+        if (return_address == MOD_MAIN_BASE + 0x248408) return bloom_draw_stage(VK_BLOOM_BLUR_X, level);
+        if (return_address == MOD_MAIN_BASE + 0x248ccc) return bloom_draw_stage(VK_BLOOM_BLUR_Y, level);
+    }
     if (bloom_stage) return bloom_stage;
     return 0;
 }
