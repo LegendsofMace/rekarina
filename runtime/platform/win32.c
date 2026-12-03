@@ -1456,6 +1456,10 @@ uint64_t plat_process_uptime_ns(void) {
     return ft64(now) > ft64(cr) ? (ft64(now) - ft64(cr)) * 100 : 0;
 }
 
+int64_t plat_boot_time_s(void) {   // GetTickCount64 counts sleep and hibernation too: one value for the whole boot
+    return (int64_t)(plat_unix_time_ns() / 1000000000u) - (int64_t)(GetTickCount64() / 1000u);
+}
+
 uint64_t plat_unix_time_ns(void) {
     FILETIME now;
     GetSystemTimeAsFileTime(&now);

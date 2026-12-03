@@ -10,6 +10,24 @@ vec3 game_scene(vec4 s, vec3 bloom, vec4 m0, vec4 m1, vec4 m2, float bloom_k) {
     return clamp(lin, 0.0, 10000.0) + exp2(log2(abs(bloom)) * bloom_k);
 }
 
+// game_scene with the light (not the bloom) times keep, the share the spotlight leaves (game_spot).
+vec3 game_scene_kept(vec4 s, vec3 bloom, vec4 m0, vec4 m1, vec4 m2, float bloom_k, float keep) {
+    vec3 lin = vec3(fma(s.z, m0.z, fma(s.x, m0.x, s.y * m0.y)) + m0.w, fma(s.z, m1.z, fma(s.x, m1.x, s.y * m1.y)) + m1.w,
+                    fma(s.z, m2.z, fma(s.x, m2.x, s.y * m2.y)) + m2.w);
+    return clamp(lin, 0.0, 10000.0) * keep + exp2(log2(abs(bloom)) * bloom_k);
+}
+
+// The game's spotlight (the game over screen): the pixel's view-space position from its depth (z = -cam.x / (1 - depth
+// cam.w), x and y along the interpolated view ray, ray.xy times -z), its distance to the sphere's centre c.xyz, and the
+// share of the scene's light kept there: all of it within the inner radius r.y, falling to 1 - r.z at the outer radius
+// r.x and beyond. The game darkens the light by it before the bloom is added (game_scene_kept).
+float game_spot(float depth, vec2 ray, vec4 cam, vec4 c, vec4 r) {
+    float z = -cam.x / (1.0 - depth * cam.w);
+    float d = length(vec3(c.x - z * ray.x, c.y - z * ray.y, c.z - z));
+    float f = clamp(max(0.0, r.x - d) / (r.x - r.y), 0.0, 1.0);
+    return 1.0 - (1.0 - f) * r.z;
+}
+
 // The local exposure: the pixel's log2 luminance (Rec. 709, of the scene after the gain) looked up in a 3D grid over
 // the picture (x, y: the pixel; z: that luminance, by p[1].x (offset) and p[2].x (scale)); the grid's mean log
 // luminance there (.x / .y; the pixel's own where the cell is empty) sets a target, a gentler slope above p[2].y

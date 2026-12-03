@@ -596,3 +596,37 @@ set menumouse REKARINA_MENU_MOUSE_PATCH 1
 # own setter (main+0x86ffc0). Where the game keeps a screen's buttons and how it focuses one was read from the Longshot
 # project's game/oot_menu.c (GPL-3.0; read for behaviour, the code is ours), whose main is this one.
 site menumouse main 2d13a8 d121c3ff d121c3ff 952f3e52   # sub sp, sp, #0x870 -> the same; bl page+0xcf0
+
+set nopreload REKARINA_NO_PRELOAD 1
+
+# The neighbouring map preloaded during play. The preload manager's per-frame update (main+0x3299880, x19 the manager,
+# a virtual call) picks one of up to 16 neighbouring units the current map lists (+0x408, 0x128 bytes each) from the
+# hero's position and motion, asks for it (main+0x329a540) and lets go of every other unit asked for before
+# (main+0x329a400); its own thread then reads, unpacks and sets up that map's layouts, actor packs and models while the
+# game runs. On the console that is a spare core. Here every map it sets up is copied for the renderer and its textures
+# are made (ASTC to BC), and its threads take the game's virtual cores, all in frames the player sees; a choice that
+# flips between two neighbours loads them again and again. With the set the update goes on with no unit (bit 31 of
+# w21, the game's own "none in range"), so it asks for nothing and lets go of what it asked for before: a place loads
+# when it is entered, behind the game's own fade. A direct request (bit 0 of the manager's +0x28, the game's own explicit
+# load) keeps the game's choice. w8 is free here: both ways from the test load it before they read it.
+# The place, and what the update does, are from the Longshot project's pull request 2900 (git.magicbean.dev/MagicBeanDev/
+# Longshot, GPL-3.0; read for behaviour, the patch is ours), whose main is this one.
+# ldrb w8, [x19, #0x28]; and w8, w8, #1; sub w8, w8, #1; orr w21, w21, w8; tbnz w21, #31, (as before)
+site nopreload main 3299dc8 37f80235 3940a268 12000108 51000508 2a0802b5 37f80235
+
+set wide_cam REKARINA_PATCH_WIDE_CAM 0
+
+# The follow camera's wall clearance at the game's 16:9 on a wider picture (runtime/widescreen.c switches the set on with
+# wide_aspect when the picture is wider than 16:9; a narrower one widens the vertical angle instead). The
+# camera update (main+0x71a4a0) keeps a sphere around the camera clear of walls and sizes it by its near plane:
+# h = tan(fov / 2) * near, w = h * aspect, sqrt(w * w + h * h), then a margin and a floor; the aspect is the camera's
+# +0x51c, which under wide_aspect holds the picture's ratio. At 32:9 the sphere was about 1.8 times the game's, too wide
+# for the crawl passages, so the camera stayed at a passage's mouth while the hero crawled away. Both reads (the
+# clearance and its follow-up path) take the page's 16:9 when the value is the picture's ratio within the page's
+# tolerance; the picture, its matrices and the culling keep the wide ratio. Each site: ldr s10 / s14, [x19, #0x51c];
+# adrp x9 / x10, page; ldp s1, s2, [x9, #112]; ldr s3, [x9, #120]; fabd s4, s10, s2; fcmge s4, s3, s4; bit v10, v1, v4.
+# s1..s4 and the x register are free at both: nothing reads them before the tanf call that follows (s0 at the second
+# site is that call's argument and stays). The read and the behaviour are from the Longshot project's pull request
+# 2009 (git.magicbean.dev/MagicBeanDev/Longshot, GPL-3.0; read for behaviour, the patch is ours).
+site wide_cam main 71a844 bd451e6a bd451e6a @page:x9 2d4e0921 bd407923 7ea2d544 7e24e464 2ea41c2a   # ldr s10, [x19, #0x51c]
+site wide_cam main 71b624 bd451e6e bd451e6e @page:x10 2d4e0941 bd407943 7ea2d5c4 7e24e464 2ea41c2e   # ldr s14, [x19, #0x51c]

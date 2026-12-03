@@ -889,7 +889,7 @@ static int u32cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t 
 // about 2.6 ms of latency (the hold itself); the frame rate the same (neighbouring runs 84.2 held, 83.7 not; 79.9
 // against 77.9 over the eight).
 int vk_fg_generating(void);   // vk_fg.cpp
-int vk_dlssg_active(void);    // vk_dlssg.c
+int vk_dlssg_running(void);   // vk_dlssg.c: through Streamline or NGX
 static int ho_on = -1, ho_meas;   // ho_meas: the hold or the pacing log (which records the handover without holding)
 static uint32_t ho_tid;          // the thread that presents
 static uint64_t ho_h, ho_hprev;  // its first submission after its last present (the handover), the one before
@@ -953,7 +953,7 @@ static uint64_t hold_until_(uint64_t now, int held) {
     if (!h || held || !c || c > 100000000ull || now - h > 100000000ull) { ho_cn = 0; return 0; }   // a load, a pause, a held frame
     ho_c[ho_cn % 48] = (uint32_t)c, ho_cn++;
     uint64_t dn = __atomic_load_n(&ho_dn, __ATOMIC_RELAXED);
-    if (ho_cn < 16 || dn < 16 || !RT_KNOB_ON(ho_on) || vk_fg_generating() || vk_dlssg_active()) return 0;
+    if (ho_cn < 16 || dn < 16 || !RT_KNOB_ON(ho_on) || vk_fg_generating() || vk_dlssg_running()) return 0;
     // Where the game's threads wait for the GPU (the median frame waited over 0.3 ms in the acquire or the present), the
     // GPU sets the cadence and there is no idle to use: no hold.
     ho_why = 2;
@@ -1105,6 +1105,10 @@ NVN_API(nvnQueuePresentTexture) {
     // textures are made; a held frame is not paced (period 0 also restarts the pacer's phase for the frame after)
     int gfx_arrive_hold_next(void);
     int held = gfx_arrive_hold_next();
+    if (gfx_replay_async()) {   // the replay's thread skips this frame's present (vk_backend.c; REKARINA_ASYNC_HOLD)
+        void vk_be_next_present_held(int held);
+        vk_be_next_present_held(held);
+    }
     uint64_t period = held ? 0 : present_period(o), now = kern_now_ns();
     uint64_t slot = now + pace(&o->pace, now, period);
     {   // the steady offset after the handover (hold_until): a later display time, and the pacer's phase follows it

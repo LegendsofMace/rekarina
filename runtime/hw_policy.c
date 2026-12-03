@@ -21,6 +21,13 @@ static int navi21_23(uint32_t device) {
     return 0;
 }
 
+// RDNA 4 (RX 9060 to 9070 XT, Radeon AI PRO R9700): RADV names those chips by their GFX level ("AMD Radeon RX 9070 XT
+// (RADV GFX1201)") where older ones keep a code name (NAVI33, PHOENIX, VANGOGH); the Navi 48 and 44 ids as well, for a
+// Mesa that names them otherwise.
+static int rdna4(const HwFacts *f) {
+    return has(f->name, "(RADV GFX12") || f->device == 0x7550 || f->device == 0x7551 || f->device == 0x7590;
+}
+
 void hw_policy_decide(const HwFacts *f, HwPolicy *p) {
     memset(p, 0, sizeof *p);
     // who
@@ -76,7 +83,15 @@ void hw_policy_decide(const HwFacts *f, HwPolicy *p) {
     // Intel's Windows driver drew the grass, leaves and rocks of the mesh draws in one flat colour (an Arc B570,
     // driver 101.9175, from rc.1 to 2.0.3); through the compute emulation they had their textures again (the same
     // player's run with REKARINA_MESH_EMULATE=1, 2026-11-29).
-    p->mesh_task_emu = ((p->amd_prop || p->mesa) && navi21_23(f->device)) || p->intel_win;
+    // RADV below RDNA 4 as a whole: the RDNA 3 chips hung the same way, at a plain mesh draw of the light tile pass
+    // (ms 9a3732bd78b6f9c4, fs b0f07a8664212c17, the draw marks of both losses): a Steam Machine (RADV NAVI33, Mesa
+    // 26.2, 2.0.6, the machine rebooted; a player's report, 2026-12-02) and a Phoenix APU (RADV PHOENIX, Mesa 25.2.4,
+    // rc.25). Another port of the same game (Longshot, gpu/vk/device_policy.h) draws every mesh draw on RADV through
+    // compute: RADV's native task and mesh path deadlocked its graphics and compute rings on Navi 2x and the RDNA 3
+    // APUs, with no Mesa version known to end it. The reports of two RX 9070 XTs under RADV (RDNA 4, 2.0.4 to 2.0.8)
+    // hold no loss at a mesh draw, so RDNA 4 keeps the native path. REKARINA_MESH_EMULATE=0 gives it back to the others.
+    p->mesh_task_emu = (p->amd_prop && navi21_23(f->device)) || (f->driver_id == HW_DRV_MESA_RADV && !rdna4(f)) ||
+                       p->intel_win;
     p->color_tail_refused = p->amd_prop;       // vk_texture.c color_tail_refused: its 64 KiB alignment
     p->mirror_sparse = p->nvidia && !p->mesa;  // vk_memory.c: sparse buffers measured on NVIDIA's driver only
     p->import_grace_s = p->amd_prop || p->intel_win ? 30 : 0;   // vk_memory.c: imports slow on those Windows drivers

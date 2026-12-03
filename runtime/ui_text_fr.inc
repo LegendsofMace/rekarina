@@ -111,6 +111,8 @@
                                   "Prend effet au prochain démarrage.",
     [UI_MENU_GAME_ASPECT] = "Format d'image",
     [UI_MENU_GAME_ASPECT_DESC] = "Le format que dessine le jeu : 16:9, celui de la fenêtre, 21:9 ou 32:9. La caméra voit plus large sur les côtés ; le HUD, les menus et les cinématiques restent en 16:9 au centre. Après un redémarrage.",
+    [UI_MENU_HUD_EDGES] = "HUD aux bords de l'écran",
+    [UI_MENU_HUD_EDGES_DESC] = "Avec une image plus large ou plus étroite que 16:9 (Format d'image ci-dessus), les cœurs, la mini-carte et les indications de boutons vont aux bords de l'image. Désactivé : ils restent avec les menus au centre en 16:9. Après un redémarrage.",
     [UI_MENU_GAME_RES] = "Hauteur d'image",
     [UI_MENU_GAME_RES_DESC] = "La hauteur de l'image que dessine le jeu. Après un redémarrage.",
     [UI_MENU_GAME_RES_NATIVE] = "Fenêtre",

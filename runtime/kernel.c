@@ -1341,9 +1341,24 @@ static void core_regrant(int c) {
     else core_grant(c);
 }
 
+// The cores a yield could hand to a waiter (0x0B): with every core its own and no budget, the cores of the core
+// waiters' masks; otherwise all cores while anyone waits (a budget waiter gains from any core, a folded one from its
+// slot's). Changed holding G whenever g_core_wait changes; the yield reads it without G. In the Market a thread of
+// the game's at priority 50 waits for core 1 most of the time, so every yield of the job workers on the other
+// cores took G (~115,000 times a second, a fifth of them waiting for it) to find nothing to hand over
+// (2026-12-03, REKARINA_STALL_WATCH_G).
+static uint64_t g_cw_cores;
+static void cw_cores_update(void) {
+    uint64_t m = 0;
+    for (const RtThread *w = g_core_wait; w; w = w->cnext) m |= w->mask;
+    if (g_core_wait && (g_budget < NCORE || g_slots != NCORE)) m = ~0ull;
+    __atomic_store_n(&g_cw_cores, m, __ATOMIC_RELAXED);
+}
+
 static void grant_to(RtThread *b, RtThread **bp, int c) {
     *bp = b->cnext;
     b->cnext = NULL;
+    cw_cores_update();
     b->cur_core = c;
     g_core_owner[c] = b;
     core_count();
@@ -1481,6 +1496,7 @@ static void core_take(RtThread *t) {
     g_cw_n++;
     t->cnext = g_core_wait;
     g_core_wait = t;
+    cw_cores_update();
     t->target = NULL;
     if (g_diag > 0) {
         t->dg_since = kern_now_ns();
@@ -2638,8 +2654,10 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
         // Yield: hand the core to a waiting thread of equal or better priority. With no thread waiting for a core
         // there is nothing to hand over and the kernel lock is left alone: the game's job threads yield ~1,700 times a
         // frame while they look for work, and each took the lock every thread's kernel calls go through. The look is
-        // racy as in rt_spin_gate: a waiter missed now is seen at the next yield.
-        if (!__atomic_load_n(&g_core_wait, __ATOMIC_RELAXED)) {
+        // racy as in rt_spin_gate: a waiter missed now is seen at the next yield. Nor when no waiter could take this
+        // core (g_cw_cores).
+        int yc = t->cur_core;
+        if (yc < 0 || !(__atomic_load_n(&g_cw_cores, __ATOMIC_RELAXED) >> yc & 1)) {
             plat_yield();
             return 1;
         }
@@ -2703,7 +2721,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
             int core = (int)x[1];
             if (core >= 0) t->core = core;
             else if (core == -1) t->core = MAIN_CORE;
-            if (x[2]) t->mask = x[2];
+            if (x[2]) t->mask = x[2], cw_cores_update();   // a core waiter's mask may change
             if (t == tcur && t->cur_core >= 0 && !core_allowed(t, t->cur_core)) {   // move off a forbidden core
                 core_put(t);
                 core_take(t);

@@ -216,13 +216,19 @@ static struct {
 // that shows hidden things and the scrape of a pushed block played only now and then (a tester at about 170 Hz,
 // 2026-11-27; never at 60). Phase 0 takes a step of 0 as no time (main+0x415350: fcmp s0, #0.0; b.le past the time
 // objects' update) and the music manager subtracts it from its timers, so the engine's clock still moves by whole steps.
+// =2 cost about 4 % in the field (107 against 111.6 fps), phase 1's walk of every sound object being the costly part.
+// The default since 2.0.9-rc.13 is =5, phase 0 alone on every frame: the module that plays a sound the game queues for
+// one frame (the item's on and off sounds, its hum) runs in phase 0's module loops, and phase 0 every frame with a
+// step of 0 between whole steps is what kept every one of them at 144 fps in the Longshot project's tests by ear (their
+// phase 1 and 2 stay held as here). REKARINA_SOUND_JOB=1: the whole job held to whole steps, as before.
 static int sound_every_frame(void) {
     static int m = -1;
     if (m < 0) {
         const char *e = cfg_get("REKARINA_SOUND_JOB");
         // 1: every phase, 2: phase 2 alone between whole steps, 3 (=4): phase 1 alone (the sound managers' updates), 4
-        // (=5): phase 0 alone: which of the job's parts a held sound needs on every frame, and what each costs
-        m = e && *e && atoi(e) >= 2 && atoi(e) <= 5 ? atoi(e) - 1 : 0;
+        // (=5, the default): phase 0 alone: which of the job's parts a held sound needs on every frame, and what each
+        // costs; 0 (=1): none
+        m = !e || !*e ? 4 : atoi(e) >= 2 && atoi(e) <= 5 ? atoi(e) - 1 : 0;
         if (m == 3) rt_log("oot fps: the sound job's phase 1 runs on every frame, phases 0 and 2 by whole steps (REKARINA_SOUND_JOB=4)");
         if (m == 4) rt_log("oot fps: the sound job's phase 0 runs on every frame, phases 1 and 2 by whole steps (REKARINA_SOUND_JOB=5)");
         if (m == 1) rt_log("oot fps: the sound job runs on every frame, with a step of 0 between whole steps (REKARINA_SOUND_JOB=2)");

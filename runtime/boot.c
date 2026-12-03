@@ -332,8 +332,12 @@ static void series_shot(const tex_t *t, uint64_t n) {
         return;
     }
     int fmt = t->d.format;
-    int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB;
-    if (!bgra && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB) return;
+    int bgra = fmt == NVN_FORMAT_BGRA8 || fmt == NVN_FORMAT_BGRA8_SRGB, rgb10 = fmt == NVN_FORMAT_RGB10A2;
+    if (!bgra && !rgb10 && fmt != NVN_FORMAT_RGBA8 && fmt != NVN_FORMAT_RGBA8_SRGB) {
+        static int told;
+        if (!told) told = 1, rt_log("boot: no shots of a presented texture in format 0x%x", fmt);
+        return;
+    }
     uint32_t w = t->d.width, h = t->d.height, ow = full ? w : 480, oh = full ? h : 270;
     uint8_t *px = malloc(4ull * w * h), *out = malloc(4ull * ow * oh);
     if (!px || !out) rt_fatal("boot: out of memory for a REKARINA_SHOTS frame");
@@ -342,6 +346,13 @@ static void series_shot(const tex_t *t, uint64_t n) {
     NVNcopyRegion r = {.width = (int)w, .height = (int)h, .depth = 1};
     if (gfx_replay_async()) gfx_backend()->finish();   // the presented frame may still be queued for the replay
     gfx_backend()->read_texels(t, &view, &r, px, 4ull * w, 4ull * w * h);
+    if (rgb10)   // HDR: the game's PQ-encoded 10-bit picture, kept as its top 8 bits (PQ code values, not tonemapped)
+        for (uint64_t i = 0; i < (uint64_t)w * h; i++) {
+            uint32_t v;
+            memcpy(&v, px + 4 * i, 4);
+            px[4 * i] = (uint8_t)((v & 1023) >> 2), px[4 * i + 1] = (uint8_t)(((v >> 10) & 1023) >> 2);
+            px[4 * i + 2] = (uint8_t)(((v >> 20) & 1023) >> 2), px[4 * i + 3] = 255;
+        }
     for (uint32_t y = 0; y < oh; y++)
         for (uint32_t x = 0; x < ow; x++) {
             uint32_t x0 = x * w / ow, x1 = (x + 1) * w / ow, y0 = y * h / oh, y1 = (y + 1) * h / oh;

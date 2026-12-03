@@ -163,8 +163,15 @@ static void event_cb(void *arg) {   // completion thread
 // light numbers belong, NaN in the skin shaders and a white frame with frames in flight, docs/oot-notes.md). A word a
 // GPU signal earlier in the queue will set needs no wait, nor does a word the CPU has never signalled (the game's
 // per-frame words that GPU work of another of its queues sets: one queue here, in submission order). A wait that runs
-// out (REKARINA_EVENT_WAIT_MS, default 100: a hitch of the signalling thread) is logged; after three in a row that word is
-// not waited for again, as its signal may come from the thread that is replaying.
+// out (REKARINA_EVENT_WAIT_MS, default 1000) is logged, and the frame goes on with what the copies hold: the frame
+// before's light lists or the placeholder. The limit was 100 ms, which the signalling thread overran on a busy or slow
+// processor (pipeline builds on a laptop, 15-20 fps on an older Xeon): white or dark frames, and an RX 580 lost the
+// device right after two such waits in two of its three losses, each time inside a compute pass whose loops run over
+// the light lists' counts (cs e82c35fcf99e9978; a player's report, 2026-12-02). A
+// wait that ends past 100 ms is logged with its time. After three in a row that word is not waited for, as its signal
+// may come from the thread that is replaying, until a later wait finds it met before the replay got there: its signal
+// comes on its own again (at most EV_REARMS times a word, so a word that does wait for the replay costs a few seconds
+// a run, not one every few frames).
 // Returns 1 when it waited, so that the caller takes the copies again for the rest of the submission.
 static int ev_met_v(volatile uint32_t *val, uint32_t mode, uint32_t value) {
     uint32_t v = __atomic_load_n(val, __ATOMIC_ACQUIRE);
@@ -211,8 +218,11 @@ static struct { uint64_t waits, met, met_late, pre, gpu, ns, max_ns, timeouts, s
 // 2026-11-14). vk_exec_copies_ns is when the copies the commands read now were begun (vk_exec.c: the submission's
 // start, or the last wait that took them again). REKARINA_EVENT_LATE_MET=0: as before.
 uint64_t vk_exec_copies_ns;
-static struct { volatile uint32_t *val; int fails; } ev_skip[16];   // words whose waits ran out three times in a row
+static struct { volatile uint32_t *val; int fails, rearms; } ev_skip[16];   // words whose waits ran out, in a row
 static int ev_nskip;
+#define EV_REARMS 3
+#define EV_SLOW_NS 100000000ull   // a wait longer than this is logged (the limit before 2.0.9)
+static uint64_t ev_slow_n;
 static uint64_t ev_limit_ns;
 // The wait for the CPU itself: 1 when the word is met, 0 when it ran out (si: the word's ev_skip slot, or ev_nskip).
 static int ev_wait(volatile uint32_t *val, uint32_t mode, uint32_t value, int si) {
@@ -221,7 +231,7 @@ static int ev_wait(volatile uint32_t *val, uint32_t mode, uint32_t value, int si
         uint64_t t = plat_now_ns();
         if (t - t0 > ev_limit_ns) {
             evw.timeouts++;
-            if (si == ev_nskip && ev_nskip < 16) ev_skip[ev_nskip++] = (typeof(ev_skip[0])){val, 0};
+            if (si == ev_nskip && ev_nskip < 16) ev_skip[ev_nskip++] = (typeof(ev_skip[0])){val, 0, 0};
             int fails = si < ev_nskip ? ++ev_skip[si].fails : 0;
             rt_log("vk: a command buffer's wait for event word %p (mode %u, value %u, now %u) was not met after %.0f ms%s",
                    (void *)val, mode, value, *val, (t - t0) / 1e6, fails >= 3 ? ": three in a row, no longer waited for" : "");
@@ -232,6 +242,9 @@ static int ev_wait(volatile uint32_t *val, uint32_t mode, uint32_t value, int si
     }
     uint64_t dt = plat_now_ns() - t0;
     if (si < ev_nskip) ev_skip[si].fails = 0;
+    if (dt > EV_SLOW_NS && (++ev_slow_n <= 20 || ev_slow_n % 100 == 0))
+        rt_log("vk: a command buffer's wait for event word %p (mode %u, value %u) was met after %.0f ms (%llu such waits)",
+               (void *)val, mode, value, dt / 1e6, (unsigned long long)ev_slow_n);
     evw.waits++, evw.ns += dt;
     if (dt > evw.max_ns) evw.max_ns = dt;
     return 1;
@@ -262,7 +275,7 @@ static int wait_event_(VkExec *ex, const p_wait_event *p) {
     if (on < 0) {
         on = rt_knob("EVENT_WAIT", "1");
         const char *e = cfg_get("REKARINA_EVENT_WAIT_MS");
-        ev_limit_ns = (uint64_t)(e && atoi(e) > 0 ? atoi(e) : 100) * 1000000ull;
+        ev_limit_ns = (uint64_t)(e && atoi(e) > 0 ? atoi(e) : 1000) * 1000000ull;
         ev_defer = rt_knob("EVENT_DEFER", "0");
     }
     if (!on || !p->val) return 0;
@@ -293,6 +306,12 @@ static int wait_event_(VkExec *ex, const p_wait_event *p) {
         static int late = -1;
         if (late < 0) late = rt_knob("EVENT_LATE_MET", "0");
         evw.met++;
+        for (int si = 0; si < ev_nskip; si++)   // a word left out after three waits ran out, met on its own now
+            if (ev_skip[si].val == p->val && ev_skip[si].fails >= 3 && ev_skip[si].rearms < EV_REARMS) {
+                ev_skip[si].fails = 0, ev_skip[si].rearms++;
+                rt_log("vk: event word %p was met before the replay reached its wait: waited for again (%d of %d)",
+                       (void *)p->val, ev_skip[si].rearms, EV_REARMS);
+            }
         // signalled while this submission was being replayed: what the CPU wrote before it is not in the copies
         if (late && nvn_event_cpu_signal_ns(p->val) > vk_exec_copies_ns) return evw.met_late++, 1;
         return 0;
@@ -373,7 +392,7 @@ int vk_exec_prewait(const uint64_t *handles, int n) {
     if (!on) return 0;
     if (!ev_limit_ns) {
         const char *e = cfg_get("REKARINA_EVENT_WAIT_MS");
-        ev_limit_ns = (uint64_t)(e && atoi(e) > 0 ? atoi(e) : 100) * 1000000ull;
+        ev_limit_ns = (uint64_t)(e && atoi(e) > 0 ? atoi(e) : 1000) * 1000000ull;
     }
     int waited = 0;
     for (int i = 0; i < n; i++)
@@ -751,6 +770,11 @@ void vk_exec_oq_scan_cut(VkExec *ex) { oq_close(ex); }
 
 void vk_exec_oq_worker(int on) { OW.on = on, OW.pend = OW.open = -1; }
 void vk_exec_oq_worker_slot(int q) { if (q >= 0) OW.pend = q; }
+int vk_exec_oq_worker_pend_take(void) {
+    int q = OW.pend;
+    OW.pend = -1;
+    return q;
+}
 void vk_exec_oq_worker_close(VkExec *ex) {
     if (OW.pend >= 0 && OW.open < 0) {
         vkCmdBeginQuery(ex->cb, oq_pool, (uint32_t)OW.pend, oq_flags);

@@ -284,18 +284,28 @@ static void mesa_cache_beside_exe(void) {
 // NVIDIA's driver keeps its compiled pipelines in one per-user folder, capped at about 1 GB and shared by every Vulkan and
 // OpenGL program. Once that is full nothing more is stored: the 42,177 shaders tools/oot_prepare_shaders.py builds never
 // reached it, and pipelines met in play compiled from nothing on every run, for seconds at a time (a 4.9 s frame after
-// picking up a rock). Each of these is left alone when the user has set it. REKARINA_NV_CACHE=0 keeps the driver's own folder.
+// picking up a rock). Each of these is left alone when the user has set it. REKARINA_NV_CACHE=0 keeps the driver's own folder;
+// REKARINA_NV_CACHE_DIR names another folder for it (rekarina.ini nv_cache_dir: a player with the game on a slow drive
+// asked to put it on a faster one, and the driver's own variable cannot be set from the ini).
 // main calls this first: the window system loads the driver before the instance exists, and the driver reads these once.
+// rekarina.ini is read by then (mem_init).
 void vk_nvidia_cache_beside_exe(void) {
     char dir[PLAT_PATH_MAX * 2], tmp[32];
-    if (plat_getenv("REKARINA_NV_CACHE", tmp, sizeof tmp) && tmp[0] == '0') return;
+    const char *off = cfg_get("REKARINA_NV_CACHE");
+    if (off && off[0] == '0') return;
     if (!plat_getenv("__GL_SHADER_DISK_CACHE_PATH", dir, sizeof dir)) {
-        int len = plat_exe_path(dir, sizeof dir - 16);
-        char *cut = len ? plat_last_sep(dir) : NULL;
-        if (!cut) return;
-        strcpy(cut + 1, "nv-cache");
+        const char *own = cfg_get("REKARINA_NV_CACHE_DIR");
+        if (own && *own && strlen(own) < sizeof dir) {
+            snprintf(dir, sizeof dir, "%s", own);
+        } else {
+            int len = plat_exe_path(dir, sizeof dir - 16);
+            char *cut = len ? plat_last_sep(dir) : NULL;
+            if (!cut) return;
+            strcpy(cut + 1, "nv-cache");
+        }
         plat_file_mkdir_p(dir);   // the driver ignores a path that does not exist
         plat_setenv("__GL_SHADER_DISK_CACHE_PATH", dir);
+        if (own && *own) rt_log("vk: NVIDIA's disk cache in %s (REKARINA_NV_CACHE_DIR)", dir);
     }
     if (!plat_getenv("__GL_SHADER_DISK_CACHE", tmp, sizeof tmp)) plat_setenv("__GL_SHADER_DISK_CACHE", "1");
     if (!plat_getenv("__GL_SHADER_DISK_CACHE_SIZE", tmp, sizeof tmp)) plat_setenv("__GL_SHADER_DISK_CACHE_SIZE", "21474836480");
@@ -620,6 +630,157 @@ static VKAPI_ATTR void VKAPI_CALL memo_free(VkDevice d, VkDeviceMemory m, const 
     vkFreeMemory(d, m, a);
 }
 
+// The block reserve (REKARINA_VMA_RESERVE=<blocks>, 2 by default, 0 = off, at most RSV_MAX): a few
+// of the allocator's new device-local blocks made ahead on a thread of their own, handed out at once. With video memory
+// nearly full a single vkAllocateMemory took 4-18 ms on NVIDIA whatever its size (2026-12-03, REKARINA_SECTIONS' slow-call
+// lines: half of them the allocator's new 16 MiB blocks), and it ran under the texture lock (vk_texture.c's pool update)
+// or on the replay thread right after an arrival, so the frame waited for it. Only a request shaped like the last block
+// asked is served (its memory type, size, priority and allocate flags; a dedicated allocation never), and a block is made
+// ahead only while the budget keeps RSV_ROOM free above it, so a nearly full 4 GB card does not hold blocks it needs.
+// Measured 2026-12-03 (RTX, 1440p tour field + Market, ABBA plus a third pair): no slow block call left on the frame's
+// threads (8 and 4 without it), fps 117.7 / 1 % low 68.4 / 2.5 frames over 25 ms against 116.2 / 65.2 / 5.5.
+#define RSV_MAX 4
+#define RSV_ROOM (256ull << 20)
+typedef struct { uint64_t size; uint32_t type, flags, mask; float prio; int has_prio, has_flags; } RsvKey;
+static struct {
+    PlatMutex mu;
+    PlatCond cv;
+    int want, n, key_set, stale, cand_n;
+    RsvKey key, cand;
+    VkDeviceMemory mem[RSV_MAX];
+    uint64_t taken, made, tight, slow_ns, slow_n;
+} rsv;
+static uint64_t rsv_block_bytes;   // the allocator's block size (REKARINA_VMA_BLOCK_MB)
+
+static int rsv_same(const RsvKey *x, const RsvKey *y) {
+    return x->size == y->size && x->type == y->type && x->has_prio == y->has_prio && x->prio == y->prio &&
+           x->has_flags == y->has_flags && x->flags == y->flags && x->mask == y->mask;
+}
+
+// The request's shape, or 0 for one the reserve never serves: another size, a memory type that is not device-local
+// alone, or anything in the chain besides a priority and allocate flags (a dedicated allocation, an import).
+static int rsv_shape(const VkMemoryAllocateInfo *i, RsvKey *k) {
+    memset(k, 0, sizeof *k);
+    if (!rsv_block_bytes || i->allocationSize != rsv_block_bytes || i->memoryTypeIndex >= g_vk.mem_props.memoryTypeCount)
+        return 0;
+    VkMemoryPropertyFlags f = g_vk.mem_props.memoryTypes[i->memoryTypeIndex].propertyFlags;
+    if (!(f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) return 0;
+    k->size = i->allocationSize, k->type = i->memoryTypeIndex;
+    for (const VkBaseInStructure *s = (const VkBaseInStructure *)i->pNext; s; s = s->pNext) {
+        if (s->sType == VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT) {
+            k->has_prio = 1, k->prio = ((const VkMemoryPriorityAllocateInfoEXT *)s)->priority;
+        } else if (s->sType == VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO) {
+            const VkMemoryAllocateFlagsInfo *fi = (const VkMemoryAllocateFlagsInfo *)s;
+            k->has_flags = 1, k->flags = fi->flags, k->mask = fi->deviceMask;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// A held block of this shape (1, *m set), else 0. The reserve takes a new shape when it was asked for twice in a row
+// with no request of the held shape between, so two pools of different priorities asking in turn do not make it let
+// its blocks go and make new ones at every request.
+static int rsv_take(const RsvKey *k, VkDeviceMemory *m) {
+    int got = 0;
+    plat_mutex_lock(&rsv.mu);
+    if (rsv.key_set && rsv_same(&rsv.key, k)) {
+        rsv.cand_n = 0;
+        if (rsv.n > 0) *m = rsv.mem[--rsv.n], got = 1, rsv.taken++;
+    } else if (!rsv.key_set) {
+        rsv.key = *k, rsv.key_set = 1;
+    } else {
+        if (rsv.cand_n && rsv_same(&rsv.cand, k)) rsv.cand_n++;
+        else rsv.cand = *k, rsv.cand_n = 1;
+        if (rsv.cand_n >= 2) rsv.key = *k, rsv.stale = 1, rsv.cand_n = 0;   // the thread lets the old shape's blocks go
+    }
+    plat_cond_signal(&rsv.cv);
+    plat_mutex_unlock(&rsv.mu);
+    return got;
+}
+
+static void rsv_main(void *arg) {
+    VkDevice d = (VkDevice)arg;
+    uint64_t vk_mem_lost_seen_ns(void);
+    uint64_t said = 0;
+    for (;;) {
+        VkDeviceMemory drop[RSV_MAX];
+        int ndrop = 0;
+        plat_mutex_lock(&rsv.mu);
+        while (!rsv.key_set || (rsv.n >= rsv.want && !rsv.stale)) plat_cond_wait(&rsv.cv, &rsv.mu);
+        if (rsv.stale) {
+            while (rsv.n > 0) drop[ndrop++] = rsv.mem[--rsv.n];
+            rsv.stale = 0;
+        }
+        RsvKey k = rsv.key;
+        plat_mutex_unlock(&rsv.mu);
+        for (int j = 0; j < ndrop; j++) vkFreeMemory(d, drop[j], NULL);
+        if (vk_mem_lost_seen_ns()) return;
+        uint64_t used, budget;
+        int exact;
+        if (!vk_mem_vram(&used, &budget, &exact) || !exact || used + k.size + RSV_ROOM > budget) {
+            __atomic_fetch_add(&rsv.tight, 1, __ATOMIC_RELAXED);
+            plat_sleep_ms(250);   // the budget is read again; a block given back to the driver makes room
+            continue;
+        }
+        VkMemoryAllocateFlagsInfo fi = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = k.flags,
+                                        .deviceMask = k.mask};
+        VkMemoryPriorityAllocateInfoEXT pi = {.sType = VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT,
+                                              .priority = k.prio};
+        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = k.size,
+                                   .memoryTypeIndex = k.type};
+        const void **tail = &ai.pNext;
+        if (k.has_flags) *tail = &fi, tail = &fi.pNext;
+        if (k.has_prio) *tail = &pi;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        uint64_t t0 = plat_now_ns();
+        VkResult r = vkAllocateMemory(d, &ai, NULL, &mem);
+        uint64_t took = plat_now_ns() - t0;
+        if (took >= 4000000ull) rsv.slow_ns += took, rsv.slow_n++;
+        if (r != VK_SUCCESS) {
+            __atomic_fetch_add(&rsv.tight, 1, __ATOMIC_RELAXED);
+            plat_sleep_ms(250);
+            continue;
+        }
+        plat_mutex_lock(&rsv.mu);
+        if (rsv_same(&rsv.key, &k) && !rsv.stale && rsv.n < rsv.want) {   // (a shape changed meanwhile: given back)
+            rsv.mem[rsv.n++] = mem, mem = VK_NULL_HANDLE;
+            rsv.made++;
+        }
+        uint64_t made = rsv.made, taken = rsv.taken, tight = rsv.tight, sn = rsv.slow_n, sns = rsv.slow_ns;
+        plat_mutex_unlock(&rsv.mu);
+        if (mem) vkFreeMemory(d, mem, NULL);
+        if (made >= said * 2 || made == said + 64) {
+            said = made;
+            rt_log("vk: block reserve: %llu blocks made ahead, %llu handed out, %llu waits for room; %llu calls of 4 ms or "
+                   "more off the frame's threads, %.1f ms (REKARINA_VMA_RESERVE)", (unsigned long long)made,
+                   (unsigned long long)taken, (unsigned long long)tight, (unsigned long long)sn, (double)sns / 1e6);
+        }
+    }
+}
+
+static void rsv_start(VkDevice d, uint64_t block_bytes) {
+    const char *e = cfg_get("REKARINA_VMA_RESERVE");
+    int want = e && *e ? atoi(e) : 2;
+    if (want <= 0) return;
+    if (want > RSV_MAX) want = RSV_MAX;
+    if (!g_vk.has_memory_budget) {
+        rt_log("vk: no block reserve: the driver gives no memory budget (REKARINA_VMA_RESERVE)");
+        return;
+    }
+    plat_mutex_init(&rsv.mu);
+    plat_cond_init(&rsv.cv);
+    rsv.want = want;
+    if (!plat_thread_spawn(rsv_main, d, "vk-reserve", 0)) {
+        rt_log("vk: no block reserve: its thread did not start");
+        return;
+    }
+    __atomic_store_n(&rsv_block_bytes, block_bytes, __ATOMIC_RELEASE);
+    rt_log("vk: block reserve on: %d blocks of %llu MiB made ahead while %llu MiB of the budget stay free "
+           "(REKARINA_VMA_RESERVE)", want, (unsigned long long)(block_bytes >> 20), (unsigned long long)(RSV_ROOM >> 20));
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL prio_alloc(VkDevice d, const VkMemoryAllocateInfo *i, const VkAllocationCallbacks *a,
                                                  VkDeviceMemory *m) {
     static uint64_t sum[3], said;   // frame, geometry, the default (textures with it)
@@ -656,6 +817,10 @@ static VKAPI_ATTR VkResult VKAPI_CALL prio_alloc(VkDevice d, const VkMemoryAlloc
     if (all >> 31 > was && __atomic_compare_exchange_n(&said, &was, all >> 31, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         rt_log("vk: memory allocated so far by priority: frame %llu, geometry %llu, default %llu MiB",
                (unsigned long long)(v[0] >> 20), (unsigned long long)(v[1] >> 20), (unsigned long long)(v[2] >> 20));
+    RsvKey k;   // a block made ahead (REKARINA_VMA_RESERVE), the priority above already in its shape
+    if (__atomic_load_n(&rsv_block_bytes, __ATOMIC_ACQUIRE) && (int)i->memoryTypeIndex != test_type && rsv_shape(i, &k) &&
+        rsv_take(&k, m))
+        return VK_SUCCESS;
     VkResult r = (int)i->memoryTypeIndex == test_type ? VK_ERROR_OUT_OF_DEVICE_MEMORY
                  : sec_on ? timed_alloc(d, i, a, m) : vkAllocateMemory(d, i, a, m);
     static uint64_t refused_n;
@@ -1210,6 +1375,7 @@ static int create_device(void) {
                                           (g_vk.has_memory_priority ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_PRIORITY_BIT : 0),
                                  .pDeviceMemoryCallbacks = vk_headroom_callbacks(),
                                  .pVulkanFunctions = vma_fn.vkAllocateMemory ? &vma_fn : NULL};
+    rsv_start(g_vk.device, (uint64_t)block_mb << 20);   // before the allocator's first block (REKARINA_VMA_RESERVE)
     if ((r = vmaCreateAllocator(&ai, &g_vk.vma)) != VK_SUCCESS) { rt_log("vk: vmaCreateAllocator failed (%d)", (int)r); return 0; }
     {   // DEBUG-VRAMHOG: REKARINA_VRAM_HOG_MB=<n> takes that much device memory away for the life of the process, to see
         // the port on a card with less VRAM (dedicated 256 MiB buffers, never used)

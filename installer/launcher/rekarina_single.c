@@ -15,6 +15,17 @@
    For tests/single_unpack_test.py: REKARINA_UNPACK_BUILTIN=off skips the built-in way, REKARINA_UNPACK_TAR=<path>
    names the tar.exe to fall back on, "off" none.
 
+   Under RecompLauncher (recomplauncher.com), which installs this file alone from a release and starts every program
+   with RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA (the game's {data} folder, made before it starts one): its Easy Setup
+   runs recomplauncher.json's setup step without a window, the first program of prepare.program that exists. That is
+   python\python.exe where the release's zip was installed, and this program where it came alone, with the same
+   arguments: -c <code> {install} <installer.oot's options>. This program then unpacks itself into {data}\setup (one
+   folder for every release, g_fixed) without a window and runs that folder's python with them, the folder in place of
+   {install}.
+   What it prints reaches RecompLauncher as it is ("progress <0-1> <text>" lines, the reason of a failure last), and
+   its exit code is the step's (prepare_step). Played without that step, {data} is Rekarina's folder when the player has
+   not chosen one: no question, and the launcher offers {data}\game, where the step builds (find_home).
+
    Messages are in Russian on a Russian Windows and in English elsewhere, as the launcher exe's are.
 
    Build: llvm/bin/llvm-windres -I runtime -O coff installer/launcher/rekarina.rc -o rekarina_rc.o, then
@@ -33,11 +44,24 @@ static unsigned long long g_offset, g_size;
 static HWND g_window;
 static volatile LONG g_result = -1;   /* the unpacking thread's answer: 0 done, 1 a file could not be written, 2 unpacking failed */
 static wchar_t g_why[1024];          /* what went wrong, for the message and unpack.log */
-static int g_quiet;                  /* --unpack-only: no window, no message box */
+static int g_quiet;                  /* --unpack-only or RecompLauncher's setup step: no window, no message box */
+static int g_prepare;                /* RecompLauncher's setup step: messages go to its output too */
 
 static int russian(void) { return (GetUserDefaultUILanguage() & 0x3ff) == 0x19; }
 
 static int exists(const wchar_t *path) { return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; }
+
+/* A line of the setup step's output (UTF-8), which RecompLauncher reads; nothing without an output to write to. */
+static void step_print(const wchar_t *text) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return;
+    static char utf8[8192];
+    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof utf8 - 1, NULL, NULL);
+    if (n < 1) return;
+    utf8[n - 1] = '\n';
+    DWORD put;
+    WriteFile(out, utf8, (DWORD)n, &put, NULL);
+}
 
 /* A line of <folder>\unpack.log (UTF-8), with the time and the version. */
 static void log_line(const wchar_t *text) {
@@ -60,7 +84,8 @@ static void log_line(const wchar_t *text) {
 }
 
 static void fail(const wchar_t *en, const wchar_t *ru) {
-    if (g_quiet) log_line(en);   /* a test or a script: nothing on the screen */
+    if (g_prepare) step_print(russian() ? ru : en);   /* the reason, last, where RecompLauncher shows it */
+    if (g_quiet) log_line(en);   /* a test, a script or the setup step: nothing on the screen */
     else MessageBoxW(NULL, russian() ? ru : en, L"Rekarina", MB_OK | MB_ICONERROR);
     ExitProcess(1);
 }
@@ -806,9 +831,25 @@ static int names_rekarina(const wchar_t *folder) {   /* the folder's own name ha
     return wcsstr(low, L"rekarina") != NULL;
 }
 
-/* home: Rekarina's folder, without a slash at its end. *asked: the player has just chosen it (the launcher is then
-   given <home>\game as the game folder to offer). Ends the program when the player closes the question. */
-static void find_home(const wchar_t *appdata, const wchar_t *args, int quiet, wchar_t *home, int *asked) {
+/* RecompLauncher's {data} folder for this game into out (no slash at its end, made if it is not there), when
+   RecompLauncher started this program (RECOMPLAUNCHER=1) and named one on a disk (RECOMPLAUNCHER_DATA). 0 otherwise. */
+static int recomplauncher_data(wchar_t *out) {
+    wchar_t flag[8];
+    DWORD k = GetEnvironmentVariableW(L"RECOMPLAUNCHER", flag, 8);
+    if (k != 1 || flag[0] != L'1') return 0;
+    k = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", out, PATH_CHARS - 120);
+    if (!k || k >= PATH_CHARS - 120) return 0;   /* unset, or too long for the buffers (the call then writes nothing) */
+    for (wchar_t *p = out; *p; p++)
+        if (*p == L'/') *p = L'\\';
+    tidy_home(out);
+    return wcslen(out) > 3 && out[1] == L':' && out[2] == L'\\' && make_dirs(out);
+}
+
+/* home: Rekarina's folder, without a slash at its end. *asked: the player has just chosen it, or it is RecompLauncher's
+   {data} (rl_data, NULL when RecompLauncher did not start this program): the launcher is then given <home>\game as the
+   game folder to offer. Ends the program when the player closes the question. */
+static void find_home(const wchar_t *appdata, const wchar_t *args, int quiet, const wchar_t *rl_data, wchar_t *home,
+                      int *asked) {
     wchar_t note[PATH_CHARS], old[PATH_CHARS], here[PATH_CHARS];
     *asked = 0;
     swprintf(home, PATH_CHARS, L"%ls\\Rekarina", appdata);
@@ -834,7 +875,13 @@ static void find_home(const wchar_t *appdata, const wchar_t *args, int quiet, wc
         wcscpy(home, here);
         return;
     }
-    if (!again && (exists(old) || quiet)) return;   /* an install made before the choice existed, or no window allowed */
+    if (!again && exists(old)) return;   /* an install made before the choice existed */
+    if (!again && rl_data) {   /* RecompLauncher's folder for the game, where its setup step builds: nothing to ask, */
+        wcscpy(home, rl_data);  /* and nothing written outside it (home.txt stays as it is) */
+        *asked = 1;
+        return;
+    }
+    if (quiet) return;   /* no window allowed */
     wcscpy(here, g_self);
     wchar_t *cut = wcsrchr(here, L'\\');
     if (cut) *cut = 0;
@@ -912,12 +959,161 @@ static void launcher_args(const wchar_t *args, wchar_t *out, size_t cap) {
     }
 }
 
+/* ---- RecompLauncher's setup step */
+
+/* arg added to cmd as one argument that the C runtime's reading of a command line gives back as it is: in quotes,
+   with the backslashes before a quote, and before the closing one, doubled. 0 when cap is too small. */
+static int append_arg(wchar_t *cmd, size_t cap, const wchar_t *arg) {
+    size_t n = wcslen(cmd);
+#define PUT(c) do { if (n + 2 >= cap) return 0; cmd[n++] = (c); } while (0)
+    if (n) PUT(L' ');
+    PUT(L'"');
+    for (const wchar_t *p = arg;; p++) {
+        size_t slashes = 0;
+        while (*p == L'\\') p++, slashes++;
+        if (!*p) {
+            for (size_t i = 0; i < slashes * 2; i++) PUT(L'\\');
+            break;
+        }
+        for (size_t i = 0; i < (*p == L'"' ? slashes * 2 + 1 : slashes); i++) PUT(L'\\');
+        PUT(*p);
+    }
+    PUT(L'"');
+#undef PUT
+    cmd[n] = 0;
+    return 1;
+}
+
+/* command with this program's standard handles (RecompLauncher's pipes) and no window; 1 with its exit code. */
+static int run_step(wchar_t *command, const wchar_t *cwd, DWORD *code) {
+    STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    HANDLE std[3] = {si.hStdInput, si.hStdOutput, si.hStdError};
+    for (int i = 0; i < 3; i++)   /* handed on only when they can be inherited */
+        if (std[i] && std[i] != INVALID_HANDLE_VALUE) SetHandleInformation(std[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(NULL, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, cwd, &si, &pi)) return 0;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+/* g_tree[0..n) names a folder (a \\?\ path): everything in it, then the folder. A link is taken, not what it names. */
+static wchar_t g_tree[32768];
+static void remove_tree(size_t n) {
+    WIN32_FIND_DATAW fd;
+    if (n + 3 < 32768) {
+        wcscpy(g_tree + n, L"\\*");
+        HANDLE h = FindFirstFileW(g_tree, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                size_t k = wcslen(fd.cFileName);
+                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || n + 1 + k + 3 >= 32768) continue;
+                g_tree[n] = L'\\';
+                wcscpy(g_tree + n + 1, fd.cFileName);
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    remove_tree(n + 1 + k);
+                else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                    RemoveDirectoryW(g_tree);
+                else {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(g_tree, FILE_ATTRIBUTE_NORMAL);
+                    DeleteFileW(g_tree);
+                }
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    g_tree[n] = 0;
+    RemoveDirectoryW(g_tree);
+}
+
+/* The setup folder under RecompLauncher is <home>\setup for every release (g_fixed), as our launcher's own updates
+   keep one folder (installer/update.py): the build of the game code then meets the same paths and compiles only what
+   changed, where a folder of each version's own name would compile all of it again (12 minutes to an hour). Each
+   release RecompLauncher installs is a new Rekarina.exe, so the folder may hold another version's files. */
+static int g_fixed;
+
+/* The folder's VERSION (the release's, at the zip's root) names this program's version. */
+static int folder_is_this_version(void) {
+    wchar_t path[PATH_CHARS + 16], have[64];
+    char text[64];
+    DWORD got = 0;
+    swprintf(path, PATH_CHARS + 16, L"%ls\\VERSION", g_dir);
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    int ok = ReadFile(f, text, sizeof text - 1, &got, NULL);
+    CloseHandle(f);
+    while (ok && got && (text[got - 1] == '\n' || text[got - 1] == '\r' || text[got - 1] == ' ')) got--;
+    text[ok ? got : 0] = 0;
+    return ok && MultiByteToWideChar(CP_UTF8, 0, text, -1, have, 64) > 1 && !wcscmp(have, g_version);
+}
+
+/* Another version's files out of the folder before this one's go in, all but its temp folder (a build's working files,
+   which let the next build compile only what changed) and unpack.log. The mark goes first, so a clearing cut short
+   never looks whole. */
+static void clear_setup(void) {
+    wchar_t all[PATH_CHARS + 16];
+    WIN32_FIND_DATAW fd;
+    swprintf(all, PATH_CHARS + 16, L"%ls\\unpacked.txt", g_dir);
+    DeleteFileW(all);
+    swprintf(all, PATH_CHARS + 16, L"%ls\\*", g_dir);
+    HANDLE h = FindFirstFileW(all, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..") || !_wcsicmp(fd.cFileName, L"temp") ||
+            !_wcsicmp(fd.cFileName, L"unpack.log"))
+            continue;
+        swprintf(g_tree, 32768, L"\\\\?\\%ls\\%ls", g_dir, fd.cFileName);
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            remove_tree(wcslen(g_tree));
+        else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            RemoveDirectoryW(g_tree);
+        else {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(g_tree, FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(g_tree);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+/* recomplauncher.json's setup step, where this program is what RecompLauncher installed: argv is this program, -c,
+   python's code, {install}, then installer.oot's options. The unpacked folder's python runs the code with the folder in
+   place of {install}; the step's exit code is that python's. */
+static int prepare_step(int argc, wchar_t **argv) {
+    static wchar_t command[32768], python[PATH_CHARS + 32];
+    swprintf(python, PATH_CHARS + 32, L"%ls\\python\\python.exe", g_dir);
+    if (!exists(python))
+        fail(L"Rekarina's files have no python\\python.exe. Download Rekarina.exe again.",
+             L"В файлах Rekarina нет python\\python.exe. Скачайте Rekarina.exe заново.");
+    command[0] = 0;
+    int ok = append_arg(command, 32768, python) && append_arg(command, 32768, L"-c") &&
+             append_arg(command, 32768, argv[2]) && append_arg(command, 32768, g_dir);
+    for (int i = 4; ok && i < argc; i++) ok = append_arg(command, 32768, argv[i]);
+    if (!ok) fail(L"The setup step's arguments are too long.", L"Аргументы шага установки слишком длинные.");
+    log_line(L"RecompLauncher's setup step: the folder's python runs it");
+    DWORD code = 1;
+    if (!run_step(command, g_dir, &code))
+        fail(L"Rekarina's setup did not start (python\\python.exe of its files).",
+             L"Установка Rekarina не запустилась (python\\python.exe из её файлов).");
+    wchar_t line[200];
+    swprintf(line, 200, L"RecompLauncher's setup step ended with code %lu", code);
+    log_line(line);
+    return (int)code;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, wchar_t *args, int show) {
     (void)prev, (void)show;
-    wchar_t base[PATH_CHARS], home[PATH_CHARS], launcher[PATH_CHARS], mark[PATH_CHARS];
-    int asked = 0;
+    wchar_t base[PATH_CHARS], home[PATH_CHARS], launcher[PATH_CHARS], mark[PATH_CHARS], rl_data[PATH_CHARS];
+    int asked = 0, argc = 0;
     int unpack_only = args && wcsstr(args, L"--unpack-only");
-    g_quiet = unpack_only;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    g_prepare = argv && argc >= 4 && !wcscmp(argv[1], L"-c");   /* RecompLauncher's setup step (prepare_step) */
+    int under_rl = recomplauncher_data(rl_data);
+    g_quiet = unpack_only || g_prepare;
     if (!GetModuleFileNameW(NULL, g_self, PATH_CHARS) || !read_trailer(g_version, 40))
         fail(L"This copy of Rekarina.exe is incomplete. Download it again.",
              L"Эта копия Rekarina.exe неполная. Скачайте её заново.");
@@ -926,15 +1122,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, wchar_t *args, int show) {
         fail(L"Windows did not say where local application data goes (LOCALAPPDATA).",
              L"Windows не сообщила, где хранить данные приложений (LOCALAPPDATA).");
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);   /* the folder dialog of find_home */
-    find_home(base, args, unpack_only, home, &asked);
-    swprintf(g_dir, PATH_CHARS, L"%ls\\setup\\%ls", home, g_version);
+    if (g_prepare && under_rl) wcscpy(home, rl_data);   /* the step builds under {data}: its setup folder goes there too */
+    else find_home(base, g_prepare ? NULL : args, g_quiet, under_rl ? rl_data : NULL, home, &asked);
+    g_fixed = under_rl && !_wcsicmp(home, rl_data);
+    if (g_fixed) swprintf(g_dir, PATH_CHARS, L"%ls\\setup", home);
+    else swprintf(g_dir, PATH_CHARS, L"%ls\\setup\\%ls", home, g_version);
     swprintf(g_zip, PATH_CHARS, L"%ls.zip", g_dir);
     swprintf(launcher, PATH_CHARS, L"%ls\\Rekarina-Launcher.exe", g_dir);
     swprintf(mark, PATH_CHARS, L"%ls\\unpacked.txt", g_dir);
-    if (!exists(mark) || !exists(launcher)) {
+    if (g_prepare) step_print(L"progress 0 Unpacking Rekarina's files");
+    if (!exists(mark) || !exists(launcher) || (g_fixed && !folder_is_this_version())) {
+        if (g_fixed && exists(mark)) {   /* our folder, another release's files */
+            log_line(L"another version's files in the folder: they go, all but temp");
+            clear_setup();
+        }
         if (!make_dirs(g_dir))
             fail(L"Rekarina could not make the folder for its files.", L"Rekarina не смогла создать папку для своих файлов.");
-        if (unpack_only) {   /* no window: nothing may come up on the screen of a test or a script */
+        if (g_quiet) {   /* no window: nothing may come up on the screen of a test, a script or the setup step */
             unpack(NULL);
         } else {
             waiting_window(inst);
@@ -965,6 +1169,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, wchar_t *args, int show) {
         }
     }
     if (unpack_only) return 0;   /* a test, or a setup script: the folder alone */
+    if (g_prepare) return prepare_step(argc, argv);
     wchar_t command[PATH_CHARS + 4096], game[PATH_CHARS];
     /* the game folder the launcher offers after the choice: beside the setup, under the same folder */
     static wchar_t rest[4096];

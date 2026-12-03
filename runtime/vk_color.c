@@ -12,12 +12,14 @@
 // On an HDR10 swapchain this pass does not run: the PQ encode grades with the same values (vk_color_hdr).
 #include "vk.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "cfg.h"
 #include "color_grade_spv.h"
 #include "host.h"
+#include "platform/platform.h"
 
 #define SLOTS 8
 
@@ -35,6 +37,8 @@ static struct {
     VkImageView src_view[SLOTS];   // the source view each slot's last frame read
     unsigned seen;                 // cfg_version the values below were read at
     float adj[4];                  // brightness (added), contrast, saturation, gamma
+    float out[4];                  // the values the pass uses: adj, or adj with the fade from black (adjusting)
+    int fade_only;                 // the pass runs for the fade alone (adj is "unchanged")
 } C = {.seen = ~0u};
 
 static int init(VkCtx *c) {
@@ -113,7 +117,39 @@ static int ensure_image(VkCtx *c, uint32_t w, uint32_t h) {
     return 1;
 }
 
-// The four values from the settings, re-read when they change. 1 when any differs from "unchanged".
+// The fade from black after an arrival hold (vk_arrive.c release, REKARINA_ARRIVE_FADE_MS). The game fades a new place in
+// from black over its first frames; a hold runs those frames unshown at the game's own step, so with the 2 s floor of
+// 2.0.9-rc.1 the whole fade went by behind the loading screen and the place came up at once from black, a hard cut
+// (the owner, 2026-12-02; a 60 fps video of loading the save: the picture's mean went 16 -> 79 in one frame, against
+// 16 -> 45 and a 0.3 s rise without the floor). Here the picture the player sees is faded in over the given time
+// instead: the pass scales the graded picture by the fade's share, for its first frames after the hold. The share
+// rises fast and settles slowly (1 - (1 - t)^2), as the game's own fade does: with no hold at all it went 16, 31, 39,
+// 45, 49 ... 82 over 0.33 s. The fade starts when vk_color_fade_in is called (the game's thread, as the hold ends) and
+// the render thread reads it.
+static volatile uint64_t fade_t0;   // plat_now_ns at the fade's start; 0: none
+static uint64_t fade_ns;
+void vk_color_fade_in(unsigned ms) {
+    if (!ms) return;
+    fade_ns = (uint64_t)ms * 1000000ull;
+    __atomic_store_n(&fade_t0, plat_now_ns() | 1, __ATOMIC_RELEASE);
+}
+static float fade_share(void) {   // 1: no fade under way
+    uint64_t t0 = __atomic_load_n(&fade_t0, __ATOMIC_ACQUIRE), now = plat_now_ns();
+    if (!t0) return 1.0f;
+    if (now < t0) return 0.0f;
+    if (now - t0 >= fade_ns) {
+        __atomic_compare_exchange_n(&fade_t0, &t0, 0, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        return 1.0f;
+    }
+    float t = (float)((double)(now - t0) / (double)fade_ns);
+    return 1.0f - (1.0f - t) * (1.0f - t);
+}
+
+// The four values from the settings, re-read when they change, into C.out with the fade. 1 when the pass has work:
+// any value differs from "unchanged", or a fade is under way.
+// The fade multiplies the graded picture by f. The pass computes pow(sat((c + b - 0.5) * k + 0.5), g), with sat linear
+// in its argument, so f times it is the same pass with that argument scaled by m = f^(1/g): contrast k*m and
+// brightness b + 0.5/k - 0.5/(k*m).
 static int adjusting(void) {
     unsigned v = cfg_version();
     if (v != C.seen) {
@@ -123,7 +159,18 @@ static int adjusting(void) {
         C.adj[2] = (float)cfg_double("REKARINA_COLOR_SATURATION") / 100.0f;
         C.adj[3] = (float)cfg_double("REKARINA_COLOR_GAMMA");
     }
-    return C.adj[0] != 0.0f || C.adj[1] != 1.0f || C.adj[2] != 1.0f || C.adj[3] != 1.0f;
+    int base = C.adj[0] != 0.0f || C.adj[1] != 1.0f || C.adj[2] != 1.0f || C.adj[3] != 1.0f;
+    memcpy(C.out, C.adj, sizeof C.out);
+    float f = fade_share();
+    C.fade_only = 0;
+    if (f >= 1.0f) return base;
+    float k = C.adj[1] != 0.0f ? C.adj[1] : 1.0f, g = C.adj[3] > 0.0f ? C.adj[3] : 1.0f;
+    float m = powf(f, 1.0f / g);
+    if (m < 1e-3f) m = 1e-3f;
+    C.out[0] = C.adj[0] + 0.5f / k - 0.5f / (k * m);
+    C.out[1] = k * m;
+    C.fade_only = !base;
+    return 1;
 }
 
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkPipelineStageFlags2 ss, VkAccessFlags2 sa,
@@ -171,8 +218,8 @@ void vk_color_not_drawn_hdr(void) {
 // the profile changes anything.
 int vk_color_hdr(float adj[4], const int crop[4]) {
     if (!adjusting()) return 0;
-    memcpy(adj, C.adj, sizeof C.adj);
-    applied(crop, 1);
+    memcpy(adj, C.out, sizeof C.out);
+    if (!C.fade_only) applied(crop, 1);
     return 1;
 }
 
@@ -182,7 +229,7 @@ VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
     if (!C.tried) init(c);
     if (!C.ok) return not_drawn(1, crop), VK_NULL_HANDLE;
     if (!ensure_image(c, (uint32_t)crop[2], (uint32_t)crop[3])) return not_drawn(2, crop), VK_NULL_HANDLE;
-    applied(crop, 0);
+    if (!C.fade_only) applied(crop, 0);
     slot %= SLOTS;
     if (C.src_view[slot]) vkDestroyImageView(c->device, C.src_view[slot], NULL);
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = src,
@@ -207,7 +254,7 @@ VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.pipe);
     rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 2, w);
     struct { int32_t offset[2], size[2]; float adj[4]; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
-                                                              {C.adj[0], C.adj[1], C.adj[2], C.adj[3]}};
+                                                              {C.out[0], C.out[1], C.out[2], C.out[3]}};
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, ((uint32_t)crop[2] + 7) / 8, ((uint32_t)crop[3] + 7) / 8, 1);
     // later submissions that write src wait for this read; FSR and the blit read the output

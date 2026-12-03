@@ -124,10 +124,15 @@ WIN_FILES = FILES
 # Linux: NVIDIA's DLSS library for Linux from the same repository and tag, which NGX (the driver's libnvidia-ngx.so.1)
 # loads from beside the game (runtime/vk_dlaa.c; runtime/resolution.c dlss_dll takes any libnvidia-ngx-dlss.so.<version>
 # there, so a later pin must also take the older file away). AMD's SDK and Streamline are Windows libraries: on Linux
-# FSR is the game's own and frame generation is not offered (a player's report, 2026-11-28: no DLSS on Linux at all).
+# FSR is the game's own (a player's report, 2026-11-28: no DLSS on Linux at all). DLSS Frame Generation runs on Linux
+# through NGX itself (runtime/vk_dlaa.c vk_ngxfg_*, runtime/vk_ngxsc.c) with NVIDIA's frame generation library
+# for Linux from the same tag, which NGX loads from beside the game like the DLSS one.
 LINUX_FILES = (
     File('libnvidia-ngx-dlss.so.310.9.16', 'dlss', 'dlss', DLSS_RAW_LINUX.format('310.9.16', 'libnvidia-ngx-dlss.so.310.9.16'),
          59481944, '30982c937afed85c96b8d313323de9a650a2eec6de1bb0f714b21750f4ce98f6'),
+    File('libnvidia-ngx-dlssg.so.310.9.16', 'dlssg', 'dlssg',
+         DLSS_RAW_LINUX.format('310.9.16', 'libnvidia-ngx-dlssg.so.310.9.16'),
+         7391232, '574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7'),
 )
 FILES = WIN_FILES if WIN else LINUX_FILES
 
@@ -428,11 +433,12 @@ def gpu_key(gpu):
 
 def groups_for(gpu, windows=None):
     """The groups this card can use. An unknown card gets FSR 3.1 only: it runs on any Vulkan card. Off Windows (windows:
-    False; None asks this machine) only DLSS, for an RTX card: LINUX_FILES has NVIDIA's DLSS library for Linux, and the
-    Windows libraries (AMD's FSR SDK, Streamline) cannot load there (a Linux setup once downloaded 100 MB of them)."""
+    False; None asks this machine) only NVIDIA's, for an RTX card: LINUX_FILES has NVIDIA's DLSS library for Linux and,
+    from the RTX 40 series on (where NVIDIA's driver runs it), its frame generation library; the Windows libraries (AMD's
+    FSR SDK, Streamline) cannot load there (a Linux setup once downloaded 100 MB of them)."""
     rtx = gpu.rtx if gpu else None
     if not (WIN if windows is None else windows):
-        return ['dlss'] if rtx and rtx >= 20 else []
+        return (['dlss', 'dlssg'] if rtx >= 40 else ['dlss']) if rtx and rtx >= 20 else []
     groups = ['fsr']
     if rtx and rtx >= 20:
         groups.append('dlss')

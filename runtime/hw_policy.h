@@ -63,7 +63,7 @@ typedef struct HwPolicy {
     uint8_t foliage_shadow_off;      // foliage shadow culling off (vk_exec_draw.c foliage_shadow_default)
     uint8_t shadow_noclamp;          // shadow cascades drawn without the device's depth clamp (REKARINA_SHADOW_CLAMP)
     uint8_t mesh_task_cond;          // task-shader draws keep the game's render conditions (REKARINA_MESH_TASK_COND)
-    uint8_t mesh_task_emu;           // task-shader draws through the mesh emulation (REKARINA_MESH_EMULATE=tasks)
+    uint8_t mesh_task_emu;           // triangle mesh draws through the mesh emulation (REKARINA_MESH_EMULATE=meshes)
     uint8_t color_tail_refused;      // colour images not bound into a texture's tail (REKARINA_COLOR_TAIL_BIND)
     uint8_t mirror_sparse;           // partial VRAM mirrors on sparse buffers (REKARINA_MIRROR_SPARSE)
     uint16_t import_grace_s;         // seconds imported host memory is kept after its last use (REKARINA_IMPORT_GRACE_S)

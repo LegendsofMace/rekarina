@@ -5,6 +5,11 @@ the scratch folder).
 
     python tests/single_unpack_test.py
 
+Under RecompLauncher (RECOMPLAUNCHER=1, RECOMPLAUNCHER_DATA): its setup step (-c <code> {install} <options>) unpacks
+into {data}\\setup\\<version> and runs that folder's python with the same arguments, the folder in place of {install},
+its output and exit code passed on; Play without the step offers {data}\\game and asks nothing. An echo program
+compiled here stands in for python.exe and Rekarina-Launcher.exe.
+
 Needs a clang for Windows: REKARINA_CLANG, the setup folder's own llvm\\bin\\clang.exe, or one on PATH; skipped
 without one.
 """
@@ -21,6 +26,34 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = '9.9.9-test'
 SYSTEM32 = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32'
+# python.exe's and Rekarina-Launcher.exe's stand-in: its arguments one a line (UTF-8) to ECHO_OUT or its output, and
+# exit code 3 with a reason on its error output when one of them is --fail. A windows program, so no console comes up.
+ECHO = r'''
+#include <windows.h>
+#include <shellapi.h>
+#include <wchar.h>
+int WINAPI wWinMain(HINSTANCE a, HINSTANCE b, wchar_t *c, int d) {
+    int argc = 0, failed = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc), path[1024];
+    HANDLE out = GetEnvironmentVariableW(L"ECHO_OUT", path, 1024)
+        ? CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL) : GetStdHandle(STD_OUTPUT_HANDLE);
+    static char u[32768];
+    for (int i = 0; i < argc; i++) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, u, sizeof u - 1, NULL, NULL);
+        u[n - 1] = '\n';
+        DWORD put;
+        WriteFile(out, u, (DWORD)n, &put, NULL);
+        if (!wcscmp(argv[i], L"--fail")) failed = 1;
+    }
+    CloseHandle(out);
+    if (failed) {
+        DWORD put;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), "the reason\n", 11, &put, NULL);
+        return 3;
+    }
+    return 0;
+}
+'''
 
 
 def find_clang():
@@ -63,6 +96,12 @@ class SingleUnpackTest(unittest.TestCase):
         cls.exe, cls.infos = cls.make('Rekarina.exe', cls.files)
         cls.ascii_files = {k: v for k, v in cls.files.items() if k.isascii()}
         cls.ascii_exe, _ = cls.make('Rekarina-ascii.exe', cls.ascii_files)
+        (cls.tmp / 'echo.c').write_text(ECHO)
+        subprocess.run([clang, '-O2', '-mwindows', '-municode', str(cls.tmp / 'echo.c'), '-lshell32', '-o',
+                        str(cls.tmp / 'echo.exe')], check=True)
+        echo = (cls.tmp / 'echo.exe').read_bytes()
+        cls.rl_exe, _ = cls.make('Rekarina-rl.exe', {'Rekarina-Launcher.exe': echo, 'python/python.exe': echo,
+                                                     'installer/oot.py': b'# stand-in\n', 'VERSION': VERSION.encode() + b'\n'})
         cls.n = 0
 
     @classmethod
@@ -154,6 +193,72 @@ class SingleUnpackTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('data\\stored.bin: its CRC-32 differs', log)
         self.assertIsNone(mark)
+
+    def rl_env(self, base):
+        """RecompLauncher's environment, with a local application data folder of the test's own."""
+        env = dict(os.environ, RECOMPLAUNCHER='1', RECOMPLAUNCHER_DATA=str(base / 'recompdata'),
+                   LOCALAPPDATA=str(base / 'local'))
+        for name in ('REKARINA_UNPACK_TAR', 'REKARINA_UNPACK_BUILTIN', 'ECHO_OUT'):
+            env.pop(name, None)
+        (base / 'local').mkdir(parents=True, exist_ok=True)
+        return env
+
+    def test_recomplauncher_setup_step(self):
+        type(self).n += 1
+        base = self.tmp / f'rl{self.n}'
+        data = base / 'recompdata'
+        folder = data / 'setup'                  # one folder for every release, so a build meets the same paths
+        (folder / 'sub').mkdir(parents=True)     # an older release's files there
+        (folder / 'unpacked.txt').write_text('the built-in unpacker\n')
+        (folder / 'VERSION').write_text('1.0.0\n')
+        (folder / 'sub' / 'file.bin').write_bytes(b'x' * 1000)
+        (folder / 'gone.txt').write_text('a file the new release does not have\n')
+        (folder / 'temp').mkdir()
+        (folder / 'temp' / 'work.bin').write_bytes(b'a build\'s working file')
+        code = "import runpy, sys; print(\"a quote\"); sys.path.insert(0, sys.argv.pop(1))"
+        rest = ['--game=D:\\a b\\x "q".nup', '--dest', str(data) + '/game', 'tail\\', 'Ünïcode ✓', '', '--vendor-library',
+                'none']
+        p = subprocess.run([str(self.rl_exe), '-c', code, str(base) + '\\', *rest], env=self.rl_env(base),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+        lines = p.stdout.decode('utf-8').split('\n')
+        self.assertEqual(p.returncode, 0, lines)
+        self.assertEqual(lines[0], "progress 0 Unpacking Rekarina's files")
+        self.assertEqual(Path(lines[1]).resolve(), (folder / 'python' / 'python.exe').resolve())
+        self.assertEqual(lines[2:-1], ['-c', code, str(folder), *rest])   # the folder in place of {install}
+        self.assertEqual(lines[-1], '')
+        self.assertEqual((folder / 'VERSION').read_text(), VERSION + '\n')
+        self.assertTrue((folder / 'unpacked.txt').is_file())
+        self.assertFalse((folder / 'sub').exists() or (folder / 'gone.txt').exists(), 'the older release\'s files stay')
+        self.assertEqual((folder / 'temp' / 'work.bin').read_bytes(), b'a build\'s working file')
+        self.assertEqual(list((base / 'local').iterdir()), [], 'nothing written outside RecompLauncher\'s folder')
+        log = (folder / 'unpack.log').read_text(encoding='utf-8')
+        self.assertIn("another version's files in the folder", log)
+        self.assertIn("RecompLauncher's setup step ended with code 0", log)
+
+        # the same release again: nothing unpacked; a step that fails passes on its exit code and its last words
+        (folder / 'mine.txt').write_text('stays\n')
+        p = subprocess.run([str(self.rl_exe), '-c', code, str(base), '--fail'], env=self.rl_env(base),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+        out = p.stdout.decode('utf-8')
+        self.assertEqual(p.returncode, 3, out)
+        self.assertTrue(out.rstrip().endswith('the reason'), out)
+        self.assertTrue((folder / 'mine.txt').is_file())
+
+        # Play without the step: no question, and the launcher is offered {data}\game
+        env = self.rl_env(base)
+        env['ECHO_OUT'] = str(base / 'launcher-args.txt')
+        p = subprocess.run([str(self.rl_exe)], env=env, timeout=300)
+        self.assertEqual(p.returncode, 0)
+        deadline = time.monotonic() + 30
+        got = []
+        while time.monotonic() < deadline:
+            path = base / 'launcher-args.txt'
+            got = path.read_text(encoding='utf-8').split('\n') if path.is_file() else []
+            if '--dest' in got:
+                break
+            time.sleep(0.2)
+        self.assertEqual(got[1:3], ['--dest', str(data / 'game')], got)
+        self.assertEqual(list((base / 'local').iterdir()), [])
 
     def test_damaged_deflated(self):
         """Windows' tar.exe, where there is one, does not take a damaged zip either."""

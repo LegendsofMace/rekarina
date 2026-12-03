@@ -268,6 +268,7 @@ static struct { int on; uint64_t n, total, loop, sets, ubo, ssbo, tex, img, push
 static VkDescriptorBufferInfo gmem_par[2];
 #endif
 static CbRes *cb_res(VkExec *ex);
+static int mesh_emu_ready(void);
 void vk_exec_draw_par_prepare(VkExec *ex) {
     cb_res(ex);
     dummies_init();
@@ -276,6 +277,7 @@ void vk_exec_draw_par_prepare(VkExec *ex) {
     vk_usnap_par_view();
 #ifdef GAME_NS2
     gmem_par[0] = gmem_info(ex, 0), gmem_par[1] = gmem_info(ex, 1);
+    mesh_emu_ready();   // the emulated draws' buffer, made here rather than by two chunks at once (vk_exec_par_emu)
 #endif
 }
 
@@ -1597,7 +1599,7 @@ static void answers_for(VkExec *ex, int st, const uint8_t *ctl, uint32_t mask, G
 // stages, vk_pipeline_async_on): a shader not translated yet is queued and NULL returned with *pending = 1. await: a
 // shader queued earlier is waited for (gfx_shader_await) instead.
 static int sf_mvprev;   // shader_for asks for the vertex shader's last-frame variant (per-object motion)
-static int sf_msc;      // shader_for asks for the mesh stage as a compute kernel (mesh_emulate)
+static _Thread_local int sf_msc;   // shader_for asks for the mesh stage as a compute kernel (mesh_emulate; chunks too)
 
 static const GfxShader *shader_for(VkExec *ex, int st, int *present, int *pending, int await) {
     const uint8_t *ctl, *code;
@@ -6287,7 +6289,7 @@ int vk_exec_mesh_emulated(void) { return mesh_emu_wanted(); }
 // indirect mesh draw without a task shader, under a GPU condition (program 4047, ms 26b35affbec03a57, both rc.7 runs of
 // Jin's report, 2026-11-26): so on these chips every triangle mesh draw runs emulated (2, "meshes"), as the RX 5000
 // cards' do; "tasks" (1) keeps the rc.7 rule as a test value. RedTunic draws every mesh draw of those chips through
-// compute too.
+// compute too. Mode 2 is also RADV's below RDNA 4 (hw_policy.c, the light tile pass's mesh draw hung RDNA 3 there).
 static int mesh_emu_tasks(void) {
     static int on = -1;
     if (on < 0) {
@@ -6297,7 +6299,7 @@ static int mesh_emu_tasks(void) {
         on = !mesh_emu_wanted() && vk_ctx()->has_buffer_device_address && vk_pipeline_mesh_on() ? mode : 0;
         if (on == 2)
             rt_log("vk_exec: triangle mesh draws run emulated, with or without a task shader; point and line meshes on the card's "
-                   "mesh shaders (%s)", set ? "REKARINA_MESH_EMULATE=meshes" : "this GPU's driver (Navi 21 to 23, Intel's Windows driver); REKARINA_MESH_EMULATE=0: native");
+                   "mesh shaders (%s)", set ? "REKARINA_MESH_EMULATE=meshes" : "this GPU's driver (Navi 21 to 23, RADV below RDNA 4, Intel's Windows driver); REKARINA_MESH_EMULATE=0: native");
         else if (on == 1)
             rt_log("vk_exec: draws through a task shader run emulated, other mesh draws on the card's mesh shaders "
                    "(REKARINA_MESH_EMULATE=tasks)");
@@ -6359,6 +6361,15 @@ static int mesh_emu_buffer(void) {
 // its marker constants is built with the buffer's address in them (vk_pipeline.c meshc_module), and without the buffer
 // every such build at the entry step failed and was made again in play.
 int vk_exec_mesh_emu_any(void) { return (mesh_emu_wanted() || mesh_emu_tasks()) && mesh_emu_buffer(); }
+
+// The entry step (vk_pipeline.c mk_queue): 0 where a mesh draw whose mesh shader outputs triangles never runs on the
+// card's own mesh shaders: every such draw emulated (no mesh shaders, REKARINA_MESH_EMULATE=1, or mode 2 of
+// mesh_emu_tasks), or in mode 1 the ones with a task shader (has_task).
+int vk_exec_mesh_tris_native(int has_task) {
+    if (mesh_emu_wanted()) return 0;
+    int m = mesh_emu_tasks();
+    return !(m == 2 || (m == 1 && has_task));
+}
 
 // The barriers of an emulated draw (REKARINA_MESH_EMU_BARRIER=narrow; off by default until a Radeon RX 6000 and a Steam
 // Deck confirm it: the full barrier at each step otherwise, as before).
@@ -6743,8 +6754,61 @@ static void ep_record(VkExec *ex, VkDeviceSize so, const uint8_t *k8, uint32_t m
     vk_completion_add(ex->fence, ep_done, m);
 }
 
+// ---- Emulated mesh draws inside a stretch's chunk (REKARINA_PAR_EMU, default 1)
+// Every mesh draw runs emulated on a card without mesh shaders (the RX 5000 cards), every triangle one on AMD's Windows
+// driver for Navi 21 to 23 and on Intel's (mesh_emu_tasks). Each ended the draw stretch it was in (vk_exec.c par_try),
+// so most of a frame's draws were recorded by the replay thread itself: an RX 5700 XT's sections at the Market (a
+// player's report, 2026-12-02, 2.0.9-rc.2) showed 2,030 resource binds a frame on the replay thread against 290 on an
+// RTX whose mesh draws are its own, 11 chunks a frame against 38, and the replay at 17.8 ms of a 19.5 ms frame with
+// the GPU busy 14.2 ms. A direct emulated draw is now a draw of the stretch: its chunk records it as the replay thread
+// would, with its pass ended for the kernels and begun again after them (vk_exec_inline_begin / _end: a full barrier,
+// the chunk's own rendering info), the same commands in the same order on the GPU. What differs on a chunk thread:
+// - the occlusion query: the walk cut the segment at this draw (vk_exec.c par_try) and gave it a slot of its own; the
+//   query of the draws before it ends inside their pass, and the draw's slot begins after the kernels (or at the next
+//   draw, if this one is skipped before them);
+// - the barriers are full ones (no narrow barriers, no argument ring: slot 0 with its clear, as a kernel with marker
+//   constants has it), and no batch (mesh_emu_batch_take is the replay thread's; with batches on the draws end the
+//   stretch as before);
+// - the emulation buffer is made on the replay thread before the chunks (vk_exec_draw_par_prepare).
+// An indirect mesh draw still ends the stretch (its count copies end the pass).
+static _Thread_local int emu_chunk_q = -2;   // the draw's query slot while its kernels are recorded (-2: none held)
+int vk_exec_par_emu(void) {
+    static int on = -1;
+    if (on < 0) {
+        int want = rt_knob("PAR_EMU", "1");
+        on = want && !mesh_emu_batch_n();
+        if (want && (mesh_emu_wanted() || mesh_emu_tasks()))
+            rt_log("vk_exec: emulated mesh draws %s", on ? "are recorded in the draw stretches' chunks (REKARINA_PAR_EMU=0: they end "
+                                                           "the stretch)" : "end the draw stretch (batches are on)");
+    }
+    return on;
+}
+
+static int mesh_emu_ready(void) { return vk_exec_par_emu() && (mesh_emu_wanted() || mesh_emu_tasks()) ? mesh_emu_buffer() : 0; }
+
+static void mesh_emulate_(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind *di);
 static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind *di) {
+    if (!vk_par_worker) return mesh_emulate_(ex, d, di);
+    if (ex->render_disabled || !ex->prog || di) return;   // (the walk cut nothing and gave no slot for it; di: never in a chunk)
+    emu_chunk_q = vk_exec_oq_worker_pend_take();
+    vk_exec_oq_worker_close(ex);
+    mesh_emulate_(ex, d, di);
+    if (emu_chunk_q != -2) vk_exec_oq_worker_slot(emu_chunk_q);   // skipped before its kernels: the next draw begins it
+    emu_chunk_q = -2;
+}
+
+static void emu_chunk_full(VkExec *ex) {   // ALL to ALL, as vk_exec_barrier outside a pass
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
+    VkDependencyInfo dep = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(ex->cb, &dep);
+    ex->recorded++;
+}
+
+static void mesh_emulate_(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind *di) {
     if (ex->render_disabled || !ex->prog) return;
+    const int chunk = vk_par_worker;
     const uint8_t *ctl, *code;
     uint32_t len;
     int task = find_stage(ex->prog, NVN_STAGE_TS, &ctl, &code, &len);
@@ -6888,7 +6952,7 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
         // A batch (mesh_emu_batch_take): the kernels go before the pass into the batch's command buffers, the draw stays in
         // the pass, which goes on unbroken.
         VkDeviceSize so = 0;
-        if (mesh_emu_batch_take(ex, msc, tsc, total > piece, &so)) {
+        if (!chunk && mesh_emu_batch_take(ex, msc, tsc, total > piece, &so)) {
             EmuSaved sv;
             if (task) {
                 emu_step = "the task kernel (batched)";
@@ -6924,8 +6988,14 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
             // results while the game's dispatch still wrote them: the grass flashing white in patches on RX 6600 to 6950,
             // where every triangle mesh draw runs emulated, gone with REKARINA_MESH_EMULATE=0 (2026-11-27). Narrowed to what the
             // kernels need (mesh_emu_before_kernels).
-            mesh_emu_before_kernels(ex);
-            int ring = mesh_emu_ring() && !emu_kernel_fixed(msc) && !(tsc && emu_kernel_fixed(tsc));
+            if (chunk) {   // the chunk's pass ends (its draws' query ended in mesh_emulate) behind a full barrier
+                int reopen = 0;
+                if (!vk_exec_inline_begin(&reopen)) return;
+                emu_chunk_full(ex);
+            } else {
+                mesh_emu_before_kernels(ex);
+            }
+            int ring = !chunk && mesh_emu_ring() && !emu_kernel_fixed(msc) && !(tsc && emu_kernel_fixed(tsc));
             so = ring ? mesh_emu_slot(ex) : 0;
             if (!ring && (di || task)) {
                 emu_step = "clear the arguments";
@@ -6952,7 +7022,8 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
                 if (di) vkCmdDispatchIndirect(ex->cb, ib, io);
                 else vkCmdDispatch(ex->cb, d->count, 1, 1);
                 ex->dispatch_end_at = ++ex->recorded;
-                mesh_emu_after_task(ex);
+                if (chunk) emu_chunk_full(ex);
+                else mesh_emu_after_task(ex);
             }
             emu_step = "the mesh kernel";
             bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, cp);
@@ -6964,8 +7035,24 @@ static void mesh_emulate(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
             else if (di) vkCmdDispatchIndirect(ex->cb, ib, io);
             else vkCmdDispatch(ex->cb, n, 1, 1);
             ex->dispatch_end_at = ++ex->recorded;
-            ep_record(ex, so, gfx_shader_key(msc), max_meshlets, 0, task);   // DEBUG-EMUPEEK
-            mesh_emu_before_draw(ex);   // the meshlets are written before the draw reads them as vertices, indices and arguments
+            if (chunk) {   // a full barrier and the chunk's pass again; the draw's query begins at it (prepare_stages)
+                vk_exec_inline_end(2);
+                // A draw in pieces: each piece ends the pass again, which ends the query, and the walk gave the draw one
+                // slot. The slot begins at the last piece, so the draws after it in the stretch are counted; the pieces
+                // before it are not (no run has logged a draw in pieces in a chunk so far: said once).
+                if (done + n >= total) {
+                    vk_exec_oq_worker_slot(emu_chunk_q);
+                    emu_chunk_q = -2;
+                } else {
+                    static uint8_t said;
+                    if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+                        rt_log("vk_exec: an emulated mesh draw in %u pieces inside a draw stretch's chunk: the samples of "
+                               "its pieces before the last are not counted", (total + piece - 1) / piece);
+                }
+            } else {
+                ep_record(ex, so, gfx_shader_key(msc), max_meshlets, 0, task);   // DEBUG-EMUPEEK
+                mesh_emu_before_draw(ex);   // the meshlets are written before the draw reads them as vertices, indices and arguments
+            }
         }
         emu_step = "the draw's pipeline and resources";
         prep_emu_vs = vs;
@@ -7033,9 +7120,10 @@ static void op_draw_mesh(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
                    (unsigned long long)ex->ssbo[NVN_STAGE_MS][1].addr, (unsigned long long)ex->ssbo[NVN_STAGE_MS][1].size,
                    (unsigned long long)ex->ssbo[NVN_STAGE_TS][0].addr);
     }
-    // (a chunk of a parallel stretch never holds an emulated task draw, vk_exec.c par_try ends the stretch before it;
-    // were one there all the same, it takes the card's path: the emulation ends the pass, which a chunk cannot)
-    if (mesh_emu_wanted() || (!vk_par_worker && mesh_task_emulated(ex->prog))) return mesh_emulate(ex, d, di);
+    // (a chunk of a parallel stretch holds an emulated draw only with REKARINA_PAR_EMU, vk_exec.c par_try ends the stretch
+    // before it otherwise; were one there all the same, it takes the card's path)
+    if (mesh_emu_wanted() || ((!vk_par_worker || vk_exec_par_emu()) && mesh_task_emulated(ex->prog)))
+        return mesh_emulate(ex, d, di);
     if (!vk_pipeline_mesh_on())
         return warn_once(W_PIPELINE, "a mesh draw on a GPU without VK_EXT_mesh_shader task and mesh shaders: skipped");
     VkBuffer ib = VK_NULL_HANDLE;

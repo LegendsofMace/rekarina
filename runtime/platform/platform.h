@@ -352,6 +352,9 @@ uint32_t plat_process_id(void);
 // CPU time of the process since it started (user and kernel), and wall time since it started, in ns; 0 when unknown.
 uint64_t plat_process_cpu_ns(void);
 uint64_t plat_process_uptime_ns(void);
+// When the machine last started, in seconds since 1970 (the wall clock less the time since boot, sleep included); 0
+// when unknown. Two reads in one boot agree within a few seconds unless the clock was set in between.
+int64_t plat_boot_time_s(void);
 uint64_t plat_unix_time_ns(void);         // wall clock, ns since 1970
 void plat_local_time(struct tm *out);      // the wall clock now in the local time zone
 int plat_localtime(int64_t unix_s, struct tm *out);   // a POSIX time in the local time zone; 0 out of range

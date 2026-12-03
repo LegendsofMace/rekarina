@@ -100,7 +100,8 @@ struct GfxShader {
     uint32_t in_mask, out_mask;                            // user Locations of Input / Output variables
     GfxShaderIo in[32], out[32];
     uint32_t local[3];
-    uint32_t mvprev_banks;                                 // .res.json "mvprev_banks" (patch 0015), 0 none
+    uint8_t mesh_prim;                                     // a mesh shader's output: 1 points, 2 lines, 3 triangles, 0 other
+    uint32_t mvprev_banks;                                // .res.json "mvprev_banks" (patch 0015), 0 none
     // DEBUG-DEPTHNDC (REKARINA_DEPTH_NDC=shader, ndc_twin_make): ndc_done, this is a twin whose module converts the depth;
     // ndc_twin, the twin of this shader, where its module could be converted
     uint8_t ndc_done;
@@ -1238,6 +1239,11 @@ static void reflect_spirv(GfxShader *s) {
         uint32_t id = len > 1 ? a[0] : 0;
         if (op == OP_EXECUTION_MODE && len >= 6 && a[1] == EM_LOCAL_SIZE) {
             s->local[0] = a[2], s->local[1] = a[3], s->local[2] = a[4];
+        } else if (op == OP_EXECUTION_MODE && len >= 3 && s->stage == GFX_STAGE_MS) {
+            // OutputPoints 27, OutputLinesEXT 5269, OutputTrianglesEXT 5298
+            if (a[1] == 27) s->mesh_prim = 1;
+            else if (a[1] == 5269) s->mesh_prim = 2;
+            else if (a[1] == 5298) s->mesh_prim = 3;
         } else if (op == OP_DECORATE && len >= 4 && id < bound) {
             if (a[1] == DEC_LOCATION) loc[id] = (int32_t)a[2] + 1;
             else if (a[1] == DEC_COMPONENT) packed[id] = 1;
@@ -3815,6 +3821,7 @@ uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]) {
 }
 
 void gfx_shader_local_size(const GfxShader *s, uint32_t local[3]) { memcpy(local, s->local, sizeof s->local); }
+int gfx_shader_mesh_prim(const GfxShader *s) { return s->mesh_prim; }
 
 // ---- answers met in play
 // The translated-shader key includes the answers a draw's state implies, so a translation made without play (the

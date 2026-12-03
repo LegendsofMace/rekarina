@@ -188,7 +188,17 @@ never read.
   (`installer/progress_lines.py`), the reason of a failure last, and "progress 1 Already built" when a new release
   changes nothing the folder was built from. NVIDIA's and AMD's libraries are ticks on its setup screen with their
   licenses: the step passes `--vendor-library none`, and each tick adds its publisher.
-- **Play** starts `recompdata/game/Rekarina.exe` (Linux: `Rekarina`); the launcher window is the fallback.
+- **On Windows it installs `Rekarina.exe` alone**, the one file, not the zip (its rules take a file named like the
+  game). The step's program list ends with it, after the zip's and the AppImage's Python, and it takes the same
+  arguments: under `RECOMPLAUNCHER=1` with `-c` first, it unpacks itself into `{data}/setup` without a window and runs
+  that folder's Python with them, the folder in place of `{install}`, passing on what it prints and its exit code
+  (`installer/launcher/rekarina_single.c` prepare_step). The folder keeps its path from release to release, as our
+  own updates keep theirs, so the next build compiles only what changed; another version's files are cleared first,
+  all but its `temp`. Until 2.0.9 the list named only the Python of a folder, and Easy Setup on Windows stopped with
+  "Its setup program is missing".
+- **Play** starts `recompdata/game/Rekarina.exe` (Linux: `Rekarina`); the launcher window is the fallback, and on
+  Windows the one file is the last: with no folder chosen by the player, it takes `{data}` as Rekarina's folder,
+  asks nothing and offers `{data}/game`, where the step builds.
 - **Settings, saves, logs:** `{data}/game/rekarina.ini` (a few of its keys as rows on its settings screen),
   `{data}/game/profile`, `{data}/game/logs`.
 - **No self-update** under `RECOMPLAUNCHER=1`, which it sets for everything it starts: the launcher asks for no update

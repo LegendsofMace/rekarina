@@ -16,6 +16,8 @@
 #define COBJMACROS
 #include <windows.h>
 #include <dxgi.h>
+#else
+#include <dirent.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,7 +66,21 @@ static struct {
     PFN_vkGetSwapchainImagesKHR images;
     PFN_vkAcquireNextImageKHR acquire;
     PFN_vkQueuePresentKHR present;
+    volatile int ngx_on;   // NGX's path (vk_dlssg_ngx_path): vk_ngxsc.c's swapchain runs (vk_dlssg_ngx_frame)
 } S = {.wanted = -1};
+
+// Where DLSS Frame Generation runs through NGX itself (vk_dlaa.c vk_ngxfg_*, vk_ngxsc.c) instead of
+// NVIDIA Streamline: the Linux build, which has no Streamline, and Windows with REKARINA_DLSSG_NGX=1 (a test of that path
+// on an RTX card; Streamline is then not loaded).
+int vk_dlssg_ngx_path(void) {
+#ifdef _WIN32
+    static int v = -1;
+    if (v < 0) v = rt_knob("DLSSG_NGX", "0") != 0;
+    return v;
+#else
+    return 1;
+#endif
+}
 
 static void sl_line(const char *line) { rt_log("%s", line); }
 
@@ -144,6 +160,14 @@ int vk_dlssg_early(void) {
     if (S.loaded) return S.loaded > 0;
     S.loaded = -1;
     fg_guard_arm("dlss");   // a crash from here to the first generated frames: the next start goes without (report.c)
+    if (vk_dlssg_ngx_path()) {   // NGX's frame generation: nothing to load before the instance
+#ifdef _WIN32
+        rt_log("dlssg: DLSS Frame Generation through NGX itself (REKARINA_DLSSG_NGX): Streamline is not loaded");
+#else
+        rt_log("dlssg: DLSS Frame Generation through NGX itself");
+#endif
+        return 0;
+    }
 #ifdef _WIN32
     wchar_t dir[MAX_PATH], path[MAX_PATH + 32];
     DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
@@ -259,6 +283,7 @@ static int test_unavailable(void) {
 }
 
 void vk_dlssg_device_ready(VkDevice dev) {
+    if (vk_dlssg_ngx_path()) return;   // NGX comes up after the device (vk_dlaa.c vk_dlaa_init)
     if (S.loaded <= 0) {   // asked for, and our library or Streamline did not load: AMD's in its place
         if (S.asked && S.wanted) vk_fg_take_over(S.why ? S.why : "DLSS Frame Generation did not load");
         return;
@@ -302,14 +327,34 @@ static int mult_wanted(void) {
         set = s && *s ? atoi(s) : 2;
         if (set < 2 || set > 4) set = 2;
     }
-    int most = S.max_frames + 1 < 4 ? S.max_frames + 1 : 4, w = set > most ? most : set;
+    int frames = vk_dlssg_ngx_path() ? vk_ngxfg_max() : S.max_frames;
+    int most = frames + 1 < 4 ? frames + 1 : 4, w = set > most ? most : set;
     if (w != said)
         rt_log("dlssg: multiplier %s%s", w == 2 ? "2x" : w == 3 ? "3x" : "4x", w != set ? " (the nearest this card runs)" : "");
     said = w;
     return w;
 }
 
-int vk_dlssg_generating(void) { return S.active && __atomic_load_n(&S.generating, __ATOMIC_RELAXED); }
+int vk_dlssg_generating(void) { return (S.active || S.ngx_on) && __atomic_load_n(&S.generating, __ATOMIC_RELAXED); }
+
+// NGX's path (vk_ngxsc.c vk_ngxsc_frame), each present while it runs: whether generation is on for this frame (not with
+// the menu open, nor on a pause screen); returns the multiplier the player asked for, within the card's (mult_wanted).
+// on < 0: the presenter stopped (its frames go out the plain way).
+int vk_dlssg_ngx_frame(int on) {
+    if (on < 0) {
+        __atomic_store_n(&S.ngx_on, 0, __ATOMIC_RELAXED), __atomic_store_n(&S.generating, 0, __ATOMIC_RELAXED);
+        return 1;
+    }
+    static uint64_t generating;
+    if (on) fg_guard_running(++generating);
+    int m = mult_wanted();
+    __atomic_store_n(&S.ngx_on, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&S.generating, on, __ATOMIC_RELAXED);
+    __atomic_store_n(&S.mult, m, __ATOMIC_RELAXED);
+    return m;
+}
+
+int vk_dlssg_running(void) { return S.active || S.ngx_on; }
 
 // The game's frames per frame on the screen while DLSS generates: the multiplier.
 int vk_dlssg_divisor(void) {
@@ -319,6 +364,7 @@ int vk_dlssg_divisor(void) {
 
 // For the menu's row: the most frames the card shows per drawn one (2 to 4; 0 while DLSS-G is not running).
 int vk_dlssg_mult_caps(void) {
+    if (vk_dlssg_ngx_path()) return vk_ngxfg_wanted() && vk_ngxfg_max() ? (vk_ngxfg_max() + 1 > 4 ? 4 : vk_ngxfg_max() + 1) : 0;
     if (!S.active) return 0;
     return S.max_frames + 1 > 4 ? 4 : S.max_frames + 1;
 }
@@ -336,6 +382,12 @@ int vk_dlssg_offered(const char **why) {
         return 0;
     }
     if (S.loaded > 0) return 1;
+    if (vk_dlssg_ngx_path() && vk_ngxfg_wanted()) {   // NGX was asked at start (vk_dlaa.c dlss_init): its answer
+        if (vk_ngxfg_max() > 0) return 1;
+        *why = "NVIDIA's driver does not run DLSS frame generation on this card (an RTX 40 or 50 card and a current "
+               "driver are needed)";
+        return 0;
+    }
     const VkCtx *c = vk_ctx();
     const char *name = c ? c->props.deviceName : "";
     int rtx = c && hw_pol.rtx_fg;
@@ -353,7 +405,19 @@ int vk_dlssg_offered(const char **why) {
         int n = plat_exe_path(dir, sizeof dir);
         char *cut = n ? plat_last_sep(dir) : NULL;
         have = 1;
-        if (cut) {
+        if (cut && vk_dlssg_ngx_path()) {   // through NGX: NVIDIA's frame generation library alone
+            *cut = 0;
+#ifdef _WIN32
+            snprintf(path, sizeof path, "%s/nvngx_dlssg.dll", dir);
+            have = plat_file_exists(path);
+#else
+            have = 0;
+            DIR *dd = opendir(dir);
+            for (struct dirent *e; dd && !have && (e = readdir(dd));)
+                have = !strncmp(e->d_name, "libnvidia-ngx-dlssg.so.", 23);
+            if (dd) closedir(dd);
+#endif
+        } else if (cut) {
             *cut = 0;
             static const char *const files[] = {"sl.interposer.dll", "sl.dlss_g.dll", "nvngx_dlssg.dll"};
             for (size_t i = 0; i < sizeof files / sizeof *files && have; i++)
@@ -374,6 +438,12 @@ int vk_dlssg_offered(const char **why) {
 
 const char *vk_dlssg_off_why(void) {
     if (!S.asked || S.active || (vk_fg_instead() && vk_fg_active())) return NULL;
+    if (vk_dlssg_ngx_path() && S.wanted > 0) {   // through NGX (vk_ngxsc.c): NGX's own answer at start
+        if (vk_ngxfg_max() > 0) return NULL;
+        return vk_ngxfg_wanted() ? "NVIDIA's driver does not run DLSS frame generation on this card (the ngxfg lines of "
+                                   "the log say why)"
+                                 : "it did not start (the ngxfg lines of the log say why)";
+    }
     return S.why ? S.why : "it did not start (the dlssg lines of the log say why)";
 }
 

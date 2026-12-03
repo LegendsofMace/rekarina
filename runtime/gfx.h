@@ -168,6 +168,7 @@ uint32_t gfx_shader_inputs(const GfxShader *s, GfxShaderIo io[32]);    // Input 
 uint32_t gfx_shader_outputs(const GfxShader *s, GfxShaderIo io[32]);
 uint32_t gfx_shader_mvprev_banks(const GfxShader *s);   // a last-frame variant: the banks (bit n: cn) its position reads   // Output Locations (VS varyings, FS colour targets)
 void gfx_shader_local_size(const GfxShader *s, uint32_t local[3]);     // CS: the LocalSize execution mode; 1, 1, 1 otherwise
+int gfx_shader_mesh_prim(const GfxShader *s);              // MS: its output, 1 points, 2 lines, 3 triangles; 0 other
 // The texture pool as one descriptor set (NVN2, vk_texpool.c): a shader that takes texture and sampler handles from memory
 // (a table in a storage buffer, as OoT's baked lightmaps) indexes the whole pool by the handle's texture id (bits 0-19)
 // and sampler id (bits 20-31). The translator declares such an array from the pool (constant buffer 0, handle

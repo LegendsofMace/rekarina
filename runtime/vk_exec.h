@@ -177,7 +177,11 @@ int vk_exec_oq_scan_draw(void);
 void vk_exec_oq_scan_cut(VkExec *ex);
 void vk_exec_oq_worker(int on);
 void vk_exec_oq_worker_slot(int q);
+int vk_exec_oq_worker_pend_take(void);   // the slot the next draw would begin, taken back (-1: none)
 void vk_exec_oq_worker_close(VkExec *ex);
+// vk_exec_draw.c: emulated mesh draws are recorded inside the stretches' chunks (REKARINA_PAR_EMU, vk_exec_draw.c
+// vk_exec_par_emu), not ending the stretch.
+int vk_exec_par_emu(void);
 // vk_exec_draw.c: forget what the command buffer being recorded has bound (pipeline, sets, dynamic state, vertex
 // buffers): the replay continues in a new one (vk_sync_split).
 void vk_exec_draw_new_cb(void);

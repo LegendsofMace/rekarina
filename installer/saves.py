@@ -246,7 +246,18 @@ def candidates(env=None, home=None):
 # ---- the game folder's own save -----------------------------------------------------------------------------------------
 
 def profile_dir(dest):
-    return Path(dest) / PROFILE
+    """The folder the game keeps its saves in, as runtime/main.c portable_path finds it: profile_dir (REKARINA_ or TOTK_
+    in the environment, else rekarina.ini), a relative one under the game folder; without it <game folder>/profile.
+    A player who moved the saves to a faster drive with that line saw the Saves page show the game folder's empty
+    profile while the game played the moved save (2026-12-03)."""
+    value = os.environ.get('REKARINA_PROFILE_DIR') or os.environ.get('TOTK_PROFILE_DIR') or \
+        _ini_value(dest, 'PROFILE_DIR')
+    value = (value or '').strip()
+    if not value:
+        return Path(dest) / PROFILE
+    if value[:1] in ('\\', '/') or value[1:2] == ':':
+        return Path(value)
+    return Path(dest) / value
 
 
 def account(dest, create=False):
@@ -822,10 +833,9 @@ def game_backups(dest):
     return [describe(p, OWN) for p in _game_backup_dirs(profile_dir(dest) / GAME_BACKUP) if is_save(p)]
 
 
-def backup_count(dest):
-    """How many backups the game keeps: save_backups in the game folder's rekarina.ini, read as runtime/cfg.c reads
-    it (the last line wins, a REKARINA_ or TOTK_ prefix and quotes are allowed, an empty or unreadable value is the
-    default) and held to the range fs_host.c save_backups holds it to."""
+def _ini_value(dest, name):
+    """A key of the game folder's rekarina.ini read as runtime/cfg.c reads it: the last line wins, a REKARINA_ or TOTK_
+    prefix and quotes are allowed; '' when it is not there or the file cannot be read."""
     value = ''
     try:
         lines = (Path(dest) / 'rekarina.ini').read_text(encoding='utf-8-sig', errors='replace').splitlines()
@@ -836,8 +846,15 @@ def backup_count(dest):
         key = key.strip().upper()
         for prefix in ('REKARINA_', 'TOTK_'):
             key = key[len(prefix):] if key.startswith(prefix) else key
-        if eq and key == 'SAVE_BACKUPS':
+        if eq and key == name:
             value = rest.strip().strip('"').strip()
+    return value
+
+
+def backup_count(dest):
+    """How many backups the game keeps: save_backups in the game folder's rekarina.ini (_ini_value; an empty or
+    unreadable value is the default), held to the range fs_host.c save_backups holds it to."""
+    value = _ini_value(dest, 'SAVE_BACKUPS')
     try:
         n = int(value)
     except ValueError:

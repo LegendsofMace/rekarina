@@ -111,6 +111,8 @@
                                   "Gilt ab dem nächsten Start.",
     [UI_MENU_GAME_ASPECT] = "Bildformat",
     [UI_MENU_GAME_ASPECT_DESC] = "Das Format, das das Spiel zeichnet: 16:9, das des Fensters, 21:9 oder 32:9. Die Kamera sieht an den Seiten mehr; HUD, Menüs und Filme bleiben in 16:9 in der Mitte. Nach einem Neustart.",
+    [UI_MENU_HUD_EDGES] = "HUD an den Bildschirmrändern",
+    [UI_MENU_HUD_EDGES_DESC] = "Bei einem Bild, das breiter oder schmaler als 16:9 ist (Bildformat oben), rücken Herzen, Minikarte und Tastenhinweise an die Ränder des Bildes. Aus: Sie bleiben mit den Menüs in der Mitte in 16:9. Nach einem Neustart.",
     [UI_MENU_GAME_RES] = "Bildhöhe",
     [UI_MENU_GAME_RES_DESC] = "Die Höhe des Bildes, das das Spiel zeichnet. Nach einem Neustart.",
     [UI_MENU_GAME_RES_NATIVE] = "Fenster",

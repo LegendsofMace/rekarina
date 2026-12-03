@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -341,6 +342,31 @@ class Playthroughs(PlayBase):
                            ('save_backups = 500\n', 50), ('save_backups = 5 # five\n', 3), ('save_backups =\n', 3)):
             ini.write_text(text, encoding='utf-8')
             self.assertEqual(saves.backup_count(self.dest), want, text)
+
+    def test_profile_dir_follows_the_game(self):
+        # runtime/main.c portable_path: the environment, else rekarina.ini; absolute as it is, relative under the folder
+        ini = self.dest / 'rekarina.ini'
+        moved = self.top / 'fast' / 'profile'
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            for k in ('REKARINA_PROFILE_DIR', 'TOTK_PROFILE_DIR'):
+                os.environ.pop(k, None)
+            self.assertEqual(saves.profile_dir(self.dest), self.profile)
+            for text, want in (('# profile_dir = X:/nowhere\n', self.profile), (f'profile_dir = {moved}\n', moved),
+                               (f'[files]\nREKARINA_profile_dir = "{moved}"\n', moved), ('profile_dir = saves\n', self.dest / 'saves'),
+                               ('profile_dir =\n', self.profile)):
+                ini.write_text(text, encoding='utf-8')
+                self.assertEqual(saves.profile_dir(self.dest), want, text)
+            os.environ['REKARINA_PROFILE_DIR'] = str(self.top / 'env')
+            self.assertEqual(saves.profile_dir(self.dest), self.top / 'env')
+        # the Saves page reads the moved folder: its account and save
+        ini.write_text(f'profile_dir = {moved}\n', encoding='utf-8')
+        make_save(self.own)
+        shutil.move(str(self.profile), str(moved))
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            for k in ('REKARINA_PROFILE_DIR', 'TOTK_PROFILE_DIR'):
+                os.environ.pop(k, None)
+            self.assertIsNotNone(saves.account(self.dest))
+            self.assertEqual(saves.current(self.dest).path, moved / 'save' / UID_NAME)
 
 
 class SwitchCrash(PlayBase):

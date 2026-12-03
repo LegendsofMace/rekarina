@@ -93,8 +93,13 @@ typedef struct Tex {
     uint8_t recycled;             // its image is a released entry's (recycle_take): in the general layout already
     uint8_t sq_own;               // a square depth target whose memory is in REKARINA_SQ_MEM's pool (sq_make)
     uint8_t sq_pending;           // in sq_pend: released beside a live entry, waiting SQ_LET_GO frames (release_key)
+    uint32_t sq_li;               // 1 + its index in sq_live (REKARINA_SQ_SUP); 0: not listed
+    uint64_t sq_over;             // 1 + the frame a later square over its storage was made in (sq_sup_mark); 0: none
+    uint64_t sq_over_wr;          // its wr_serial then: a newer one means the GPU drew it again since
     const char *img_how;          // DEBUG-IMGWATCH: how it got its present image (NULL: made for it) and at which frame
     uint64_t img_frame;
+    uint64_t up_print;            // content_print of the storage bytes its last upload read (same_kept) ...
+    VkImage up_img;               // ... into this image (NULL: none taken; another image now: not its print)
 } Tex;
 static uint16_t map_gen;          // loading screens so far (no scene for COLD_LOAD frames; vk_texture_new_submit)
 
@@ -1442,6 +1447,96 @@ static int sq_on(void) {
     if (on < 0) on = rt_knob("SQ_MEM", "1") != 0;
     return on;
 }
+
+// ---- REKARINA_SQ_SUP (default 1; 0: as before): squares a later square's storage covers
+// The game makes its square shadow maps (the sun's, and those of the lamps and torches, 6 to 17 a frame by the Market's
+// gate) anew at another size almost every frame, in its texture heap over the storage of earlier ones, and often never
+// finalizes the texture object of the one before: here each stayed live with memory of its own, where the console's
+// GPU heap gives them the same bytes. In the Market at 1080p on an RX 5700 XT 150 to 300 squares stayed live, 0.4 to
+// 2.4 GiB of the pool, half of them bound by no draw for 60 frames, and the pool's growth asked the driver for 64 MiB
+// blocks while the card was over its budget: 30 ms to 7.7 s each (2.0.8, 2026-12-02).
+// A new square marks the live squares whose storage it overlaps (entry_of): the console draws it into their bytes. A
+// marked square may go once SQ_LET_GO_READ frames passed since the mark and since a draw last bound it, unless the GPU
+// wrote it again after the mark (then it holds its own content once more and the mark is dropped). They go only while
+// the live squares hold more than REKARINA_SQ_SUP_MB (384 MiB), the one a draw bound longest ago first: the game binds
+// many of them again a few frames later, and letting every marked one go made 80 % of them again (0.4 ms each on the
+// replay thread; the Market on an RTX 5070 at 1080p, where the live squares are 140 MiB in all). A square that went has
+// its key noted (sq_gone): the texture pool, which resolves registered slots whether a draw reads them or not, makes no
+// image for it again (pool_holds_back); a draw that binds it does, and that is counted.
+#define SQ_LIVE_MAX 4096
+#define SQ_GONE_N 4096
+static Tex *sq_live[SQ_LIVE_MAX];   // the live squares with pool memory, in no order (tex lock)
+static int sq_nlive;
+static uint64_t sq_sup_n, sq_sup_bytes, sq_sup_back, sq_sup_held, sq_sup_frame;
+static uint64_t sq_gone[SQ_GONE_N];   // rep_hash of the keys sq_sup_sweep let go (direct-mapped, later ones overwrite)
+static int sq_sup_on(void) {
+    static int on = -1;
+    if (on < 0) on = sq_on() && rt_knob("SQ_SUP", "1") != 0;
+    return on;
+}
+static void sq_live_add(Tex *e) {   // entry_of: a new square with pool memory (tex lock held)
+    if (!sq_sup_on() || e->sq_li || sq_nlive == SQ_LIVE_MAX) return;
+    sq_live[sq_nlive++] = e;
+    e->sq_li = (uint32_t)sq_nlive;
+}
+static void sq_live_del(Tex *e) {   // destroy_tex
+    if (!e->sq_li) return;
+    int i = (int)e->sq_li - 1;
+    Tex *last = sq_live[--sq_nlive];
+    sq_live[i] = last, last->sq_li = (uint32_t)i + 1;
+    e->sq_li = 0;
+}
+static int sq_gone_has(const TexKey *k) {
+    uint64_t h = rep_hash(k);
+    return sq_gone[h & (SQ_GONE_N - 1)] == h;
+}
+static void sq_sup_mark(const Tex *e, uint64_t size) {   // entry_of: e, a new square of storage size bytes (tex lock held)
+    uint64_t a0 = e->key.addr, a1 = a0 + size, now = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    for (int i = 0; i < sq_nlive; i++) {
+        Tex *p = sq_live[i];
+        if (p == e || p->released || p->key.addr >= a1 || p->key.addr + p->t.L.size <= a0) continue;
+        if (!p->sq_over || p->sq_over_wr != p->wr_serial) p->sq_over = now + 1, p->sq_over_wr = p->wr_serial;
+    }
+}
+static uint64_t sq_sup_peak;   // the most bytes the live squares held at a sweep
+static int sq_by_draw(const void *a, const void *b) {   // the one a draw bound longest ago first
+    uint64_t x = (*(Tex *const *)a)->draw_frame, y = (*(Tex *const *)b)->draw_frame;
+    return x < y ? -1 : x > y;
+}
+static void sq_sup_sweep(const Tex *keep) {   // entry_of, after it made a square; keep: that one (tex lock held)
+    static Tex *cand[SQ_LIVE_MAX];
+    static uint64_t cap = ~0ull;
+    if (cap == ~0ull) {
+        const char *e = cfg_get("REKARINA_SQ_SUP_MB");   // (rt_knob reads a switch: 0 or 1)
+        int mb = e && *e ? atoi(e) : 384;
+        cap = (uint64_t)(mb > 0 ? mb : 0) << 20;
+    }
+    uint64_t now = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (now == sq_sup_frame) return;   // once a frame
+    sq_sup_frame = now;
+    uint64_t live = 0;
+    int nc = 0;
+    for (int i = 0; i < sq_nlive; i++) {
+        Tex *p = sq_live[i];
+        if (p->released) continue;   // sq_pend's
+        live += p->bytes;
+        if (p->sq_over && p->sq_over_wr != p->wr_serial) p->sq_over = 0;   // drawn again after the mark: its own content
+        if (p == keep || !p->sq_over || now + 1 - p->sq_over < SQ_LET_GO_READ || now - p->draw_frame < SQ_LET_GO_READ)
+            continue;
+        cand[nc++] = p;
+    }
+    if (live > sq_sup_peak) sq_sup_peak = live;
+    if (live <= cap || !nc) return;
+    qsort(cand, (size_t)nc, sizeof cand[0], sq_by_draw);
+    for (int i = 0; i < nc && live > cap; i++) {
+        Tex *p = cand[i];
+        uint64_t h = rep_hash(&p->key);
+        sq_gone[h & (SQ_GONE_N - 1)] = h;
+        live -= p->bytes;
+        sq_sup_n++, sq_sup_bytes += p->bytes;
+        destroy_tex(p);
+    }
+}
 static int sq_kind(const VkImageCreateInfo *ci) {   // a square depth target with one sample
     return sq_on() && (ci->usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) && ci->samples == VK_SAMPLE_COUNT_1_BIT &&
            ci->extent.width == ci->extent.height && ci->extent.depth == 1 && ci->imageType == VK_IMAGE_TYPE_2D &&
@@ -1506,10 +1601,14 @@ static VkImage sq_make(VkCtx *c, const VkImageCreateInfo *ci, VmaAllocation *out
         rt_log("vk: square depth targets: %llu from the pool, %llu the old way; %.1f ms in all, %.2f ms the slowest; the "
                "pool %u blocks, %.1f MiB used; released beside a live one %llu (%llu of them gone after %d frames "
                "untouched), alone %llu (REKARINA_SQ_MEM); now live %u (%.0f MiB, %u sides%s, %u no lookup for 60 frames), "
-               "waiting %u (%.0f MiB), released %u (%.0f MiB)", (unsigned long long)SQ.pooled, (unsigned long long)SQ.other,
-               SQ.ns / 1e6, SQ.max_ns / 1e6, st.statistics.blockCount, st.statistics.allocationBytes / 1048576.0,
-               (unsigned long long)sq_rel_live, (unsigned long long)sq_let_go, SQ_LET_GO, (unsigned long long)sq_rel_alone,
-               nl, bl / 1048576.0, sides, sides == 32 ? " or more" : "", old, np, bp / 1048576.0, nr, br / 1048576.0);
+               "waiting %u (%.0f MiB), released %u (%.0f MiB); written over at their address and let go %llu (%.0f MiB; "
+               "a draw made %llu again, the texture pool held back %llu; the live ones %.0f MiB at most; REKARINA_SQ_SUP)",
+               (unsigned long long)SQ.pooled,
+               (unsigned long long)SQ.other, SQ.ns / 1e6, SQ.max_ns / 1e6, st.statistics.blockCount,
+               st.statistics.allocationBytes / 1048576.0, (unsigned long long)sq_rel_live, (unsigned long long)sq_let_go,
+               SQ_LET_GO, (unsigned long long)sq_rel_alone, nl, bl / 1048576.0, sides, sides == 32 ? " or more" : "", old, np,
+               bp / 1048576.0, nr, br / 1048576.0, (unsigned long long)sq_sup_n, sq_sup_bytes / 1048576.0,
+               (unsigned long long)sq_sup_back, (unsigned long long)sq_sup_held, sq_sup_peak / 1048576.0);
     }
     return img;
 }
@@ -1537,7 +1636,9 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
 #endif
     int ds = f.depth || f.stencil;
     vk_dbg_r8("create", t, defer_init, 0);   // DEBUG-R8LOG
-    if (d->width >= 4096 && d->height >= 4096 && cfg_get("REKARINA_BIGLOG"))   // DEBUG-BIGLOG
+    static int biglog = -1, texflags = -1;   // read once: getenv on every new texture took the CRT's environment lock
+    if (biglog < 0) biglog = cfg_get("REKARINA_BIGLOG") != NULL, texflags = cfg_env("REKARINA_TEXFLAGS") != NULL;
+    if (d->width >= 4096 && d->height >= 4096 && biglog)   // DEBUG-BIGLOG
     {
         rt_log("BIGLOG create %p fmt %#x flags %#x pool_flags %#x frame %llu", (const void *)t->mem, d->format, d->flags,
                (unsigned)t->pool_flags, (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
@@ -1550,7 +1651,7 @@ static Tex *create_tex(const tex_t *t, const TexKey *k, int defer_init) {
     {   // DEBUG-TEXFLAGS: REKARINA_TEXFLAGS=1: each distinct (flags, format, target) of a new non-depth image, once, with its size
         static struct { uint32_t fl, fm, tg; } seen[256];
         static int ns;
-        if (cfg_env("REKARINA_TEXFLAGS") && !ds && ns < 256) {
+        if (texflags && !ds && ns < 256) {
             int found = 0;
             for (int i = 0; i < ns; i++) found |= seen[i].fl == (uint32_t)d->flags && seen[i].fm == (uint32_t)d->format && seen[i].tg == (uint32_t)d->target;
             if (!found) {
@@ -1911,6 +2012,7 @@ static __attribute__((noinline)) void destroy_tex(Tex *e) {
     if (e->sq_pending)   // REKARINA_SQ_MEM: out of the squares waiting to go (sq_pend), before the entry is freed
         for (int i = 0; i < sq_np; i++)
             if (sq_pend[i].e == e) { sq_pend_drop(i); break; }
+    sq_live_del(e);   // REKARINA_SQ_SUP
     if (e->pub.image && (dt_ring || (dt_ring = calloc(DT_N, sizeof *dt_ring)))) {   // DEBUG-WHONAMES
         dt_ring[dt_next++ % DT_N] = (typeof(*dt_ring)){
             (uint64_t)(uintptr_t)e->pub.image, e->key.addr, plat_now_ns(), __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED),
@@ -2179,8 +2281,8 @@ static int moved_away(const Tex *e) {
 // REKARINA_TEX_ADOPT, read by adopt_released and by what serves it: 0 off, 1 on, 2 strict (an adoption hashes the new
 // storage's bytes in full there and then: no source's hash by its content print, no hash taken ahead, so an image is
 // adopted only for the bytes the storage holds as the texture is made, as an upload would read them). Unset: 1 under
-// Windows, 0 elsewhere (adopt_released says why). Read from rekarina.ini too (tex_adopt): until 2.0.7-rc.5 only the
-// environment held it, and testers' ini lines were "unknown key" (MozkoMor, 2026-12-01).
+// Windows, 2 elsewhere (adopt_released says why). Read from rekarina.ini too (tex_adopt): until 2.0.7-rc.5 only the
+// environment held it, and testers' ini lines were "unknown key" (a player's report, 2026-12-01).
 static int adopt_mode(void) {
     static int m = -1;
     if (m < 0) {
@@ -2188,14 +2290,14 @@ static int adopt_mode(void) {
 #ifdef _WIN32
         m = !v || !*v ? 1 : *v == '2' ? 2 : *v != '0';
 #else
-        m = v && *v == '2' ? 2 : v && *v == '1' ? 1 : 0;
+        m = !v || !*v || *v == '2' ? 2 : *v == '1' ? 1 : 0;
 #endif
     }
     return m;
 }
 
 // destroy_tex: e's image goes into the cache instead of being destroyed. 1: taken (the caller must not destroy it).
-// The cache serves adopt_released only, so with adoption off (Linux by default) it keeps none. (It kept none then
+// The cache serves adopt_released only, so with adoption off (Linux before 2.0.9) it keeps none. (It kept none then
 // before as well: it takes only entries with a content hash, which adoption gives.)
 static int park_image(Tex *e) {
     if (park_budget == ~0ull) {
@@ -2263,14 +2365,18 @@ static void park_pressure(uint64_t used, uint64_t budget) {
 
 // e was just made for t and nothing has used its image yet (entry_of, tex_lock held). 1: e holds its texels now.
 static int adopt_released(Tex *e, const tex_t *t) {
-    // REKARINA_TEX_ADOPT: 1 on, 0 off; unset: on under Windows, off under Linux. A ROG Ally X under Linux (Bazzite,
-    // RADV, driver memory, 2.0.3 to 2.0.5-rc.5; Sean, 2026-11-30) had whole buildings and other textures turn black
+    // REKARINA_TEX_ADOPT: 1 on, 2 strict, 0 off; unset: on under Windows, strict under Linux. A ROG Ally X under Linux
+    // (Bazzite, RADV, driver memory, 2.0.3 to 2.0.5-rc.5; a player's report, 2026-11-30) had whole buildings and other textures turn black
     // after loading screens and the moment night began, in most places, until a restart; with REKARINA_TEX_ADOPT=0 none
     // went black over several nights and loads. An adopted image is right only while the storage still holds the
     // bytes it was hashed from or a later write is seen (e->wgen): under Linux the writes are told by other means (the
     // platform's dirty bits under driver memory, page protection under shadow storage), and a texture filled after
     // its hash kept the image it adopted. Our Windows tours of 13 loads with adoption on and off showed no difference,
-    // so Windows keeps it (up to 1.6 GiB a session not uploaded again).
+    // so Windows keeps it (up to 1.6 GiB a session not uploaded again). Linux had it off until 2.0.9, and there every
+    // 4th or 5th frame in the field uploaded again 70-100 textures the game had only moved (about 30 MB, 5-7 ms: a
+    // missed frame at 180 Hz). Strict adopts only for the bytes the storage holds as the texture is made, which is
+    // what an upload at that moment would read, so a later write is told the same way as for an uploaded texture; a
+    // player under Linux had the field's frame times flat with it and no black textures (2026-12-02).
     int on = adopt_mode(), strict = on == 2;
     e->has_chash = 0;
     if (!on || !e->pub.mirrored || e->pub.gpu_owned || !e->alloc || e->bound_to || !t->mem || t->L.size < 4096) return 0;
@@ -2651,6 +2757,7 @@ static int room_short;              // sweep_pressure: the room for new textures
 static int vram_full;               // sweep_pressure: a refusal lately or the use past 97 % of the budget (its "full")
 static int cs_trim_due;   // sweep_pressure found video memory short: vk_texture_new_submit trims the unused compute pipelines
 static uint64_t n_over_sweeps;      // sweeps that found the driver's use over its budget (mode 3 of evict_cold)
+static uint64_t n_pause_sweeps, n_pause_bytes;   // sweep_pressure_: eviction sweeps behind a pause screen, their bytes
 // REKARINA_TEX_OVER=1 (off by default until a run shows its cost): over the budget, evict_cold takes what no draw
 // named for COLD_OVER presents.
 static int over_budget_on(void) {
@@ -3075,6 +3182,14 @@ static int pool_holds_back(const tex_t *t, int id) {
                              t->d.width, t->d.height, t->L.size / 1048576.0);
         return 1;
     }
+    if (sq_sup_on() && (f.depth || f.stencil) && t->d.width == t->d.height && nvn_gpu_only((uintptr_t)t->mem)) {
+        TexKey k;   // a square sq_sup_sweep let go: a draw that binds it makes it again
+        make_key(t, &k);
+        if (sq_gone_has(&k)) {
+            sq_sup_held++;
+            return 1;
+        }
+    }
     if (!room_short) return 0;
     if (fmt_astc(&f) && t->d.depth <= 1) return 1;
     if (evict_cls() < 3 || !ht_fresh()) return 0;   // what only a table can name is made ahead as ever (evictable)
@@ -3196,6 +3311,7 @@ static int tex_left(const Tex *e, uint64_t now) {
 #define LOAD_ALL_ROOM_MB 1536
 #define LOAD_ALL_HOLD_MS 125
 __attribute__((weak)) int oot_map_loading(void) { return -1; }   // oot_warp.c; a game without the flag: never
+__attribute__((weak)) int oot_pause_shown(void) { return -1; }   // oot_menu_mouse.c; a game without it: never
 static uint64_t tight_frame;        // gfx_counters.frames at the last sweep with a scene on screen that found it tight
 static int load_all_now;            // sweep_pressure_ for evict_cold: this mode 2 batch is of that kind
 static int commit_now;              // sweep_pressure_ for evict_cold: the system's commit is short (vk_mem_commit_tight):
@@ -3622,6 +3738,41 @@ static void sweep_pressure_(int no_scene) {   // tex_lock held
                       ctight))
         __atomic_store_n(&tight_frame, __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
     int leaving = no_scene && tex_evict && vk_texture_map_leaving();
+    // The pause screen (oot_pause_shown): the scene behind it comes back as it was when it closes. Its submissions
+    // count as a scene (DRAW_SUBMIT_MIN), so the sweeps ran as in play: the room under the line short, they evicted
+    // what had turned cold, and with the use over the budget the clock was draw_round (clock_all_now), which every
+    // pause screen submission moves, so within seconds the whole world behind it was cold. Freed textures leave their
+    // bytes in the allocator's blocks, the driver's use hardly falls, and the batches went on for as long as the screen
+    // stood: on a card at its budget (3,400 MiB) the frame that closed a two-minute pause in the Market made 789 images
+    // and uploaded 118 MiB (141 ms), the next one 255 more (2.0.9-rc.13, 2026-12-03; a player's 8 GB laptop on 2.0.8:
+    // 0.26 s, about 960 textures). Behind the pause screen textures go only for a refused allocation, a buffer pool's
+    // mirror, or contents (the use without the blocks' free bytes) past the line of a full card, and only as much as
+    // that needs; the released entries go only past the pressure line by the same contents. REKARINA_PAUSE_KEEP=0: as
+    // in play.
+    static int pause_keep = -1;
+    if (pause_keep < 0) pause_keep = rt_knob("PAUSE_KEEP", "1") != 0;
+    int paused = pause_keep && !leaving && oot_pause_shown() == 1;
+    uint64_t pause_filled = 0;   // paused: what the blocks really hold
+    if (paused) {
+        uint64_t holes = vk_mem_vma_free();
+        pause_filled = used > holes ? used - holes : 0;
+        static int said;
+        if (!said++)
+            rt_log("vk: behind a pause screen the scene's textures stay; they go only for a refused allocation, a buffer "
+                   "pool's mirror or a full card (REKARINA_PAUSE_KEEP=0: as in play)");
+    }
+    int pause_full = paused && (rs > 0 || (exact && pause_filled > budget / 100 * 97));
+    {   // a pause that ended: what went during it
+        static int was_paused, said;
+        static uint64_t s0, b0, d0, f0;
+        if (paused && !was_paused) s0 = n_pause_sweeps, b0 = n_pause_bytes, d0 = n_drops_all, f0 = gfx_counters.frames;
+        if (!paused && was_paused && (said < 16 || !(said & 63)) && ++said)
+            rt_log("vk: a pause screen of %llu frames ended: %llu eviction sweeps there took %.0f MiB, %llu released "
+                   "entries dropped (video memory %.0f of %.0f MiB)", (unsigned long long)(gfx_counters.frames - f0),
+                   (unsigned long long)(n_pause_sweeps - s0), (n_pause_bytes - b0) / 1048576.0,
+                   (unsigned long long)(n_drops_all - d0), used / 1048576.0, budget / 1048576.0);
+        was_paused = paused;
+    }
     {
         static int was;
         static uint64_t n0, b0;
@@ -3651,7 +3802,8 @@ static void sweep_pressure_(int no_scene) {   // tex_lock held
         if (room_age < 0) room_age = 0;
     }
     int past_line = used > budget / 100 * (uint64_t)vram_pressure || full || ctight;
-    int by_room = !past_line && room_age > 0 && room_short && tex_evict;
+    if (paused) past_line = pause_full || ctight || (exact && pause_filled > budget / 100 * (uint64_t)vram_pressure);
+    int by_room = !past_line && room_age > 0 && room_short && tex_evict && !paused;
     if (vram_pressure && rel_head && (past_line || by_room)) {
         uint64_t now0 = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
         static int keep_used = -1;   // REKARINA_PRESSURE_KEEP_USED=0: drop them too, as before (a test switch)
@@ -3707,6 +3859,7 @@ static void sweep_pressure_(int no_scene) {   // tex_lock held
         // at a time, with a scene on screen (behind a pause screen nothing goes for it: its scene comes back).
         int for_commit = ctight && !no_scene;
         int for_card = room + freed < reserve || ask || full || leaving;
+        if (paused) for_card = ask || pause_full;   // (above "int paused")
         if (for_card || for_commit) {
             int over = exact && used > budget && over_budget_on();
             int mode = no_scene ? 2 : over ? 3 : ask || full || room < reserve / 3 || used > budget ? 1 : 0;
@@ -3714,13 +3867,19 @@ static void sweep_pressure_(int no_scene) {   // tex_lock held
                 rt_log("vk: video memory over the budget (%.0f of %.0f MiB in use): textures no draw named for %d presents "
                        "are evicted (REKARINA_TEX_OVER)", used / 1048576.0, budget / 1048576.0, COLD_OVER);
             uint64_t want = room + freed < reserve ? reserve - room - freed + (64ull << 20) : 0;
-            if (full && want < refused + (64ull << 20)) want = refused + (64ull << 20);
+            if (paused) {   // what takes the contents back under the full card's line
+                uint64_t pl = budget / 100 * 97 + freed;
+                want = exact && pause_filled > pl ? pause_filled - pl + (64ull << 20) : 0;
+                n_pause_sweeps++;
+            }
+            if ((paused ? rs > 0 : full) && want < refused + (64ull << 20)) want = refused + (64ull << 20);
             if (leaving) want = 1ull << 62;   // all of it
             if (for_commit && want < (128ull << 20)) want = 128ull << 20;
             load_all_now = leaving, commit_now = for_commit ? (for_card ? 1 : 2) : 0;
             clock_all_now = full || (exact && used > budget);
             uint64_t got = evict_cold(want > ask ? want : ask, used, budget, mode);
             load_all_now = 0, commit_now = 0, clock_all_now = 0;
+            if (paused) n_pause_bytes += got;
             if (ask && got) {   // what is still missing (unless the pool asked anew meanwhile); its next try says it anew
                 uint64_t left = ask > got ? ask - got : 0;
                 __atomic_compare_exchange_n(&room_ask, &ask0, left, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
@@ -5570,6 +5729,8 @@ static void upload(Tex *e) {
     vk_dbg_r8("upload", t, (long)e->pub.levels, 0);   // DEBUG-R8LOG
     uint64_t p0 = perf_begin(), u0 = kern_now_ns(), sec0 = sec_begin();
     edge_keep(e);
+    // the print of the bytes read now, for the next time its pages read as written (same_kept); before they are read
+    const uint64_t print0 = e->alloc && !e->bound_to ? content_print((const uint8_t *)(uintptr_t)t->mem, t->L.size) : 0;
     int linear = nvn_tex_is_linear(d), is3d = d->target == NVN_TEXTURE_TARGET_3D, one_d = e->pub.type == VK_IMAGE_TYPE_1D;
     uint32_t levels = linear ? 1 : e->pub.levels, layers = linear ? 1 : e->pub.layers;
     int astc = e->f.astc_bw != 0, rgb = e->f.expand_rgb;
@@ -5842,6 +6003,7 @@ static void upload(Tex *e) {
     e->wt_n = 0;
     e->uploaded = 1;
     e->n_up++;
+    e->up_print = print0, e->up_img = print0 ? e->pub.image : VK_NULL_HANDLE;
     perf_end(PERF_TEX, p0);
     sec_end(SEC_UP_TOTAL, sec0);
 }
@@ -5911,6 +6073,36 @@ static int edge_only(const Tex *e, VkMemGen since, int snap) {
     return 1;
 }
 
+// REKARINA_TEX_SAME (1 on, the default; 0 off): a texture whose pages read as written since its upload is not uploaded
+// again when its storage holds the bytes that upload read: the newest noted large copy (moved storage, above) filled
+// all of the storage and its content print is the one taken at the upload (follow_check's rule; a storage under 4.2 KiB
+// is hashed whole and needs no copy). The Market's texture compaction moves a block of textures away and back again,
+// and the released entries at the old addresses are looked up again when the game registers the textures there anew:
+// standing at the Market's square, 7,000 uploads in 80 s, 2.8 GiB, each of the bytes its image already held
+// (REKARINA_REUPLOG, 2026-12-03), and every 20-30 frames one of 25-30 ms with 80 old pool slots resolved and 15-40 MiB
+// uploaded (TP_OLD 5-9 ms). The image must hold what that upload put there: the same image, no GPU write since
+// (note_writer drops the print), no WriteTexels, its own memory, no texture it stands for.
+static uint64_t n_same_kept, same_kept_bytes;
+static int same_kept(const Tex *e) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("TEX_SAME", "1") != 0;
+        rt_log("vk: a texture whose storage the game filled again with the bytes it was uploaded from %s (REKARINA_TEX_SAME=%d)",
+               on ? "keeps its image" : "is uploaded again", on);
+    }
+    uint64_t size = e->t.L.size, src;
+    if (!on || !e->up_img || e->up_img != e->pub.image || !e->alloc || e->bound_to || e->wt_n || e->snap || e->gpu_dirty ||
+        e->texq_base[0] || e->pub.gone || !e->t.mem)
+        return 0;
+    if (size > 66 * 64 && !moved_from(e->pub.addr, size, &src)) return 0;   // (content_print hashes up to 66 * 64 whole)
+    if (content_print(e->t.mem, size) != e->up_print) return 0;
+    n_same_kept++, same_kept_bytes += size;
+    if (!(n_same_kept & 4095))
+        rt_log("vk: %llu textures kept their images when the game filled their storage again with the same bytes (%.1f GiB)",
+               (unsigned long long)n_same_kept, same_kept_bytes / 1073741824.0);
+    return 1;
+}
+
 // A mirrored texture is uploaded on first use and again when its storage pages carry a newer write generation.
 static void make_fresh(Tex *e) {
     if (!e->pub.mirrored || e->pub.gpu_owned) return;
@@ -5924,6 +6116,7 @@ static void make_fresh(Tex *e) {
     int ch = vk_mem_changed(e->pub.addr, size, e->wgen, &now);
     e->wgen = now;
     if (ch == 1 && edge_only(e, since, 0)) ch = 0;
+    if (ch == 1 && same_kept(e)) ch = 0;
     e->last_ch = ch;
     if (ch) upload(e);   // 1 written, -1 not tracked: both upload again
 }
@@ -5939,6 +6132,7 @@ static void make_fresh_snap(Tex *e) {
     e->wgen = now;
     if (!e->uploaded) { upload(e); return; }
     if (ch == 1 && edge_only(e, since, 1)) ch = 0;
+    if (ch == 1 && same_kept(e)) ch = 0;
     e->last_ch = ch;
     if (ch) upload(e);
 }
@@ -6193,6 +6387,7 @@ static void lead_log(uint64_t frame) {   // every 600 frames
 static Tex *entry_of(const tex_t *t) {
     TexKey k;
     make_key(t, &k);
+    int new_sq = 0;   // a square was made here (REKARINA_SQ_SUP)
     Tex *e = nvn_hm_get(&by_key, &k);
     if (!e) e = follow_new(t, &k);   // REKARINA_TEX_FOLLOW: the entry its bytes were moved from
     if (!e) {
@@ -6266,6 +6461,12 @@ static Tex *entry_of(const tex_t *t) {
         nvn_hm_put(&by_addr, &k.addr, e);
         nvn_hm_put(&by_key, &k, e);
         tex_gen_bump(k.addr);
+        if (e->sq_own && sq_sup_on()) {   // REKARINA_SQ_SUP
+            sq_sup_mark(e, t->L.size);
+            sq_live_add(e);
+            if (sq_gone_has(&k)) sq_sup_back++;
+            new_sq = 1;
+        }
         sec_end(SEC_MADE_T + sec_mk, sec0);
         if (lead_t0) {   // DEBUG-TEXLEAD
             uint64_t now = plat_now_ns();
@@ -6276,6 +6477,7 @@ static Tex *entry_of(const tex_t *t) {
     if (e->released) e->released = 0, nreleased--, rel_unlink(e), tex_gen_bump_entry(k.addr, e->texq_base);
     e->t = *t;
     touch(e);
+    if (new_sq && sq_sup_on()) sq_sup_sweep(e);
     return e;
 }
 
@@ -6579,6 +6781,7 @@ static void note_writer(Tex *e) {
         e->wr_old[0] = e->wr_serial;
     }
     e->wr_serial = wr_serials + 1;
+    e->up_img = VK_NULL_HANDLE;   // its image holds the GPU's texels now, not the bytes of the last upload (same_kept)
     __atomic_store_n(&wr_serials, e->wr_serial, __ATOMIC_RELEASE);
     __atomic_store_n(&awr[agen_idx(e->key.addr)], e->wr_serial, __ATOMIC_RELEASE);
     if (!newest) tex_gen_bump(e->key.addr);

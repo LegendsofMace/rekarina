@@ -65,6 +65,14 @@ class UpdateCostTest(unittest.TestCase):
         (self.new / 'tools/package_oot.py').write_text('x = 2\n')
         self.assertEqual(self.run_it()[:2], (0, {'compile', 'package'}))
 
+    def test_a_header_of_the_lifted_c_makes_the_compile_long(self):
+        (self.old / 'runtime/simd_fp.h').write_text('// fp\n')
+        (self.new / 'runtime/simd_fp.h').write_text('// fp, changed\n')
+        code, changed, out = self.run_it()
+        self.assertEqual((code, changed), (1, {'compile'}))
+        self.assertIn('every chunk of the game code compiled again', out)
+        self.assertEqual(self.run_it('--allow=compile')[0], 0)
+
     def test_a_new_key_form_runs_the_step_unless_the_old_one_is_adopted(self):
         (self.old / 'installer').mkdir()
         (self.new / 'installer').mkdir()

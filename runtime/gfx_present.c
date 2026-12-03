@@ -32,6 +32,7 @@
 #include "vk_dlaa.h"
 #include "vk_fg.h"
 #include "vk_dlssg.h"
+#include "vk_ngxsc.h"
 
 #define FRAMES 2
 #define MAX_IMAGES 16
@@ -461,13 +462,15 @@ static void flip_locked(void) {
                                  .presentStageQueries = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT};
     VkPresentTimingsInfoEXT tis = {.sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT, .pNext = &pid, .swapchainCount = 1,
                                    .pTimingInfos = &ti};
-    int timed = pt_on && pt_id && !vk_dlssg_active() && !vk_fg_swapchain();
+    int timed = pt_on && pt_id && !vk_dlssg_active() && !vk_fg_swapchain() && !vk_ngxsc_on();
     if (timed) pi.pNext = &tis;
     FT(FT_NOTE, 1, 0, 0);
     vk_queue_lock();
     vk_drv_urgent(1);
     VkResult r = vk_dlssg_active() ? vk_dlssg_present(vk_ctx()->gfx_queue, &pi)
-               : vk_fg_swapchain() ? vk_fg_present(&pi) : vkQueuePresentKHR(vk_ctx()->gfx_queue, &pi);
+               : vk_fg_swapchain() ? vk_fg_present(&pi)
+               : vk_ngxsc_on()     ? vk_ngxsc_present(g_render_done[g_flip_idx], g_flip_idx)   // DLSS-G through NGX
+                                   : vkQueuePresentKHR(vk_ctx()->gfx_queue, &pi);
     vk_drv_urgent(-1);
     vk_queue_unlock();
     FT(FT_NOTE, 2, 0, 0);
@@ -502,6 +505,11 @@ int gfx_surface_hdr10(void) {
 
 __attribute__((weak)) int gfx_display_hdr(void) { return -1; }   // gfx_window_win.c asks Windows
 
+// The fence of the image being acquired (acquire_image, the fence form) and the image acquired and not given back yet
+// (the window hidden: its frames are not shown until it is), with the swapchain it came from.
+static VkFence g_acq_fence;
+static struct { int held; uint32_t idx; VkSwapchainKHR sc; } g_held;
+
 // Returns 1 with a usable swapchain, 0 when the window has no area (minimised). Called with g_pl held.
 static int create_swapchain_(void);
 // The swap chain is made while no pipeline is (vk_device.c, the build gate).
@@ -513,6 +521,7 @@ static int create_swapchain(void) {
 }
 static int create_swapchain_(void) {
     flip_locked();   // the acquired image goes out before its swapchain is replaced
+    vk_ngxsc_drain();   // and DLSS-G through NGX shows what it was handed (vk_ngxsc.c; nothing while it is off)
     VkCtx *c = vk_ctx();
     // From here a resize (the window thread, gfx_window_mark_dirty) writes 1 over the 2, and the end clears the mark
     // only where it is still 2: the fullscreen switch at start fell between the size read below and the end, the mark
@@ -562,6 +571,21 @@ static int create_swapchain_(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
+    // An image the window has not given back (g_held: the window hidden or minimized) still belongs to the old
+    // swapchain. Passed as oldSwapchain with such an image, AMD's Windows driver held vkCreateSwapchainKHR for ~20 s or
+    // for good, here with the queue lock held, so the game stopped with it (the Longshot project's players' logs, RX
+    // 9060 XT and 9070 XT, Adrenalin 26.11.2). So the plain swapchain with a held image goes first and the new one is
+    // made without an old one, as at the first start; an image given back meanwhile (its fence signalled) leaves the
+    // old swapchain passed as before. The frame generation swapchains are made again in place by their own code below.
+    if (old && g_held.held && g_held.sc == old && !vk_fg_swapchain() && !(vk_fg_wanted() && !vk_fg_failed()) &&
+        !vk_ngxsc_on() && !vk_ngxsc_wanted() && !(g_acq_fence && vkGetFenceStatus(c->device, g_acq_fence) == VK_SUCCESS)) {
+        static int told;
+        if (told++ < 8) rt_log("gfx: the old swap chain still holds an image the window did not give back: it goes before the new one is made");
+        if (vk_dlssg_active()) vk_dlssg_destroy_swapchain(c->device, old);
+        else vkDestroySwapchainKHR(c->device, old, NULL);
+        ci.oldSwapchain = VK_NULL_HANDLE;
+        old = g_sc = VK_NULL_HANDLE;   // acquire_image sees the held image's swapchain gone and takes a new fence
+    }
     // Frame generation (vk_fg.cpp): AMD's swapchain in this one's place. A plain swapchain leaves the surface before
     // AMD's is made; AMD's own is made again by vk_fg_create_swapchain (in place with FSR SDK 2), never destroyed for
     // it. Frame generation that failed while its swapchain was the window's gives the window a plain swapchain again
@@ -591,6 +615,22 @@ static int create_swapchain_(void) {
             vk_fg_release();
             g_sc = VK_NULL_HANDLE;
         }
+    }
+    // DLSS Frame Generation through NGX (vk_ngxsc.c): its own swapchain, made again in place; the frame images it hands
+    // out may be new ones, so the views of the old go first. A plain swapchain leaves the surface before it is made. One
+    // that fails (HDR output, no memory) leaves the window a plain swapchain for the rest of the run.
+    if (r != VK_SUCCESS && (vk_ngxsc_on() || vk_ngxsc_wanted())) {
+        for (uint32_t i = 0; i < g_sc_n; i++) {
+            vkDestroySemaphore(c->device, g_render_done[i], NULL);
+            if (g_sc_view[i]) vkDestroyImageView(c->device, g_sc_view[i], NULL);
+            g_sc_view[i] = VK_NULL_HANDLE;
+        }
+        g_sc_n = 0;
+        if (old && !vk_ngxsc_on()) vkDestroySwapchainKHR(c->device, old, NULL);
+        ci.oldSwapchain = VK_NULL_HANDLE;
+        old = g_sc = VK_NULL_HANDLE;   // ours is made again in place by vk_ngxsc_create, or released by its failure
+        r = vk_ngxsc_create(&ci, &g_sc);
+        if (r != VK_SUCCESS) g_sc = VK_NULL_HANDLE;
     }
     if (r != VK_SUCCESS && vk_dlssg_active()) r = vk_dlssg_create_swapchain(c->device, &ci, &g_sc);   // Streamline's hook
     else if (r != VK_SUCCESS) {
@@ -653,6 +693,9 @@ static int create_swapchain_(void) {
         if (vk_dlssg_get_images(c->device, g_sc, &g_sc_n, g_sc_img) < 0) g_sc_n = 0;
         for (uint32_t i = 0; i < g_sc_n; i++)
             if (!g_sc_img[i]) g_sc_n = i;   // never a view of a null image
+    } else if (vk_ngxsc_on()) {   // DLSS-G through NGX: the frame images, which its presenter copies to the window
+        memset(g_sc_img, 0, sizeof g_sc_img);
+        g_sc_n = vk_ngxsc_images(g_sc_img, MAX_IMAGES);
     } else {
         vkGetSwapchainImagesKHR(c->device, g_sc, &g_sc_n, g_sc_img);
     }
@@ -1083,7 +1126,8 @@ void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
 static volatile double g_out_fps;
 static void output_rate(void) {
     static uint64_t t0, n0, est;
-    uint64_t n = vk_dlssg_active() ? vk_dlssg_shown() : vk_fg_presents(g_sc), t = plat_now_ns();
+    uint64_t n = vk_dlssg_active() ? vk_dlssg_shown() : vk_ngxsc_on() ? vk_ngxsc_presents() : vk_fg_presents(g_sc),
+             t = plat_now_ns();
     if (vk_dlssg_active()) {
         // The library's count of frames shown is NVIDIA's own on RTX 40 and 50; the community mod for RTX 20 and 30
         // reports it unevenly (some presents count none), so the overlay fell back to the drawn rate and its FG mark
@@ -1150,7 +1194,7 @@ static VkImage hudless_record(VkCommandBuffer cb, unsigned slot, int w, int h, c
     VkImageView pv;
     uint32_t pw, ph;
     VkFormat pf;
-    if (!vk_fg_active() && !vk_dlssg_active()) return VK_NULL_HANDLE;
+    if (!vk_fg_active() && !vk_dlssg_active() && !vk_ngxsc_on()) return VK_NULL_HANDLE;
     __atomic_store_n(&vk_dlaa_hl_want_w, (uint32_t)w, __ATOMIC_RELAXED);   // the size the replay's copy must have
     __atomic_store_n(&vk_dlaa_hl_want_h, (uint32_t)h, __ATOMIC_RELAXED);
     if (!vk_dlaa_fg_hudless(&pic, &pv, &pw, &ph, &pf) || (int)pw != w || (int)ph != h) return VK_NULL_HANDLE;
@@ -1306,9 +1350,7 @@ uint64_t gfx_blit_gpu_ns(uint64_t frame) {   // the completion thread
 // same; the Market within its run-to-run spread), and a tour with the focus lost and regained 16 times ran through.
 // REKARINA_PRESENT_FENCE=0: the semaphore, as before. The ReLink project made the same change for the same report
 // (gpu/vk/vk_replay.cpp present_one, GPL-3.0, read for what it does). DLSS Frame Generation (NVIDIA only) keeps the
-// semaphore.
-static VkFence g_acq_fence;
-static struct { int held; uint32_t idx; VkSwapchainKHR sc; } g_held;
+// semaphore. (g_acq_fence and g_held are declared before create_swapchain_, which looks at the held image.)
 
 static int present_fence_on(void) {
     static int on = -1;
@@ -1324,6 +1366,10 @@ static int present_fence_on(void) {
 // g_pl held. The image for this present into *idx; *sem_wait: the submission waits on g_acquire[slot] (the
 // semaphore form). VK_NOT_READY: the image is not back yet (held): the frame is not shown.
 static VkResult acquire_image(VkCtx *c, unsigned slot, uint32_t *idx, int *sem_wait) {
+    if (vk_ngxsc_on()) {   // DLSS-G through NGX: its frame image is free when handed out, nothing to wait for (vk_ngxsc.c)
+        *sem_wait = 0;
+        return vk_ngxsc_acquire(1000000000ull, idx);
+    }
     *sem_wait = !present_fence_on();
     if (*sem_wait)
         return vk_dlssg_active() ? vk_dlssg_acquire(c->device, g_sc, 1000000000ull, g_acquire[slot], idx)
@@ -1607,7 +1653,10 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     if (src) vk_fg_frame(cb, g_sc, g_sc_fmt, g_sc_ext, hudless, g_hl_view, to);   // frame generation: this frame's preparation
     if (src) output_rate();
     if (src) vk_dlssg_frame(cb, g_sc_ext, hudless, g_hl_view, g_sc_fmt);                // DLSS Frame Generation: constants and tags (vk_dlssg.c)
-    sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
+    if (vk_ngxsc_on())   // DLSS Frame Generation through NGX: the pictures between the last frame and this one (vk_ngxsc.c)
+        vk_ngxsc_frame(cb, idx, &last, &last_stage, &last_write, hudless, g_hl_view, g_hl_fmt, src && !menu_is_open());
+    else
+        sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
     bt_write(cb);   // the frame clock's shown moment
     vkEndCommandBuffer(cb);
@@ -1679,6 +1728,7 @@ void gfx_window_release_vk(void) {
     VkCtx *c = vk_ctx();
     plat_rmutex_lock(&g_pl);
     if (c && g_started) {
+        vk_ngxsc_drain();   // DLSS-G through NGX: its presenter's last submissions, before the device waits
         vk_queue_lock();
         vkDeviceWaitIdle(c->device);
         vk_queue_unlock();
@@ -1701,6 +1751,7 @@ void gfx_window_release_vk(void) {
         }
         if (g_pool) vkDestroyCommandPool(c->device, g_pool, NULL);
         if (vk_fg_swapchain()) vk_fg_release();   // AMD's contexts and swapchain (also one being made again)
+        else if (vk_ngxsc_on()) vk_ngxsc_release();   // DLSS-G through NGX: its swapchain, images and presenter's objects
         else if (g_sc && vk_dlssg_active()) vk_dlssg_destroy_swapchain(c->device, g_sc);
         else if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
@@ -1835,7 +1886,10 @@ void gfx_present_prep_frame(void) {
         last_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         last_write = 0;
     }
-    sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
+    if (vk_ngxsc_on())   // DLSS-G through NGX: no generated pictures for these, the image left for the presenter's copy
+        vk_ngxsc_frame(cb, idx, &last, &last_stage, &last_write, VK_NULL_HANDLE, VK_NULL_HANDLE, g_sc_fmt, 0);
+    else
+        sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(cb);
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
                                   .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};   // (not with REKARINA_PRESENT_FENCE)

@@ -42,9 +42,65 @@
     <p class="sub rv">Every version, the newest first. The launcher offers a new version by itself; these files are for a fresh install or a look back. The same releases with their source code are in <a href="https://git.rekarina.dev/rekarina/rekarina/releases" rel="noopener">the repository</a>.</p>
     <div class="list">
         <!-- release:list -->
-        <article class="rel panel rv" id="v2.0.8">
-          <div class="head"><h2>Rekarina 2.0.8</h2><span class="meta">2 December 2026 &middot; the newest</span></div>
+        <article class="rel panel rv" id="v2.0.9">
+          <div class="head"><h2>Rekarina 2.0.9</h2><span class="meta">3 December 2026 &middot; the newest</span></div>
           <details class="notes" open>
+            <summary>Release notes</summary>
+            <h3>Rekarina 2.0.9: smoother loading and walking, faster frames on AMD, the HUD at the edges of wide monitors</h3>
+            <p>Updating</p>
+            <ul>
+              <li>The launcher's home screen offers it; press "Update now", then "Restart". Your saves, settings and shader cache stay. From 2.0.8 the game's code is converted and compiled again: about 15 minutes on a 16-thread CPU, up to an hour on a laptop. Shaders aren't translated again.</li>
+              <li>Linux and Steam Deck: the launcher updates its AppImage itself.</li>
+            </ul>
+            <p>New</p>
+            <ul>
+              <li>On monitors wider or narrower than 16:9 the HUD moves out to the picture's edges: hearts, item slots, minimap, button prompts and the place name. Menus stay in the middle. "HUD at the screen's edges" in Screen turns it off. The rules come from ozwaldorf's ultrawide UI mod.</li>
+              <li>Linux: DLSS Frame Generation on RTX 40 and 50 cards (2x, 3x, 4x), and DLSS starts in folders with non-English letters in the path (thanks torradaz).</li>
+            </ul>
+            <p>Smoother</p>
+            <ul>
+              <li>No neighbouring place is loaded ahead while you play any more; a place loads behind its own loading screen. On my PC the Market's 1 % low went from 50 to 58 fps and the field's from 52 to 63, and the game uses about 0.8 GB less memory (thanks to the Longshot project, who found this first). <code>no_preload = 0</code> brings the old way back.</li>
+              <li>Loading screens stay up at least 2 s, so a place's textures arrive behind them, and the place fades in after (<code>arrive_min_ms = 0</code>, <code>arrive_fade_ms = 0</code> turn these off).</li>
+              <li>The Market and the field no longer upload textures the game only moved and brought back: about 2.8 GB in 80 s standing in the Market before, and a slow frame every few seconds (thanks MozkoMor).</li>
+              <li>PCs with 16 GB: the game no longer hands gigabytes of its memory to the page file when Windows still has room; one return to the Market after that had 81 slow frames instead of 10 (thanks rahime and Nunesk).</li>
+              <li>8 GB cards: the shadow maps of lamps, torches and the sun no longer pile up in video memory, which made the driver stop for up to several seconds (thanks Grimbordin).</li>
+              <li>Video memory blocks are made ahead of time, so play doesn't wait on the driver; vector math with an empty part is handled whole, about 2 % more fps.</li>
+              <li>No stop when you close the pause screen after a long pause (thanks shavingryansprivates). The opening movie plays without a freeze and in sync on 6-core CPUs (thanks auditionsanz). Short sounds are no longer lost above 60 fps (found by the Longshot project).</li>
+            </ul>
+            <p>AMD, Intel and the Steam Deck</p>
+            <ul>
+              <li>Every AMD card: passes that read the picture they draw into are split over the helper threads like on other cards. Preparing a Market frame in AMD's mode went from 10.4 to about 9 ms on my machine (thanks Grimbordin).</li>
+              <li>Cards that draw mesh shaders through compute (RX 5000, RX 6600 to 6950 XT, Steam Deck, Intel Arc and others): those draws are recorded on the helper threads too, and the unused mesh pipelines aren't built any more.</li>
+              <li>Radeon on Windows: the fullscreen window keeps the GPU at full clock (the Longshot project measured 81 against 104 fps), and resizing no longer freezes the game.</li>
+              <li>Linux, RX 7000 and Radeon 700M/800M: no more card hangs or Steam Machine restarts from a lighting draw (thanks Dantwan and Sean).</li>
+              <li>Cards under 5 GB, or with less than 5 GB free: pipelines are built when first needed instead of all at the start (thanks Roze and jordanlee).</li>
+              <li>Steam Deck: the first frames of a new place are held behind the loading screen too (thanks Koe). Intel Arc: a pipeline the driver keeps for over a minute goes on the skip list at once (thanks Arcade).</li>
+              <li>Linux: textures the game only moved are reused, not uploaded again (thanks MozkoMor). A slow processor no longer gives up waiting for the frame's light lists, which caused white frames and a device loss on an RX 580 (thanks Nunesk).</li>
+            </ul>
+            <p>Fixed</p>
+            <ul>
+              <li>The game over screen in HDR (white, flashing, a grey hero) and on wide monitors (thanks CrazyBebop).</li>
+              <li>Turning on the phone app's notes option no longer stops the game (thanks CrazyBebop).</li>
+              <li>At 32:9 the camera follows the hero into crawl passages (thanks CrazyBebop and the Longshot project).</li>
+              <li>DLSS, FSR and frame generation start fresh at a cutscene's cut, without a ghost of the last shot.</li>
+              <li>The overlay's GPU numbers come back after a run that didn't close normally (thanks Nunesk).</li>
+              <li>A code mod that needs its own module no longer stops the game at start; the log names it (thanks ZERR).</li>
+              <li>The launcher's Saves page uses the profile_dir folder, and <code>nv_cache_dir</code> moves NVIDIA's shader cache (thanks Crisward).</li>
+              <li>RecompLauncher on Windows: Easy Setup works. It installs Rekarina.exe alone, and the setup step only knew how to start from the full folder, so it stopped with "Its setup program is missing". Rekarina.exe now runs the step itself, and everything stays inside RecompLauncher's folder for the game. Started there without Easy Setup, it no longer asks for a folder either (thanks LuridLion).</li>
+            </ul>
+            <p>Everything from 2.0.8 is in.</p>
+            <p>Something broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.</p>
+          </details>
+          <div class="files">
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.9/Rekarina.exe">Rekarina.exe <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.9/Rekarina-Setup-2.0.9-windows.zip">Setup as a .zip <small>158 MB</small></a>
+          <a class="plate" href="https://dl.rekarina.dev/releases/2.0.9/SHA256SUMS">SHA256SUMS</a>
+          </div>
+          <div class="sum"><b>SHA-256 of Rekarina.exe 2.0.9</b><code>79f0f6be0b81d0030eef863f10abdfab8489a934ea441a98d45a33dda8595056</code></div>
+        </article>
+        <article class="rel panel rv" id="v2.0.8">
+          <div class="head"><h2>Rekarina 2.0.8</h2><span class="meta">2 December 2026</span></div>
+          <details class="notes">
             <summary>Release notes</summary>
             <h3>Rekarina 2.0.8: a crash fix for 6- to 11-thread CPUs and the Steam Deck</h3>
             <p>Updating</p>

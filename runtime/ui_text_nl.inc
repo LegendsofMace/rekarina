@@ -111,6 +111,8 @@
                                   "Schaduwresolutie. Wordt actief bij de volgende start.",
     [UI_MENU_GAME_ASPECT] = "Beeldverhouding",
     [UI_MENU_GAME_ASPECT_DESC] = "De beeldverhouding die het spel tekent: 16:9, die van het venster, 21:9 of 32:9. De camera ziet meer aan de zijkanten; de HUD, menu's en filmpjes blijven 16:9 in het midden. Na een herstart.",
+    [UI_MENU_HUD_EDGES] = "HUD aan de schermranden",
+    [UI_MENU_HUD_EDGES_DESC] = "Bij een beeld dat breder of smaller is dan 16:9 (Beeldverhouding hierboven) gaan de hartjes, de minikaart en de knophints naar de randen van het beeld. Uit: ze blijven met de menu's in het midden in 16:9. Na een herstart.",
     [UI_MENU_GAME_RES] = "Beeldhoogte",
     [UI_MENU_GAME_RES_DESC] = "De hoogte van het beeld dat het spel tekent. Na een herstart.",
     [UI_MENU_GAME_RES_NATIVE] = "Venster",

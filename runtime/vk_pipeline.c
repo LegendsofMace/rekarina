@@ -2394,6 +2394,22 @@ static void keys_flush(void) {
 // 463 s of the first start after the update, then 26 s a start from the pipeline cache.
 static int seed_used = -1;              // seed_mode's answer: 1 used, 0 all; -1 not decided yet
 static double seed_card_gib, seed_ram_gib;   // what it read, for the entry step's line
+// "none" also follows the room the card has for the game at the start (vk_mem_room_gib_now: its heaps less what the
+// other programs hold): an RX 9060 XT with 8 GiB of which 3.3 GiB were held elsewhere at the start gave the game a
+// budget of 4.4 GiB; the whole seed built ahead held 660 MiB of the driver's memory, the field a saved game began in then
+// ran out (images refused, the shadow maps among them) and the game closed (2.0.8, 2026-12-03). The room decides "none"
+// alone: under 7 GiB of it, as most 8 GiB cards with a desktop open are, the seed stays whole as their size says.
+// seed_room_gib: that room when it is under 5 GiB and the card is not, else -1.
+static double seed_room_gib = -1;
+// - none: no graphics record at all, the PC's own neither: each graphics pipeline is built at its first draw, the
+//   draw on its fast-linked stand-in meanwhile (the seed's records are kept as in used). The default on a card with
+//   its own video memory under 5 GiB where the stand-in exists (P.gpl). Why: the pipelines the entry step builds stay
+//   in video memory for the whole run (above), and on such a card that is the room a scene lacks: a GTX 1060 3 GB
+//   held 546 MiB of them, and the village at night then needed 2.9 GiB against the 2.5 GiB the driver gives the game,
+//   allocations failed and the frame took 130-160 ms of GPU (2.0.8). The same village with a 2.5 GiB cap on the
+//   developer's card: 3,389 MiB counted with the PC's 4,404 graphics records built ahead, 2,685 MiB without them.
+//   Mesh and geometry records and compute shaders are built ahead as before (a mesh draw has no cheap stand-in).
+static int seed_none;                   // seed_mode's "none": the PC's own graphics records left to their first draw too
 
 // Caller holds P.lock (keys_open, from ensure_init: the device is there).
 static int seed_mode(void) {
@@ -2401,9 +2417,13 @@ static int seed_mode(void) {
     float ram_used, ram_mb, proc;
     plat_mem_info(&ram_used, &ram_mb, &proc);
     seed_card_gib = vk_mem_card_gib(), seed_ram_gib = ram_mb > 0 ? ram_mb / 1024.0 : -1;
+    double room = seed_card_gib >= 5.0 ? vk_mem_room_gib_now() : -1;
+    if (room > 0 && room < 5.0) seed_room_gib = room;
+    if (room > 0) rt_log("vk_pipeline: the card's room for the game at the start: %.1f of %.1f GiB", room, seed_card_gib);
     int tight = (seed_card_gib >= 0 && seed_card_gib < 7.0) || (ram_mb > 0 && ram_mb < 20480);
     const char *e = cfg_value("REKARINA_SEED_PREBUILD");
-    seed_used = !strcmp(e, "used") ? 1 : !strcmp(e, "all") ? 0 : tight && P.gpl;
+    seed_none = !strcmp(e, "none") ? P.gpl : !strcmp(e, "auto") && P.gpl && ((seed_card_gib > 0 && seed_card_gib < 5.0) || seed_room_gib > 0);
+    seed_used = seed_none || (!strcmp(e, "used") ? 1 : !strcmp(e, "all") ? 0 : tight && P.gpl);
     return seed_used;
 }
 
@@ -3827,7 +3847,7 @@ static uint32_t mk_queue(const uint8_t (*ids)[32], size_t u, const GfxShader **s
     size_t n = MKT.n, no = 0;
     MKT.r = NULL, MKT.n = 0;
     MkOrd *o = n ? calloc(n, sizeof *o) : NULL;
-    uint32_t queued = 0, cut = 0;
+    uint32_t queued = 0, cut = 0, emu_left = 0;
     // DEBUG-MESHDROP: REKARINA_MESH_KEYS_DROP=<percent>: that share of the records (by record hash) is not built here,
     // nor its libraries, so play meets those pipelines as new ones (a test of what a draw does with a pairing no seed
     // holds; the records stay in the files)
@@ -3859,8 +3879,20 @@ static uint32_t mk_queue(const uint8_t (*ids)[32], size_t u, const GfxShader **s
             prep_progress_step(1);
             continue;
         }
+        // A mesh pipeline of triangles that this card draws through the emulation (vk_exec_draw.c mesh_emu_tasks: a
+        // Steam Deck, the RX 6600 to 6950 XT, Intel's Windows driver, REKARINA_MESH_EMULATE=1) is never bound: neither it
+        // nor its stage libraries are built (their kernels are, with the compute shaders). They had cost those cards
+        // their build time and the video memory each built pipeline keeps for the whole run.
+        if (r[i].mesh == 1 && e.s3[1] && gfx_shader_mesh_prim(e.s3[1]) == 3 && !vk_exec_mesh_tris_native(r[i].has & 1)) {
+            emu_left++;
+            prep_progress_step(1);
+            continue;
+        }
         o[no++] = e;
     }
+    if (emu_left)
+        rt_log("vk_pipeline: entry step: %u mesh records of triangles left out: this card draws them through the emulation",
+               emu_left);
     if (no) qsort(o, no, sizeof *o, mk_ord_cmp);
     plat_mutex_lock(&P.lock);
     for (size_t q = 0; q < no; q++) {
@@ -5359,6 +5391,9 @@ static struct {
     int lib_run, lib_cap;              // P.lock: builders on them now, and at most (never every logical processor)
     double ms[3], worst[3], end[3];    // P.lock: build time summed and the longest, per kind (mesh, graphics, compute);
                                        // end: now_ms() when the kind's last build returned
+    uint8_t cur[PW_THREADS][PW_SLOT];  // what each builder hands the driver now (pw_mark), for pw_slow_check
+    volatile int64_t since[PW_THREADS];   // now_ms() when that build began, as an integer; 0: none
+    uint8_t slow_said[PW_THREADS];     // pw_slow_check: this build's shaders were skipped already
 } PW;
 
 static void pw_time(int kind, double t0) {   // P.lock held
@@ -5374,6 +5409,70 @@ static void pw_mark(int me, const GfxShader *const sh[3]) {
     for (int i = 0; sh && i < 3; i++)
         if (sh[i]) memcpy(rec + 64 * i, gfx_shader_input_id(sh[i]), 32), rec[64 * i + 32] = (uint8_t)gfx_shader_stage(sh[i]);
     plat_file_pwrite(PW.journal, rec, sizeof rec, (uint64_t)me * PW_SLOT);
+    if (sh) memcpy(PW.cur[me], rec, sizeof rec), PW.slow_said[me] = 0;
+    __atomic_store_n(&PW.since[me], sh ? (int64_t)now_ms() + 1 : 0, __ATOMIC_RELEASE);
+    {   // DEBUG-SLOWBUILD (a test of pw_slow_check): REKARINA_TEST_SLOW_BUILD=<ms>: the step's first build waits that long
+        static int64_t slow = -1;
+        static volatile int32_t done;
+        if (slow < 0) { const char *e = cfg_get("REKARINA_TEST_SLOW_BUILD"); slow = e && *e ? atoll(e) : 0; }
+        if (slow > 0 && sh && !__atomic_exchange_n(&done, 1, __ATOMIC_ACQ_REL)) {
+            rt_log("vk_pipeline: TEST: entry step build held %lld ms (REKARINA_TEST_SLOW_BUILD)", (long long)slow);
+            plat_sleep_ms((uint32_t)slow);
+        }
+    }
+}
+
+// A build the driver keeps over PW_SLOW_MS: its shaders join the skip list for this GPU and driver at once (as two crashes
+// put them there), so the next start does not wait for it; they are built at their first draw instead, beside play.
+// An Intel Arc A580 (driver 101.9175) kept 3 or 4 of the step's 17,018 builds for a minute and more each, behind the
+// step's black screen, and the player closed the game every time before they ended: a close clears the journal (a
+// normal exit), so nothing was ever skipped and every start waited for them again. REKARINA_ENTRY_SLOW_SKIP=0 waits.
+#define PW_SLOW_MS 60000
+static void pw_slow_check(const char *dir) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("ENTRY_SLOW_SKIP", "1") != 0;
+    if (!on || !dir || !*dir || !vk_ctx()) return;
+    int64_t now = (int64_t)now_ms();
+    for (int me = 0; me < PW_THREADS; me++) {
+        int64_t s = __atomic_load_n(&PW.since[me], __ATOMIC_ACQUIRE);
+        if (!s || now - s < PW_SLOW_MS || PW.slow_said[me]) continue;
+        PW.slow_said[me] = 1;
+        uint8_t rec[PW_SLOT];
+        memcpy(rec, PW.cur[me], sizeof rec);
+        char sp[PLAT_PATH_MAX * 2 + 48], key[32];
+        snprintf(sp, sizeof sp, "%s/shader-prepare-skip.txt", dir);
+        gpu_key(key, sizeof key);
+        size_t n = 0;
+        SkipLine *L = skip_read(sp, &n);
+        int added = 0;
+        for (int k = 0; k < 3; k++) {
+            const uint8_t *e = rec + 64 * k;
+            int set = 0;
+            for (int b = 0; b < 32; b++) set |= e[b];
+            if (!set) continue;
+            size_t f = 0;
+            while (f < n && (memcmp(L[f].iid, e, 32) || strcmp(L[f].key, key))) f++;
+            if (f < n) {
+                if (!L[f].skip) L[f].skip = 1, added++;
+                continue;
+            }
+            SkipLine *g = realloc(L, (n + 1) * sizeof *L);
+            if (!g) break;
+            L = g;
+            SkipLine *x = &L[n++];
+            memset(x, 0, sizeof *x);
+            memcpy(x->iid, e, 32);
+            for (int b = 0; b < 32; b++) snprintf(x->hex + 2 * b, 3, "%02x", e[b]);
+            snprintf(x->stage, sizeof x->stage, "%s", stage_name(e[32]));
+            snprintf(x->key, sizeof x->key, "%s", key);
+            x->skip = 1, added++;
+        }
+        if (added && skip_write(sp, L, n))
+            rt_log("vk_pipeline: entry step: a build has been in the driver for over %d s; its %d shaders are skipped "
+                   "from the next start on this GPU and driver (%s, %s; built at their first draw instead; "
+                   "REKARINA_ENTRY_SLOW_SKIP=0 waits for them)", PW_SLOW_MS / 1000, added, sp, key);
+        free(L);
+    }
 }
 
 void vk_pipeline_prewarm_quit(void) {
@@ -5525,6 +5624,7 @@ void vk_pipeline_prewarm(void) {
     plat_mutex_lock(&P.lock);
     const KeyRec *r = (const KeyRec *)K.file;
     size_t n = K.file_n, own = K.own_n, mn = mk_take();
+    seed_mode();   // (keys_seed decides it where the release's seed file is there; without one it is decided here)
     int seed_by_use = seed_used == 1;   // the release's records past own are left to their first draw (keys_seed)
     cu_load();
     size_t cn = CU.n;
@@ -5615,7 +5715,7 @@ void vk_pipeline_prewarm(void) {
             fs_hist[k.samples >= 8 ? 3 : k.samples >= 4 ? 2 : k.samples >= 2 ? 1 : 0]++;
             uint64_t h = key_hash(&k, sizeof k);
             if (pipe_find(&k, sizeof k, h)) known++;
-            else if (i >= own && seed_by_use) seed_left++;
+            else if ((i >= own && seed_by_use) || seed_none) seed_left++;
             else if (!pw_libs_only) pipe_miss(&s, &k, h, 2, &q), queued += (uint32_t)q;
         }
         if (!q) prep_progress_step(1);
@@ -5676,6 +5776,7 @@ void vk_pipeline_prewarm(void) {
             int64_t d, tot;
             prep_progress(&d, &tot, NULL);
             rt_log("vk_pipeline: entry step: %lld of %lld, %.0f ms", (long long)d, (long long)tot, now_ms() - t0);
+            if (have_dir) pw_slow_check(dir);
         }
     plat_mutex_lock(&P.lock);
     while (K.left) plat_cond_wait(&done_cv, &P.lock);   // none: pipe_worker leaves the low queue while K.pw
@@ -5700,15 +5801,20 @@ void vk_pipeline_prewarm(void) {
            "threads, total %.0f ms", n, K.path, K.built, K.failed, known, dropped, skipped, mn, mk_queued, PW.mesh_built,
            PW.mesh_failed, mk_known, mk_dropped, mk_skipped, cn, PW.ncs, cs_dropped, t1 - t0, now_ms() - t2, nt,
            now_ms() - t0);
-    if (!pw_no_lb && (n > own || mk_left_n)) {   // which of the release's records were built, and why (keys_seed)
+    if (!pw_no_lb && (n > own || mk_left_n || seed_none)) {   // which of the release's records were built, and why (keys_seed)
         const char *e = cfg_value("REKARINA_SEED_PREBUILD");
-        const char *why = !strcmp(e, "used") || !strcmp(e, "all") ? "set"
+        const char *why = !strcmp(e, "used") || !strcmp(e, "all") || !strcmp(e, "none") ? "set"
                           : !seed_by_use && !P.gpl ? "no stand-in for a building pipeline on this driver"
+                          : seed_none && seed_room_gib > 0 ? "the card's room for the game under 5 GiB"
+                          : seed_none ? "the card's video memory under 5 GiB"
                           : seed_card_gib >= 0 && seed_card_gib < 7.0 ? "the card's video memory under 7 GiB"
                           : seed_by_use ? "RAM under 20 GiB" : "the card 7 GiB or more, RAM 20 GiB or more";
-        rt_log("vk_pipeline: entry step: the release's seed %s (REKARINA_SEED_PREBUILD=%s: %s; the card %.1f GiB, RAM "
-               "%.1f GiB): %u graphics and %u mesh and geometry records this PC has not drawn left to their first draw",
-               seed_by_use ? "by use" : "whole", e, why, seed_card_gib, seed_ram_gib, seed_left, mk_left_n);
+        char rm[64] = "";
+        if (seed_room_gib > 0) snprintf(rm, sizeof rm, " with %.1f GiB of it for the game at the start", seed_room_gib);
+        rt_log("vk_pipeline: entry step: the release's seed %s (REKARINA_SEED_PREBUILD=%s: %s; the card %.1f GiB%s, RAM "
+               "%.1f GiB): %u graphics and %u mesh and geometry records %s left to their first draw",
+               seed_none ? "by use, the PC's own graphics records too" : seed_by_use ? "by use" : "whole", e, why,
+               seed_card_gib, rm, seed_ram_gib, seed_left, mk_left_n, seed_none ? "" : "this PC has not drawn");
     }
     static const char *const kn[3] = {"mesh and geometry", "graphics", "compute"};
     for (int k = 0; k < 3; k++)

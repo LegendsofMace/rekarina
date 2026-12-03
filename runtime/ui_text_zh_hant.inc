@@ -101,6 +101,8 @@
                                   "下次啟動時生效。",
     [UI_MENU_GAME_ASPECT] = "畫面比例",
     [UI_MENU_GAME_ASPECT_DESC] = "遊戲繪製的畫面比例：16:9、視窗的比例、21:9 或 32:9。鏡頭兩側可看到更多；HUD、選單與過場影片維持 16:9 置中。重新啟動後生效。",
+    [UI_MENU_HUD_EDGES] = "HUD 貼近螢幕邊緣",
+    [UI_MENU_HUD_EDGES_DESC] = "畫面比 16:9 更寬或更窄時（見上方的畫面比例），愛心、小地圖與按鍵提示會移到畫面邊緣。關閉：它們與選單一起留在中央的 16:9 區域。重新啟動後生效。",
     [UI_MENU_GAME_RES] = "畫面高度",
     [UI_MENU_GAME_RES_DESC] = "遊戲繪製的畫面高度。重新啟動後生效。",
     [UI_MENU_GAME_RES_NATIVE] = "視窗",

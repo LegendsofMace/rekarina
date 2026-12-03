@@ -74,6 +74,7 @@ static Ov ovs[] = {
     {"nfp.GetTagInfo", "_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE"},
     {"nfp.GetModelInfo", "_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE"},
     {"err.ShowError", "_ZN2nn3err9ShowErrorENS_6ResultE"},
+    {"web.ShowWebPage", "_ZN2nn3web11ShowWebPageEPNS0_18WebPageReturnValueERKNS0_14ShowWebPageArgE"},
     // SDK-internal (section 5.2)
     {"nndiagStartup", "nndiagStartup"},
     {"aoc.Initialize", "_ZN2nn3aoc10InitializeEv"},
@@ -802,6 +803,20 @@ static void probe_swkbd(void) {
            "minimum length, the Win32 window with OK and Cancel)\n", n - bad, n, def);
 }
 
+// ---- web::ShowWebPage (ov_system.c): the answer read back by the SDK's own WebPageReturnValue::GetWebExitReason
+static void probe_web(void) {
+    uint8_t *ret = guest_alloc(0x2000), *arg = guest_alloc(0x2000);
+    char *url = guest_alloc(64);
+    strcpy(url, "https://example.invalid/page");
+    rt_call(gc, sdk("_ZN2nn3web18WebPageReturnValueC1Ev"), 1, U(ret));
+    rt_call(gc, sdk("_ZN2nn3web14ShowWebPageArgC1EPKc"), 2, U(arg), U(url));
+    uint64_t r = CALL("web.ShowWebPage", U(ret), U(arg));
+    uint32_t reason = (uint32_t)rt_call(gc, sdk("_ZNK2nn3web18WebPageReturnValue16GetWebExitReasonEv"), 1, U(ret));
+    CHECK((uint32_t)r == 0 && reason == 0, "web: ShowWebPage result %#x, exit reason %u (want 0 and 0)", (uint32_t)r,
+          reason);
+    printf("web: ShowWebPage answered as closed by the player (result 0, the SDK reads exit reason %u)\n", reason);
+}
+
 // ---- the menu's input gate: Minus+Plus is consumed, a menu that is open leaves the game a neutral pad
 static void probe_menu_gate(void) {
     const uint64_t minus = 1ull << 11, plus = 1ull << 10, a = 1ull;
@@ -947,6 +962,7 @@ static void probe_main(Cpu *c) {
     probe_input();
     probe_media_gfx();
     probe_swkbd();
+    probe_web();
     probe_menu_text();
     probe_menu_gate();
     probe_fonts();

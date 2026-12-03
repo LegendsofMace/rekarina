@@ -6,8 +6,9 @@
 // them from the patch page instead (wide_out: the picture, wide_scene: the scene), wide_aspect replaces a 16:9 ratio of
 // sead's perspective projection (every 16:9 camera of the game) with the picture's, wide_hud keeps the HUD and menus
 // in their 16:9 shape in the middle of the picture (the UI's full-screen projection squeezed horizontally; fades and
-// the menu backgrounds that redraw a capture of the whole picture stay full width), and wide_movie shows pre-rendered
-// movies in the same middle 16:9. The heights stay the game's (1440 and 1080), so only the width grows, by the shape's
+// the menu backgrounds that redraw a capture of the whole picture stay full width; the game over screen's cover is
+// widened in its layout instead, romfs.c common_ui_overlay, which also moves the HUD's groups out to the picture's
+// edges, oot_hud_edges.c), and wide_movie shows pre-rendered movies in the same middle 16:9. The heights stay the game's (1440 and 1080), so only the width grows, by the shape's
 // ratio to 16:9; the present scales the picture to the window keeping its shape (gfx_present.c, REKARINA_ASPECT=fit).
 //
 // Setting REKARINA_GAME_ASPECT, read at start: "16:9" (the game's own, every set off), "window" (the shape of the window,
@@ -171,6 +172,14 @@ void wide_init(void) {
     // system menu backgrounds, the event and loading fades
     uint64_t keep[2] = {MOD_MAIN_BASE + 0x4bed098, MOD_MAIN_BASE + 0x4be4fb0},
              keep2[2] = {MOD_MAIN_BASE + 0x4be61c8, MOD_MAIN_BASE + 0x4be7b30};
+    // DEBUG: REKARINA_WIDE_KEEP_TEST=<main offset, hex>: that screen class (its vtable) in the first entry's place, to
+    // find which screen draws a picture that should cover the whole width
+    const char *kt = cfg_env("REKARINA_WIDE_KEEP_TEST");
+    if (kt && *kt) {
+        keep[0] = MOD_MAIN_BASE + strtoull(kt, NULL, 16);
+        rt_log("widescreen: the screen class main+0x%llx keeps the whole picture in the item wheel's place (a test)",
+               (unsigned long long)(keep[0] - MOD_MAIN_BASE));
+    }
     uint8_t *page = rt_patch_page();
     memcpy(page + 96, &out, 8);
     memcpy(page + 104, &scene, 8);
@@ -190,6 +199,16 @@ void wide_init(void) {
     rt_patch_switch(sa, 1);
     rt_patch_switch(sh, 1);
     rt_patch_switch(sm, 1);
+    // The follow camera's wall clearance keeps the game's 16:9 on a wider picture (set wide_cam): sized by the picture's
+    // ratio, its sphere was too wide for the crawl passages at 32:9 and the camera stayed outside. A narrower picture
+    // keeps the set off: its vertical angle is widened (Vert+), and 16:9 on top of that would make the sphere larger
+    // than the game's, not smaller. C lifted before the set has none. REKARINA_WIDE_CAM=0 leaves the clearance at the
+    // picture's ratio (a test).
+    int sc = rt_patch_set("wide_cam");
+    if (sc >= 0 && ratio > match && rt_knob("WIDE_CAM", "1")) {
+        rt_patch_switch(sc, 1);
+        rt_log("widescreen: the follow camera's wall clearance is sized at 16:9 (REKARINA_WIDE_CAM)");
+    }
     scale_k = oh > GAME_H ? (double)oh / GAME_H : 1.0;
     {   // DEBUG-SCALEK: REKARINA_SCALE_K=<factor> replaces it (a test of what the game takes the fixed scale against)
         const char *e = cfg_env("REKARINA_SCALE_K");
@@ -216,4 +235,18 @@ int wide_available(void) {
     for (int i = 0; i < 5; i++)
         if (rt_patch_set(names[i]) < 0) return 0;
     return 1;
+}
+
+// How many times wider (*fx) or taller (*fy) than the game's 3840x2160 a full-screen pane of the UI must be to reach
+// the picture's edges: the UI is drawn into the middle 16:9 (wide_init's squeeze, from the same ratio), so a picture
+// wider than 16:9 takes its ratio to 16:9 across and a narrower one the inverse down. 0 (and 1, 1) for a 16:9 picture
+// or without the widescreen sets. Any time from the start on (romfs.c serves the game over layout made for it).
+int wide_ui_cover(double *fx, double *fy) {
+    unsigned ow, oh;
+    *fx = *fy = 1.0;
+    if (!wide_available() || !picture_size(&ow, &oh, 1)) return 0;
+    float match = 16.0f / 9.0f, ratio = (float)ow / oh;
+    if (ratio > match) *fx = (double)ratio / match;
+    else if (ratio < match) *fy = (double)match / ratio;
+    return *fx > 1.001 || *fy > 1.001;
 }

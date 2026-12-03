@@ -1,29 +1,29 @@
 {
- "tag_name": "v2.0.8",
- "name": "Rekarina 2.0.8",
+ "tag_name": "v2.0.9",
+ "name": "Rekarina 2.0.9",
  "html_url": "https://rekarina.dev/",
- "body": "## Rekarina 2.0.8: a crash fix for 6- to 11-thread CPUs and the Steam Deck\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. From 2.0.7 only the runtime is built again (a few minutes).\n- Linux and Steam Deck: the launcher updates its AppImage itself.\n\nFixed\n- The game could stop with a lost graphics device on PCs with 6 to 11 CPU threads (for example 8 cores with SMT off, or 4 cores with 8 threads) and on the Steam Deck. On those machines the frame's main thread sometimes records part of a frame's draws itself, and afterwards it took the state it had just set up there for its own, so a later draw ran with another object's data. In the hall that the dream scene opens it happened at every visit. Thanks Chachito for the save beside the bed that made it reproducible.\n- Intel Arc: closing the game while its first start still prepares graphics no longer crashes Intel's driver and loses the preparation (thanks Arcade). That first start can take several minutes on Arc cards; let it finish.\n\nEverything from 2.0.7 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
+ "body": "## Rekarina 2.0.9: smoother loading and walking, faster frames on AMD, the HUD at the edges of wide monitors\n\nUpdating\n- The launcher's home screen offers it; press \"Update now\", then \"Restart\". Your saves, settings and shader cache stay. From 2.0.8 the game's code is converted and compiled again: about 15 minutes on a 16-thread CPU, up to an hour on a laptop. Shaders aren't translated again.\n- Linux and Steam Deck: the launcher updates its AppImage itself.\n\nNew\n- On monitors wider or narrower than 16:9 the HUD moves out to the picture's edges: hearts, item slots, minimap, button prompts and the place name. Menus stay in the middle. \"HUD at the screen's edges\" in Screen turns it off. The rules come from ozwaldorf's ultrawide UI mod.\n- Linux: DLSS Frame Generation on RTX 40 and 50 cards (2x, 3x, 4x), and DLSS starts in folders with non-English letters in the path (thanks torradaz).\n\nSmoother\n- No neighbouring place is loaded ahead while you play any more; a place loads behind its own loading screen. On my PC the Market's 1 % low went from 50 to 58 fps and the field's from 52 to 63, and the game uses about 0.8 GB less memory (thanks to the Longshot project, who found this first). `no_preload = 0` brings the old way back.\n- Loading screens stay up at least 2 s, so a place's textures arrive behind them, and the place fades in after (`arrive_min_ms = 0`, `arrive_fade_ms = 0` turn these off).\n- The Market and the field no longer upload textures the game only moved and brought back: about 2.8 GB in 80 s standing in the Market before, and a slow frame every few seconds (thanks MozkoMor).\n- PCs with 16 GB: the game no longer hands gigabytes of its memory to the page file when Windows still has room; one return to the Market after that had 81 slow frames instead of 10 (thanks rahime and Nunesk).\n- 8 GB cards: the shadow maps of lamps, torches and the sun no longer pile up in video memory, which made the driver stop for up to several seconds (thanks Grimbordin).\n- Video memory blocks are made ahead of time, so play doesn't wait on the driver; vector math with an empty part is handled whole, about 2 % more fps.\n- No stop when you close the pause screen after a long pause (thanks shavingryansprivates). The opening movie plays without a freeze and in sync on 6-core CPUs (thanks auditionsanz). Short sounds are no longer lost above 60 fps (found by the Longshot project).\n\nAMD, Intel and the Steam Deck\n- Every AMD card: passes that read the picture they draw into are split over the helper threads like on other cards. Preparing a Market frame in AMD's mode went from 10.4 to about 9 ms on my machine (thanks Grimbordin).\n- Cards that draw mesh shaders through compute (RX 5000, RX 6600 to 6950 XT, Steam Deck, Intel Arc and others): those draws are recorded on the helper threads too, and the unused mesh pipelines aren't built any more.\n- Radeon on Windows: the fullscreen window keeps the GPU at full clock (the Longshot project measured 81 against 104 fps), and resizing no longer freezes the game.\n- Linux, RX 7000 and Radeon 700M/800M: no more card hangs or Steam Machine restarts from a lighting draw (thanks Dantwan and Sean).\n- Cards under 5 GB, or with less than 5 GB free: pipelines are built when first needed instead of all at the start (thanks Roze and jordanlee).\n- Steam Deck: the first frames of a new place are held behind the loading screen too (thanks Koe). Intel Arc: a pipeline the driver keeps for over a minute goes on the skip list at once (thanks Arcade).\n- Linux: textures the game only moved are reused, not uploaded again (thanks MozkoMor). A slow processor no longer gives up waiting for the frame's light lists, which caused white frames and a device loss on an RX 580 (thanks Nunesk).\n\nFixed\n- The game over screen in HDR (white, flashing, a grey hero) and on wide monitors (thanks CrazyBebop).\n- Turning on the phone app's notes option no longer stops the game (thanks CrazyBebop).\n- At 32:9 the camera follows the hero into crawl passages (thanks CrazyBebop and the Longshot project).\n- DLSS, FSR and frame generation start fresh at a cutscene's cut, without a ghost of the last shot.\n- The overlay's GPU numbers come back after a run that didn't close normally (thanks Nunesk).\n- A code mod that needs its own module no longer stops the game at start; the log names it (thanks ZERR).\n- The launcher's Saves page uses the profile_dir folder, and `nv_cache_dir` moves NVIDIA's shader cache (thanks Crisward).\n- RecompLauncher on Windows: Easy Setup works. It installs Rekarina.exe alone, and the setup step only knew how to start from the full folder, so it stopped with \"Its setup program is missing\". Rekarina.exe now runs the step itself, and everything stays inside RecompLauncher's folder for the game. Started there without Easy Setup, it no longer asks for a folder either (thanks LuridLion).\n\nEverything from 2.0.8 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #bug-reports.\n",
  "assets": [
   {
-   "name": "Rekarina-Setup-2.0.8-windows.zip",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/Rekarina-Setup-2.0.8-windows.zip",
-   "size": 157744306,
-   "digest": "sha256:fa0fb8e29bc1b586a6793b7bf50dd42e380443ba061a7c9e4c52c31eb217d90a"
+   "name": "Rekarina-Setup-2.0.9-windows.zip",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.9/Rekarina-Setup-2.0.9-windows.zip",
+   "size": 157813963,
+   "digest": "sha256:f63634b7db8d40eb8e894d3c1435efae3d01f1378279767744c4f14b2efd2d9a"
   },
   {
    "name": "Rekarina.exe",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/Rekarina.exe",
-   "size": 158193122,
-   "digest": "sha256:b794eeef67444f879a596f39b1c3403df35bb09f7deb34176e940ed37d029f6d"
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.9/Rekarina.exe",
+   "size": 158268351,
+   "digest": "sha256:79f0f6be0b81d0030eef863f10abdfab8489a934ea441a98d45a33dda8595056"
   },
   {
    "name": "SHA256SUMS",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/SHA256SUMS",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.9/SHA256SUMS",
    "size": 178
   },
   {
    "name": "SHA256SUMS.sig",
-   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.8/SHA256SUMS.sig",
+   "browser_download_url": "https://dl.rekarina.dev/releases/2.0.9/SHA256SUMS.sig",
    "size": 129
   }
  ]

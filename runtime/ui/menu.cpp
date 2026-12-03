@@ -76,7 +76,7 @@ bool tab_cheats(float scale);        // ui/cheats_tab.cpp; true: restart into th
 const char *vk_dlssg_off_why(void);  // vk_dlssg.c: why DLSS Frame Generation asked at start is not running
 const char *vk_fg_off_why(void);     // vk_fg.cpp: the same for AMD FSR frame generation
 int vk_dlssg_offered(const char **why);   // vk_dlssg.c: DLSS Frame Generation can run here
-int vk_dlssg_active(void);                // vk_dlssg.c: it runs on the swapchain
+int vk_dlssg_running(void);               // vk_dlssg.c: it runs, through Streamline or NGX
 int vk_dlssg_mult_caps(void);             // vk_dlssg.c: the most frames shown per drawn one (0: not running)
 int vk_fg_offered(const char **why);      // vk_fg.cpp: AMD FSR frame generation can run here
 int vk_fg_instead(void);                  // vk_fg.cpp: AMD's runs in place of DLSS's
@@ -1432,7 +1432,7 @@ static void rows_upscale(void) {
         values[n] = "2", names[n++] = "2\xc3\x97";
         if (most >= 3) values[n] = "3", names[n++] = "3\xc3\x97";
         if (most >= 4) values[n] = "4", names[n++] = "4\xc3\x97";
-        if (strcmp(fg_now, "dlss") || !vk_dlssg_active()) opt_disable_next(UI_MENU_FG_MULT_ONLY_DLSS);
+        if (strcmp(fg_now, "dlss") || !vk_dlssg_running()) opt_disable_next(UI_MENU_FG_MULT_ONLY_DLSS);
         opt_choice_list("REKARINA_FRAMEGEN_MULT", UI_MENU_FG_MULT, values, names, n, UI_MENU_FG_MULT_DESC);
     }
     {   // the mode: the scene's share for every upscaler; FSR 1 has nothing to scale at the full-size one
@@ -1512,6 +1512,9 @@ static void tab_screen(float scale) {
         static const char *const shape[] = {"16:9", "window", "16:10", "21:9", "32:9"};
         const char *shape_names[] = {"16:9", menu_text(UI_MENU_GAME_RES_NATIVE), "16:10", "21:9", "32:9"};
         opt_choice_list("REKARINA_GAME_ASPECT", UI_MENU_GAME_ASPECT, shape, shape_names, 5, UI_MENU_GAME_ASPECT_DESC);
+#ifdef GAME_OOT   // the HUD's groups at the picture's edges (oot_hud_edges.c)
+        opt_toggle("REKARINA_HUD_EDGES", UI_MENU_HUD_EDGES, UI_MENU_HUD_EDGES_DESC);
+#endif
     }
     row_render_scale();   // OoT: the picture's size is the game resolution row above; the scene scale applies at once
     opt_slider("REKARINA_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");

@@ -574,14 +574,20 @@ of the 1.1.1 modules.
   light structs: zero coefficients, 1/0, NaN, white. The default mode (present waits for its own frame) hid it by
   timing: the late write landed before the next submit.
 - Fix: OP_WAIT_EVENT is recorded (nvn_api_cmd.c) and the replay waits there for the CPU's signal when no GPU signal of
-  that word is in flight and the CPU has signalled it before (vk_exec_xfer.c vk_exec_wait_event; 100 ms limit,
-  REKARINA_EVENT_WAIT_MS; REKARINA_EVENT_WAIT=0 off), then copies the uniform ranges the rest of the submission binds again
+  that word is in flight and the CPU has signalled it before (vk_exec_xfer.c vk_exec_wait_event; 1 s limit since
+  2.0.9, 100 ms before, REKARINA_EVENT_WAIT_MS; REKARINA_EVENT_WAIT=0 off), then copies the uniform ranges the rest of the submission binds again
   (vk_usnap_resnap). Waits on the porch: ~1-3 ms a frame. The game's other waits (an array of per-frame words at
   0x13D6C80xx, set by GPU work of another queue) are not waited for.
 - Result (fast_porch, 50 s, frames in flight + submit-time mirror copies): 0 white frames (before: ~60), the darker
   console look (mean luma of the porch shot 81 against 129 in mode c). The reference script with the pause menu
   (PLUS at 2100 and 2400): 0 white frames; opening the menu costs two 100 ms waits once (the event is not set within
-  the limit there).
+  the limit there). On the 2.0.9 builds the menu sets it in time (four runs through the game's pause settings: no
+  wait ran out, 1.4 ms the longest).
+- 2.0.9: the 100 ms limit ran out on busy or slow processors (a laptop building pipelines, an older Xeon at 15-20
+  fps), and the frame then read half-written light lists: white or dark frames, and on an RX 580 device losses inside
+  a compute pass that loops over the lists' counts (cs e82c35fcf99e9978) right after two such waits. The limit is 1 s,
+  a wait past 100 ms is logged with its time, and a word left out after three waits ran out in a row is waited for
+  again (up to three times) once a wait finds it already met.
 - Default now: REKARINA_PRESENT_SYNC=1 for OoT (one frame in flight) with the submit-time mirror copies.
 - Ruled out on the way, each with a run: the list pool's write-back and its whole-pool copy back into the mirror at
   the next submission (REKARINA_WB_SKIP_POOLS, REKARINA_MERGE_POOL, REKARINA_SYNCLOG), a grid mismatch between the compute and the
@@ -846,7 +852,8 @@ program. It was full since 2026-11-07, so nothing built after that was stored: p
 took 533 ms on average in play (max 2.6 s; frames of 4.9 and 2.3 s). `vk_device.c vk_nvidia_cache_beside_exe`, called first in
 `main`, points `__GL_SHADER_DISK_CACHE_PATH` at `nv-cache` beside the exe with a 20 GiB limit. The driver ignores a path that does
 not exist, so the folder is created first. All 42,177 variants take 1.6 GB; in play libraries then took 2-5 ms and no frame
-waited for a pipeline.
+waited for a pipeline. `nv_cache_dir` in rekarina.ini (REKARINA_NV_CACHE_DIR) names another folder for it, for a game on a
+slow drive; `nv_cache = 0` leaves the driver's own folder. The driver's variable, when set, wins over both.
 
 Reported in play on 2026-11-08, not fixed yet: the second movie (the rider) is black and silent; teal and beige square blocks in
 a grid of about 64 cells across near the great tree, worst when fireflies are around, with a lag-like smear there; a rectangle in
@@ -1346,7 +1353,10 @@ an entry with memory of its own is made, a released entry of the same descriptor
 one, and the images of destroyed entries wait in a cache by content, at most 512 images and 384 MiB
 (`REKARINA_TEX_PARK_MB`) for 1,800 presents. In the Market nearly every new texture of the steady state finds an image
 this way (24,576 against 13,120 that found none over a run of 130 s, most of those at the two loads; 36.8 GiB not
-uploaded again). The hash costs about 0.4 ms of the replay a frame there.
+uploaded again). The hash costs about 0.4 ms of the replay a frame there. Under Linux it was off from 2.0.5 (black
+buildings on a ROG Ally X: an image adopted from a hash taken ahead kept bytes written after it), which brought back the
+uploads (70-100 textures every 4th or 5th frame in the field, 5-7 ms); since 2.0.9 Linux runs it strict
+(`REKARINA_TEX_ADOPT=2`): the storage is hashed in full as the texture is made, the bytes an upload would read then.
 
 A destroyed entry's record keeps its image handle when the image goes into the cache: the replay holds `&e->pub`
 for the rest of the command buffer it is recording (`destroy_tex`), and with the handle cleared a draw recorded after
@@ -6267,3 +6277,55 @@ seen defeated. Rekarina shows both as achievements on the menu's Achievements ta
   chests' last step ("all of them").
 - Test knob: `REKARINA_ACHIEVEMENT_TEST=<seconds>` queues one toast of each kind that long after the hero comes into
   play, from the real data, without storing them.
+
+## 2026-12-02: the game over screen at a picture of another shape than 16:9
+
+A player at 32:9 saw the scene go on, bright and moving, at both sides of the game over screen. The screen
+(UIGameOverScreen, vtable main+0x4be7068) darkens and blurs the scene with two panes of its layout as large as the
+layout (GameOver_00 in the common UI archive: panes 7 and 9, 3840x2160 like the root), and wide_hud squeezes the UI's
+projection into the middle 16:9, so they covered the middle only. Two ways were tried at a real death in the crater
+(the child hero warped in, the heat ends him about 25 s later):
+
+- The screen kept whole, as the menus' backgrounds are (its class in the wide_hud list through the test setting
+  REKARINA_WIDE_KEEP_TEST): the cover reached the edges, but the text was stretched across with it. The root pane's scale
+  in the layout file does not change the drawn size (set to 0.5 it changed nothing), so the stretch cannot be taken
+  back there.
+- The two panes and the root made wider in the layout by the picture's ratio to 16:9: the cover reaches the edges, the
+  text keeps its shape. romfs.c gameover_overlay serves that layout, built at start from the served archive (a prompt
+  set's archive too) for the picture of the start (widescreen.c wide_ui_cover; a picture narrower than 16:9 makes them
+  taller instead).
+
+The common UI archive (`UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs`) holds each layout four times
+under one name, with the same bytes, and the game may read any of the four: a change to one copy did nothing. Every
+copy changes.
+
+### The HUD at the picture's edges (2026-12-02)
+
+With the UI kept in the middle 16:9, the hearts, the item slots, the minimap and the prompts sat a 16:9 screen's edge
+in from the picture's. `runtime/oot_hud_edges.c` plans the HUD's layouts of the common UI
+archive at start, in the same pass as the game over cover (romfs.c common_ui_overlay), and the served archive has them
+moved; setting REKARINA_HUD_EDGES (the Screen row "HUD at the screen's edges", on by default, after a restart).
+
+- The rules follow a community ultrawide mod (ozwaldorf/oot_ultrawide_ui, no licence: read for its behaviour). That mod
+  is built for a UI the emulator stretches across the whole picture: it scales the roots back and pushes. Here the UI
+  is already in its 16:9 shape, so only the pushes and the growth of spanning panes are taken, by the width the middle
+  16:9 leaves in the layout's units (1920 x (ratio / 16:9 - 1): 642 at 64:27, 1920 at 32:9), or down by 1080 x
+  (16:9 / ratio - 1) for a narrower picture (120 at 16:10).
+- The minimap is not a HUD layout of its own: it is the map screen's layout (MapMenu_00) in its minimap mode, the map
+  screen centred in the same file. Its branches N_MiniMap_00 (the field and dungeon maps, the caption slots),
+  N_EventEndIn_01 (the frame, the floor), N_MiniMapCap_00 (the capture slots) and N_VRS_00 move; the map icons' layer is
+  placed by animation keys per map mode (MapType on N_MapIcon_00: 1490, -644 for the field minimap, 0 for the map
+  screen; DungeonMiniMapPattern on N_PatternDungeonMini_01: 1536, -690), so only the keys out at a side move.
+  Checked: the minimap whole at the edge with the hero's arrow in place, the map screen (minus) centred and whole.
+- N_VRS_00 (in PlayerStatus_00 and MapMenu_00) is the area the game turns into a normalised rectangle for a shading-rate
+  image (main+0x33e0e3c, main+0x33f6968); the shading-rate calls are stubs here (nvn_api_ns2.c), so it moves along only
+  to stay with its group.
+- The C planner gives the same bytes as the Python prototype that was checked in the game at 21:9 and 32:9
+  (scratch tools of the main session: a harness over hud_edges_build).
+- The icons' keys move out by their own sign: at 16:10 the minimap's panes go down (-120, y up) and a key at -644 goes
+  to -764; the log prints such keys as "keys out by 120".
+- Checked in the game with the built runtime (1440 high, the village, the map screen opened and closed): 21:9 and 32:9
+  with the hearts and prompts at the left and the minimap at the right edge; 16:10 with the hearts at the top and the
+  minimap at the bottom edge, the map screen centred; hud_edges = 0 with the HUD in the middle 16:9; the PC's button
+  prompts in every case (the pass starts from the archive the prompts overlay serves); none of the runs had a frame over
+  25 ms. A death in the crater at 21:9: the game over cover still fills the whole picture.

@@ -99,7 +99,7 @@ int main(void) {
         CHECK(pc, mesh_gpl, 0); CHECK(pc, mesh_noopt, 0); CHECK(pc, shadow_noclamp, 0); CHECK(pc, mesh_task_cond, 1);
         CHECK(pc, color_tail_refused, 0); CHECK(pc, import_grace_s, 0); CHECK(pc, mirror_sparse, 0); CHECK(pc, fsr4_exts, 1);
         CHECK(pc, feedback_layout, 1); CHECK(pc, mesh_whole, 1); CHECK(pc, pred_wait, 0); CHECK(pc, cache_reset_mb, 768);
-        CHECK(pc, mesh_task_emu, 0);
+        CHECK(pc, mesh_task_emu, 1);   // RADV below RDNA 4 (the handheld profile emulates all)
     }
     {   // Navi 21 under RADV: its native mesh path hung at the foliage's indirect mesh draws too (2.0.2, an RX 6800)
         const char *pc = "RX 6800 (RADV)";
@@ -107,6 +107,27 @@ int main(void) {
                                        .driver_id = HW_DRV_MESA_RADV, .name = "AMD Radeon RX 6800 (RADV NAVI21)",
                                        .driver_info = "Mesa 26.3.1", .subtexel_bits = 8});
         CHECK(pc, amd_prop, 0); CHECK(pc, mesa, 1); CHECK(pc, mesh_task_emu, 1); CHECK(pc, mesh_task_cond, 1);
+    }
+    {   // RDNA 3 under RADV: the light tile pass's mesh draw hung a Steam Machine and a Phoenix APU (2026-12-02)
+        const char *pc = "Steam Machine (RADV)";
+        HwPolicy p = run(pc, (HwFacts){.vendor = 0x1002, .device = 0x7481, .api_version = API(1, 4, 350),
+                                       .driver_id = HW_DRV_MESA_RADV, .name = "AMD Steam Machine (RADV NAVI33)",
+                                       .driver_info = "Mesa 26.2.0-devel", .subtexel_bits = 8});
+        CHECK(pc, mesa, 1); CHECK(pc, mesh_task_emu, 1); CHECK(pc, mesh_task_cond, 1);
+    }
+    {   // a Phoenix APU under RADV (Radeon 780M, ROG Ally): the same rule
+        const char *pc = "780M (RADV)";
+        HwPolicy p = run(pc, (HwFacts){.vendor = 0x1002, .device = 0x15bf, .api_version = API(1, 4, 318),
+                                       .driver_id = HW_DRV_MESA_RADV, .name = "AMD Radeon 780M Graphics (RADV PHOENIX)",
+                                       .driver_info = "Mesa 25.2.4", .subtexel_bits = 8});
+        CHECK(pc, mesh_task_emu, 1);
+    }
+    {   // RDNA 4 under RADV: the native mesh path, no loss there in two players' reports
+        const char *pc = "RX 9070 XT (RADV)";
+        HwPolicy p = run(pc, (HwFacts){.vendor = 0x1002, .device = 0x7550, .api_version = API(1, 4, 363),
+                                       .driver_id = HW_DRV_MESA_RADV, .name = "AMD Radeon RX 9070 XT (RADV GFX1201)",
+                                       .driver_info = "Mesa 26.3.1-arch3.5", .subtexel_bits = 8});
+        CHECK(pc, mesa, 1); CHECK(pc, mesh_task_emu, 0); CHECK(pc, fsr4_exts, 1);
     }
     {   // Intel's Windows driver on Arc
         const char *pc = "Arc B570";

@@ -29,13 +29,15 @@
       "recompdata/game/Rekarina.exe",
       "recompdata/game/Rekarina",
       "Rekarina-Launcher.exe",
-      "AppRun"
+      "AppRun",
+      "Rekarina.exe"
     ]
   },
   "prepare": {
     "program": [
       "python/python.exe",
-      "python/bin/python3"
+      "python/bin/python3",
+      "Rekarina.exe"
     ],
     "args": [
       "-c",

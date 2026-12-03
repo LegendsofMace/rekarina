@@ -110,6 +110,8 @@
                                   "sombras. Tem efeito no próximo arranque.",
     [UI_MENU_GAME_ASPECT] = "Formato da imagem",
     [UI_MENU_GAME_ASPECT_DESC] = "O formato que o jogo desenha: 16:9, o da janela, 21:9 ou 32:9. A câmara vê mais para os lados; o HUD, os menus e os vídeos ficam em 16:9 ao centro. Após reiniciar.",
+    [UI_MENU_HUD_EDGES] = "HUD nas margens do ecrã",
+    [UI_MENU_HUD_EDGES_DESC] = "Com uma imagem mais larga ou mais estreita do que 16:9 (Formato da imagem, acima), os corações, o minimapa e as indicações de botões passam para as margens da imagem. Desligado: ficam com os menus ao centro em 16:9. Após reiniciar.",
     [UI_MENU_GAME_RES] = "Altura da imagem",
     [UI_MENU_GAME_RES_DESC] = "A altura da imagem que o jogo desenha. Após reiniciar.",
     [UI_MENU_GAME_RES_NATIVE] = "Janela",

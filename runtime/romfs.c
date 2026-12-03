@@ -1052,6 +1052,109 @@ static void scene_overlay(void) {
     if (set > 0) serve_generated(BOOTUP, base, out, out_n, "mods", "the port's scene scale on a mod's pack", keeps);
     else if (set < 0) rt_log("RomFS: %s of a mod: %s", BOOTUP, keeps);
 }
+
+// The game over screen at a picture of another shape than 16:9 (widescreen.c). The UI is drawn into the middle 16:9 of
+// the picture (wide_hud squeezes its full-screen projection across, or from top and bottom for a narrower picture).
+// The game over screen darkens and blurs the scene behind it with two panes of its layout (GameOver_00) as large as
+// the layout, 3840x2160: they covered the middle 16:9 only, the scene going on bright at the sides (a player's report
+// at 32:9). The screen kept whole as the menus' backgrounds are (the wide_hud list), the cover reached the edges but
+// the text was stretched with it. The layout is served with the two panes and its root as many times wider (or
+// taller) as the squeeze takes off (wide_ui_cover), so the cover reaches the picture's edges and the text keeps its
+// shape. The common UI archive holds each layout four times under one name, and the game may read any of them: all
+// four change. Built at start, for the picture of the start, as widescreen.c reads its shape then.
+//
+// The same pass moves the HUD to the picture's edges (oot_hud_edges.c, REKARINA_HUD_EDGES): one archive is served
+// with both changes.
+#define COMMON_UI "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs"
+uint8_t *oot_unzs(const uint8_t *in, size_t n, size_t *out_n, const char *keeps);   // oot_place_names.c
+int hud_edges_build(const uint8_t *orig, uint8_t *d, size_t n, double fx, double fy, int *moves, int *keys);
+static uint32_t le32_at(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static int gameover_cover(uint8_t *d, size_t n, double fx, double fy, int *others);
+static void common_ui_overlay(void) {
+    double fx, fy;
+    if (!wide_ui_cover(&fx, &fy)) return;
+    uint64_t gi = lower(COMMON_UI);
+    if (gi >= file_count || strcmp(entry_name(entry(gi)), COMMON_UI)) return;
+    int edges = cfg_bool("REKARINA_HUD_EDGES");
+    static const char keeps[] = "the game over screen covers only the middle 16:9 of the picture and the HUD stays there";
+    double t0 = now_s();
+    Overlay *base;
+    size_t zn = 0, n = 0;
+    uint8_t *z = read_served(COMMON_UI, &base, &zn, keeps);
+    uint8_t *d = z ? oot_unzs(z, zn, &n, keeps) : NULL;
+    free(z);
+    if (!d) {
+        if (z) rt_log("RomFS: cannot unpack %s; %s", COMMON_UI, keeps);
+        return;
+    }
+    int others = 0, copies = gameover_cover(d, n, fx, fy, &others), hud = 0, moves = 0, keys = 0;
+    if (!copies)
+        rt_log("RomFS: %s has no game over layout of the known shape (%d of another); the game over screen covers "
+               "only the middle 16:9 of the picture", COMMON_UI, others);
+    uint8_t *orig = edges ? malloc(n) : NULL;   // the layouts as they came, read while d is written
+    if (orig) {
+        memcpy(orig, d, n);
+        hud = hud_edges_build(orig, d, n, fx, fy, &moves, &keys);
+        free(orig);
+        if (!hud) rt_log("RomFS: no HUD layout of the known shape in %s; the HUD stays in the middle 16:9", COMMON_UI);
+    }
+    if (!copies && !hud) {
+        free(d);
+        return;
+    }
+    size_t cap = ZSTD_compressBound(n), out_n = 0;
+    void *out = malloc(cap);
+    if (out) out_n = ZSTD_compress(out, cap, d, n, 3);
+    free(d);
+    if (!out || ZSTD_isError(out_n)) {
+        free(out);
+        rt_log("RomFS: cannot pack %s; %s", COMMON_UI, keeps);
+        return;
+    }
+    char what[240];
+    snprintf(what, sizeof what, "the game over screen's cover %.3f times as wide and %.3f times as tall, %d copies; "
+             "the HUD at the picture's edges: %d layouts, %d moves, %d animation keys", fx, fy, copies, hud, moves, keys);
+    if (serve_generated(COMMON_UI, base, out, out_n, "wide", what, keeps))
+        rt_log("RomFS: the game over screen covers the whole %s picture%s (%.0f ms%s)", fx > 1.0 ? "wide" : "tall",
+               hud ? " and the HUD is at its edges" : edges ? "" : "; the HUD stays in the middle 16:9 (hud_edges = 0)",
+               (now_s() - t0) * 1000, others ? "; a layout of that name in another shape left as it is" : "");
+}
+
+// GameOver_00's cover in each copy of the decompressed archive d: the copies changed; *others: those of another shape.
+static int gameover_cover(uint8_t *d, size_t n, double fx, double fy, int *others) {
+    // the root (pane 0) and the full-screen panes 7 and 9: their width and height (pane records of 0x44 bytes from
+    // 0x59c, the size at +0x3c), each checked to be 3840x2160 first
+    static const uint32_t pane_size[3] = {0x5d8, 0x7b4, 0x83c};
+    int copies = 0;
+    *others = 0;
+    if (n > 0x14 && !memcmp(d, "SARC", 4)) {
+        uint32_t hdr = (uint32_t)(d[4] | d[5] << 8), data = le32_at(d + 0xc);
+        uint32_t count = hdr + 8 <= n ? (uint32_t)(d[hdr + 6] | d[hdr + 7] << 8) : 0;
+        size_t sfnt = (size_t)hdr + 0xc + 0x10 * (size_t)count;
+        for (uint32_t k = 0; k < count && sfnt + 8 <= n; k++) {
+            const uint8_t *node = d + hdr + 0xc + 0x10 * (size_t)k;
+            uint32_t attr = le32_at(node + 4), start = le32_at(node + 8), end = le32_at(node + 12);
+            size_t name_at = sfnt + 8 + (size_t)(attr & 0xffffff) * 4;
+            static const char want[] = "GameOver_00.buil";
+            if (name_at + sizeof want > n || memcmp(d + name_at, want, sizeof want)) continue;
+            uint8_t *l = d + data + start;
+            if ((size_t)data + end > n || end < start || end - start < 0x848) { (*others)++; continue; }
+            int fits = 1;
+            for (int p = 0; p < 3; p++) {
+                float w, h;
+                memcpy(&w, l + pane_size[p], 4), memcpy(&h, l + pane_size[p] + 4, 4);
+                fits &= w == 3840.0f && h == 2160.0f;
+            }
+            if (!fits) { (*others)++; continue; }
+            for (int p = 0; p < 3; p++) {
+                float w = (float)(3840.0 * fx), h = (float)(2160.0 * fy);
+                memcpy(l + pane_size[p], &w, 4), memcpy(l + pane_size[p] + 4, &h, 4);
+            }
+            copies++;
+        }
+    }
+    return copies;
+}
 #endif
 
 // The button prompts' folders (input_prompts_folder) and whether each had a manifest next to romfs-index.bin at start;
@@ -2487,6 +2590,7 @@ static void overlay_init(void) {
 #ifdef GAME_OOT
     scene_overlay();
     voice_overlays();
+    common_ui_overlay();
 #endif
     // A mod's resource size table is merged with the game's and the port's (restbl_overlay), for both games: served
     // as it came, a mod's table built from the game's own gave the port's larger button font (romfs-patches

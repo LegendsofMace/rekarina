@@ -215,6 +215,7 @@ void vk_fsr_release(void);   // before the device goes away
 // scales that one instead, crop {0, 0, w, h}); VK_NULL_HANDLE = nothing recorded. src is in GENERAL, fmt its format.
 VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, const int crop[4]);
 void vk_color_release(void);   // before the device goes away
+void vk_color_fade_in(unsigned ms);   // the picture fades in from black over ms from now (vk_arrive.c: after a hold)
 // On an HDR10 swapchain vk_hdr_encode grades instead: vk_color_hdr fills adj (brightness, contrast, saturation, gamma)
 // and returns 1 when a profile is set (logged per picture size); vk_color_not_drawn_hdr says once when it could not.
 int vk_color_hdr(float adj[4], const int crop[4]);
@@ -451,6 +452,7 @@ void vk_mem_gmem_writeback(void);   // replay thread: this submission may write 
 // pushed before each emulated dispatch); older kernels hold the marker constants in its place (tools/xlate MeshStage),
 // which vk_pipeline.c meshc_module replaces.
 uint64_t vk_mesh_emu_address(void);
+int vk_exec_mesh_tris_native(int has_task);   // vk_exec_draw.c: 0 where triangle mesh draws (with a task: has_task) run emulated
 #define VK_MESH_EMU_PUSH_BYTES 8u
 void vk_pipeline_dynamic_forget(void);   // vk_pipeline.c: the dynamic state the replay last set is unknown now
 #define VK_MESH_EMU_ADDRESS_LO 0xC0DE5A71u
@@ -951,6 +953,8 @@ uint64_t vk_mem_vram_cap(void);   // DEBUG-VRAMCAP (vk_memory.c)
 // vk_memory.c: the card's own video memory in GiB for the settings that follow it (oot_sunfit.c); 0 on an integrated GPU
 // or where the size is not known, -1 before the device exists
 double vk_mem_card_gib(void);
+// vk_memory.c: the card's room for the game now (its heaps less the other programs' share) in GiB, -1 when not known
+double vk_mem_room_gib_now(void);
 uint32_t vk_pipeline_compute_trim(void);   // vk_pipeline.c: drops the prebuilt compute pipelines nothing dispatched
 // vk_exec_draw.c for vk_texpool.c: a sampled view of a registered texture for a resource type (GfxShaderRes.type),
 // VK_NULL_HANDLE when the image cannot serve it (texture lock held); the replay's stand-in views and sampler.

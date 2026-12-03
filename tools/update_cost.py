@@ -40,6 +40,13 @@ STEPS = [
      tree_stamp),
 ]
 LONG = {'lift', 'shaders'}
+# The headers under runtime/ that the lifted C includes (ninja -t deps on a chunk: cpu.h, simd.h, simd_fp.h). The setup's
+# compile is incremental, so a change to one of them makes ninja compile every chunk of the game code again: the whole
+# compile, as a changed lift's worst case, not the runtime's 30 s to 5 min. 2.0.9-rc.16 changed simd_fp.h and its post
+# promised the short compile.
+CHUNK_HEADERS = ('runtime/cpu.h', 'runtime/simd.h', 'runtime/simd_fp.h')
+CHUNKS_COST = ('LONG: every chunk of the game code compiled again, because a header the lifted C includes changed (the '
+               'whole compile: 12 min on 16 threads, about an hour on a 16 GB laptop)')
 # Each step's key names its form ('oot-lift-4'); a new form (a key stamped another way) runs the step again whatever its
 # inputs say. The forms are read from each setup folder's installer/oot.py.
 FORMS = {'extract': 'oot-extract', 'lift': 'oot-lift', 'compile': 'oot-compile', 'prompts': 'oot-prompts',
@@ -92,17 +99,26 @@ def compare(old, new):
             sn, fn = stamp(new, rel, how)
             if so != sn:
                 files = sorted(k for k in set(fo) | set(fn) if fo.get(k) != fn.get(k))
+                if name == 'compile' and set(files) & set(CHUNK_HEADERS):
+                    cost = CHUNKS_COST
+                    changed.append('headers of the lifted C: ' + ', '.join(sorted(set(files) & set(CHUNK_HEADERS))))
                 changed.append(f'{rel}: ' + (', '.join(files[:6]) + (f' (+{len(files) - 6} more)' if len(files) > 6 else '')
                                             if files else 'missing in one of them'))
         out.append((name, cost, changed))
     return out
 
 
+def is_long(name, cost):
+    """Whether the step as it runs this time is a long one: the lift and the shaders, and the compile when it takes every
+    chunk again (CHUNK_HEADERS)."""
+    return name in LONG or cost.startswith('LONG')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('old', type=Path)
     ap.add_argument('new', type=Path)
-    ap.add_argument('--allow', default='', help='long steps that may run again, comma separated (lift, shaders)')
+    ap.add_argument('--allow', default='', help='long steps that may run again, comma separated (lift, shaders, compile)')
     a = ap.parse_args(argv)
     allow = {x for x in a.allow.split(',') if x}
     bad = []
@@ -111,7 +127,7 @@ def main(argv=None):
             print(f'[RUNS AGAIN] {name}: {cost}')
             for c in changed:
                 print(f'      {c}')
-            if name in LONG and name not in allow:
+            if is_long(name, cost) and name not in allow:
                 bad.append(name)
         else:
             print(f'[unchanged ] {name}')

@@ -337,6 +337,11 @@ static void machine_copy(PerfStats *d, const PerfStats *s) {
 // that finds the mark from a run that went down while sampling steps a level down for good (perfmon-level.txt): level 1
 // leaves out the GPU driver's library (NVML, ADL: temperature, power, clock), level 2 the system's GPU counters too. The
 // processor and memory numbers stay. Deleting perfmon-level.txt tries everything again.
+// The mark also holds when the machine last started (plat_boot_time_s). A mark from this same boot is a game that ended
+// without its exit steps (closed from the Task Manager, frozen and killed), not a machine that went down, and changes
+// nothing: 2.0.7 and 2.0.8 stepped down on those too, and an RX 580 whose player had ended a frozen game twice lost its
+// GPU load and video memory numbers for good (Nunesk, 2026-12-02). A level file without the boot-aware tag ("v2") was
+// written by that rule, so it counts for at most level 1 (the GPU driver's library off, which the GTX 1070 needed).
 static char guard_dir[PLAT_PATH_MAX * 3];
 static int guard_level = -1;
 static void guard_paths(char *running, char *level, size_t n) {
@@ -365,17 +370,35 @@ static int guard_enter(void) {   // the level this sampling runs at
             guard_paths(r, l, sizeof r);
             uint64_t n = 0;
             char *s = (char *)plat_file_read(l, &n);
-            if (s) guard_level = atoi(s), free(s);
-            if ((s = (char *)plat_file_read(r, &n))) {   // the last run went down while sampling at that level
-                int was = atoi(s);
+            int64_t boot = plat_boot_time_s();
+            if (s) {
+                guard_level = atoi(s);
+                if (!strstr(s, "v2") && guard_level > 1) {   // the old rule's level (see above): at most 1
+                    rt_log("perfmon: %s held level %d from the rule before boot times: level 1 now", l, guard_level);
+                    guard_level = 1;
+                    char t[16];
+                    int k = snprintf(t, sizeof t, "%d v2\n", guard_level);
+                    plat_file_write(l, t, (size_t)k);
+                }
                 free(s);
-                if (was + 1 > guard_level) guard_level = was + 1 > 2 ? 2 : was + 1;
-                char t[16];
-                int k = snprintf(t, sizeof t, "%d\n", guard_level);
-                plat_file_write(l, t, (size_t)k);
-                rt_log("perfmon: the last run went down while the machine numbers were sampled (level %d): from now on %s (%s; "
-                       "delete it to try again)", was, guard_level >= 2 ? "without the GPU driver's library and the system's GPU "
-                       "counters" : "without the GPU driver's library (temperature, power and clock stay empty)", l);
+            }
+            if ((s = (char *)plat_file_read(r, &n))) {   // the last run did not take its mark away
+                int was = atoi(s);
+                const char *sp = strchr(s, ' ');
+                long long then = sp ? atoll(sp + 1) : 0, d = then - (long long)boot;
+                free(s);
+                if (then > 0 && boot > 0 && d > -120 && d < 120) {   // the same boot: the game ended, the machine did not
+                    rt_log("perfmon: the last run ended without its exit steps while the machine numbers were sampled and the "
+                           "machine kept running (the same boot): no step down (level %d)", guard_level);
+                } else {   // the machine went down while sampling at that level (or the mark is from before boot times)
+                    if (was + 1 > guard_level) guard_level = was + 1 > 2 ? 2 : was + 1;
+                    char t[16];
+                    int k = snprintf(t, sizeof t, "%d v2\n", guard_level);
+                    plat_file_write(l, t, (size_t)k);
+                    rt_log("perfmon: the last run went down while the machine numbers were sampled (level %d): from now on %s "
+                           "(%s; delete it to try again)", was, guard_level >= 2 ? "without the GPU driver's library and the "
+                           "system's GPU counters" : "without the GPU driver's library (temperature, power and clock stay empty)", l);
+                }
             } else if (guard_level > 0) {
                 rt_log("perfmon: the machine numbers are sampled %s, as a run that went down while sampling taught (%s)",
                        guard_level >= 2 ? "without the GPU driver's library and the system's GPU counters"
@@ -385,9 +408,9 @@ static int guard_enter(void) {   // the level this sampling runs at
         }
     }
     if (guard_dir[0]) {
-        char r[PLAT_PATH_MAX * 3 + 32], l[PLAT_PATH_MAX * 3 + 32], t[16];
+        char r[PLAT_PATH_MAX * 3 + 32], l[PLAT_PATH_MAX * 3 + 32], t[48];
         guard_paths(r, l, sizeof r);
-        int k = snprintf(t, sizeof t, "%d\n", guard_level);
+        int k = snprintf(t, sizeof t, "%d %lld\n", guard_level, (long long)plat_boot_time_s());
         plat_file_write(r, t, (size_t)k);
     }
     return guard_level;

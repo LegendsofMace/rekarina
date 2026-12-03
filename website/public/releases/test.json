@@ -1,6 +1,374 @@
 {
  "releases": [
   {
+   "version": "2.0.9-rc.16",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.16 (test build): a bit more speed, fewer hitches when the game needs new video memory\n\nWhat to test\n- Play as usual. Watch for hitches when you walk into a new area or turn the camera fast, and tell me if it feels smoother or worse than rc.15.\n\nChanged\n- The game does a lot of vector math where one part of the vector holds no number. That case went down a slow path, one part at a time. Now the whole vector is handled at once, with the same result to the bit. On my RTX 5070 in the town that's about 2 % more fps.\n- Two blocks of video memory are now made ahead of time, so when the game needs new memory in play it doesn't wait for the driver. In my runs the slow allocations during play went from 4-8 a run to 0. If anything looks wrong with video memory, the .bat line set \"REKARINA_VMA_RESERVE=0\" turns it off. Please tell me if you need it.\n- The game's threads take the internal scheduler lock less often when they give way to each other. No visible change on my PC, it just leaves a little more CPU time on busy systems.\n\nEverything from 2.0.9-rc.15 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158259184,
+     "sha256": "bd97664a340c7e0618f8bbc43a949d182884fdde221756becc9e54ab65786e3e"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.16-windows.zip",
+     "size": 157810428,
+     "sha256": "3bdb8e0301e3324d62fe3e9f5d1d80b24b1edd7f0e1f271caa9e0e57214c956c"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "f5600463363712e114eaece3a8b35cfd2c7320997a97641ea35021a40610c3d9"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.15",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.15 (test build): code mods that need their own module, moved saves on the Saves page\n\nWhat to test\n- If you use mods with code patches (ExeFS): the game should start with every mod switched on.\n- If you moved your saves with profile_dir in rekarina.ini: the Saves page should show the saves the game plays.\n\nChanged\n- Some code mods jump into a code module of their own (exefs/subsdk9). A console's mod loader loads it, Rekarina can't. Before, the game stopped right at its start with such a mod switched on. Now the game leaves those code patches out and starts, and its log names the mod. Thanks ZERR for the log.\n- The launcher's Saves page, New playthrough, Import a save and the backups now use the folder set with profile_dir in rekarina.ini (or the REKARINA_PROFILE_DIR variable), the same one the game uses. Before, they looked in the profile folder next to Rekarina.exe. Thanks Crisward for the report.\n- NVIDIA's shader cache can move: nv_cache_dir = <folder> in rekarina.ini puts it in that folder, and nv_cache = 0 leaves it in the driver's own folder. Thanks Crisward for asking.\n\nEverything from 2.0.9-rc.14 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158255899,
+     "sha256": "18fc17e00a449237a0b8096beb754406ab88821a27021c6a435493b668ef3cb8"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.15-windows.zip",
+     "size": 157807143,
+     "sha256": "0633e47714569a12bef4169b4f3d09c902f0cc1f0b240f3b0829eecf601411c6"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "f042bafdb33dad493038bbe815c243a5064e484b8c07b5a7969eae24094216b0"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.14",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.14 (test build): the opening movie in sync, no stop after a long pause\n\nWhat to test\n- The opening movie, from its first second: it should stay at 60 fps and in sync with its sound. This matters most on 6-core CPUs and 4 GB cards.\n- Pause for a few minutes (items, map, any pause page), then go back to the game. There should be no stop when the pause screen closes, even on a card whose video memory is full.\n\nChanged\n- The opening movie: rc.13 gave the forest's texture work 2 ms while a movie plays, but per call, and it runs four to six times a frame from two threads. On a 6-core CPU it still held a lock for 12 to 18 ms a frame, and the picture fell behind the sound. The 2 ms now cover the whole frame. Thanks auditionsanz for the logs that showed it.\n- Coming back from a long pause: with video memory full, Rekarina kept freeing the scene's textures behind the pause screen, and closing it had to make them all again in one frame. In my test with a 4 GB card's memory that was a 141 ms stop after two minutes of pause. The scene's textures now stay behind the pause screen and the close has no stop. Thanks shavingryansprivates for the report.\n- Making a new texture is a little cheaper: it read two debug switches from the environment every time.\n\nEverything from 2.0.9-rc.13 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158254776,
+     "sha256": "39ec88deec49a474e25ba07a1614268e922cef9721abc08d292215131642a8a4"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.14-windows.zip",
+     "size": 157806020,
+     "sha256": "0e2a0efb0dd67d72d7fbbb46b19fbdf0a8d37ee0f4802793ffde3133d362daff"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "176ccf8d96e7b12e36b05c42b9a8cf9310c1452182f5ce84847406caf3376973"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.13",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.13 (test build): Radeon fullscreen speed, the camera in crawl passages at 32:9, sounds above 60 fps, a smoother opening movie\n\nWhat to test\n- On a Radeon card in fullscreen: your fps in the Market and the field against rc.12. Alt+Enter or F11 in and out of fullscreen should still work, with no frame or rounded corners on the game.\n- On a 21:9 or 32:9 screen: crawl through a crawl passage (the one to the training ground in the forest village, for one). The camera should follow you in.\n- Above 60 fps: the item that shows hidden things, switched on and off, and its hum while it's on. Every sound should play.\n- The opening movie: it should stay smooth and in sync with its sound from the first second.\n\nChanged\n- Fullscreen on Radeon cards: AMD's Windows driver keeps the GPU at about half its clock under a borderless window that has none of a normal window's frame bits. The Longshot project measured it on an RX 9070 XT: about 1,600 against 3,060 MHz, 81 against 104 fps. On AMD cards the fullscreen window now keeps those bits, with no visible frame: it still covers the whole monitor. Other cards keep the window they had. I can't measure it on a Radeon myself, so please tell me what your fps does. Thanks to the Longshot project, who found it. `fullscreen_framed = 0` in rekarina.ini brings the old window back.\n- Changing the window size or going in and out of fullscreen could freeze the game on AMD cards for about 20 seconds, or for good, when the old swap chain still held a picture. The old one now goes first. Also found by the Longshot project.\n- On screens wider than 16:9 the camera stayed at the mouth of a crawl passage while the hero crawled away. The camera keeps some room around itself free of walls, and the game sized that room by the picture's shape, so at 32:9 it was about 1.8 times as wide as at 16:9: too wide for the passage. It now keeps the game's own 16:9 size, and the picture stays as wide as before. Thanks thecrazybebop for the report, and the Longshot project, who found where the game sizes it. `wide_cam = 0` in rekarina.ini brings the old size back.\n- Above 60 fps some short sounds were lost: the game queues them for one frame, and that frame could fall between the sound system's 60 Hz steps. The sound system's first step now runs on every frame. Thanks again to the Longshot project, who tested this by ear.\n- The opening movie: while it plays, the game loads the forest behind it, and Rekarina made the forest's textures at the same time. For its first seconds that work held a lock for 3 to 9 ms on every frame, so on a 6-core CPU the movie fell under 60 fps and the picture fell behind the sound. That work now takes at most 2 ms a frame while a movie plays. Thanks auditionsanz for the logs.\n- DLSS, DLAA, FSR and frame generation: at a cut to the next shot of a cutscene they kept the last shot's history, so the first frames of the new shot could show a ghost of the old one, and frame generation could make a frame of both. A cut now starts the history again (after the Longshot project's test).\n\nEverything from 2.0.9-rc.12 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158253305,
+     "sha256": "166879ff6be007fdb2d4240e26567515ad59a65d521cd217dd8ece50adcfb259"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.13-windows.zip",
+     "size": 157804549,
+     "sha256": "2aa786fb505d96992c9f6002b679392c8c547ce018d840ce1a86d9f8de481661"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "8247140285608dfb9544ad69d8d450e23867a228dc02c4100852644ae9e889e0"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.12",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.12 (test build): fewer hitches while walking\n\nWhat to test\n- Walk and run around the Market and the field, and turn the camera while you do: fewer hitches, and the slowest frames less slow.\n- Go through doors and exits between places: each place should still come in normally behind its loading screen, which may stay up a moment longer.\n\nChanged\n- While you walk towards an exit, the game loads the next place in the background, so it's ready at the door. On the console that runs on a spare core. On PC every one of those loads also has its textures converted and copied for the renderer, and its threads take time the game needs for the frames you see. In the Market the game keeps switching between the castle side and the field side, so it loaded one or the other again every few seconds. Now no neighbouring place is loaded ahead during play: a place loads when you enter it, behind its loading screen. On my PC (1080p): the Market's 1 % low went from 50 to 58 fps and the field's from 52 to 63, frames over 20 ms about halved, and the game uses about 0.8 GB less memory in the Market. Thanks to the Longshot project, who found this first. If you want the old behaviour back for a comparison, add `no_preload = 0` to rekarina.ini.\n- The first start after this update takes a few minutes longer: the game's code is converted again, because the change is in it.\n\nEverything from 2.0.9-rc.11 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158248055,
+     "sha256": "4c1a8164b2e23c1013b2794091ba2eb97052fff422a4032a39f63bf6664e3131"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.12-windows.zip",
+     "size": 157799299,
+     "sha256": "7038541d149962f108f73aa015ce0929231f71fd0ed66c5bdfda84be120bd233"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "d7f401f7bf810104eeba2190d51647eb21255585f3192502ef72eae5650d7823"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.11",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.11 (test build): the opening movie plays without a freeze\n\nWhat to test\n- Start the game and watch the opening movie from the start: the picture and the sound should stay together.\n- Press a button during the opening movie: the title logo should come up at once.\n\nChanged\n- The opening movie: the game loads the forest behind it, and Rekarina took that for entering a new place, so it stopped showing new frames until the forest's textures were made, for up to 2 seconds. The picture froze while the sound went on, and a button press on the title screen showed the logo only after that wait. Nothing is held while a movie plays now. Thanks auditionsanz for the reports and the logs.\n\nEverything from 2.0.9-rc.10 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158247449,
+     "sha256": "8777411d4ac1781c1786bad8952419e6cef7c0f66b9bb0d1b1080e72ccd8cc22"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.11-windows.zip",
+     "size": 157798693,
+     "sha256": "77057d5534cd945d71388f02d9a8a096f49c5f0bb81c0d526f131e00fb32d29b"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "96a308e094b9e7292830bd70c3e1a043f950ae44551d13dcccd9b02b0e0d0d45"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.10",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.10 (test build): fewer hitches in the Market and the field, no crash on a busy card\n\nWhat to test\n- Stand around in the Market and the field for a few minutes, overlay on Full, and compare the hitches against rc.9.\n- A card whose video memory is partly taken by other programs when the game starts: load a save that begins in the field.\n\nChanged\n- The Market and the field: the game moves blocks of textures around in its memory and back again all the time. Each time a block came back, Rekarina uploaded those textures to the graphics card again, although they held exactly the same bytes as before: about 2.8 GB in 80 seconds standing in the Market on my machine, and a frame of 25-30 ms every few seconds. Now it checks that the bytes are the same and keeps the texture it already has. On my machine the longest pass over textures it already had went from 12 ms to 3 ms in the Market. This should also help the sawtooth in the field on Linux that MozkoMor reported.\n- A card that has less than 5 GB of its video memory free for the game when it starts no longer builds all its graphics pipelines ahead (the same as cards under 5 GB since rc.8): an 8 GB card with 4.4 GB left for the game ran out while a save loaded into the field and the game closed. Thanks jordanlee for the logs.\n\nEverything from 2.0.9-rc.9 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158247058,
+     "sha256": "9276e8c426901dc00406f3a8db18bef918d2bc1532f5ebe35e0127607e1a4dd5"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.10-windows.zip",
+     "size": 157798302,
+     "sha256": "308e05d6cf3ce2fab2445011f7a086e57538a9e90d0b63f767c05ba5ed270462"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 184,
+     "sha256": "bff566372d5d2af4300d7b2a58bafde0836f7e873faeb3693df0ac1e6b883f2c"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.9",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.9 (test build): fewer hitches on PCs with 16 GB, mesh draws through compute recorded on all threads\n\nWhat to test\n- A PC with 16 GB of memory: play a while, go through a few loading screens, and compare the hitches after them against rc.8. A report afterwards helps (Esc, Advanced, Make a problem report).\n- Radeon RX 5000 and RX 6600 to 6950 XT, Steam Deck, Intel Arc on Windows: frame rate in the forest and the field against rc.8.\n\nChanged\n- PCs with 16 GB: when the PC looked short of memory, the game handed a big part of its own memory to the page file to make room, 4 to 5 GB at a time at loading screens. On a 16 GB PC with the usual programs open that was the case from the first minute, although Windows itself still had room, and all of it had to come back right after: one return to the Market in the same session had 10 slow frames before that and 81 after. Now it only does this when the PC is really about to run out, and the big sweep only happens while a map loads. If you added `cold_trim = 0` to rekarina.ini for a test, you can take it out. Thanks rahime and Nunesk for the logs.\n- Cards that draw mesh shaders through compute (RX 5000, RX 6600 to 6950 XT, Steam Deck, Intel Arc on Windows and others): each of those draws used to end the stretch of draws that the helper threads record in parallel, so the rest of that stretch fell back to one thread. They are now recorded inside the helper threads' pieces. On my machine in that mode, the forest's frame preparation went from 6.4-6.6 to 6.0-6.1 ms, and the picture is the same.\n\nEverything from 2.0.9-rc.8 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158245428,
+     "sha256": "4b2239d38cacbc076db6fd6c53198ca3f7172bc096709d928b753fb6da47aa45"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.9-windows.zip",
+     "size": 157796672,
+     "sha256": "6781945d179e8a5204f82e702aa14ebc747cdcc82e00f87cdba8ed9ea77b821b"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "d83d1c96deee503149d28bec5c3e72332fbfad980e64bb676b58d5b02ccebd59"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.8",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.8 (test build): less video memory on 3-4 GB cards and where mesh shaders run through compute, the overlay's GPU numbers back\n\nWhat to test\n- A card with 3 or 4 GB of its own video memory (GTX 1060 3 GB, GTX 1650, RTX 3050 4 GB and the like): the village at night and other big places against rc.7, with the overlay on Full.\n- Steam Deck, Radeon RX 6600 to 6950 XT, Intel Arc on Windows, Linux on a Radeon RX 7000 card or a 700M/800M chip: the first start after the update and your video memory against rc.7.\n\nChanged\n- Cards with less than 5 GB of their own video memory: the game no longer builds all its graphics pipelines at the start. Each one is built the first time something needs it, and a quick stand-in draws meanwhile. On NVIDIA every built pipeline keeps video memory for the whole session, and on a 3 GB card that was the room the village at night was missing. On my machine with a 3 GB card's budget the village at night went from 3.4-3.5 GB to 3.2 GB, same fps. The first time a new effect shows there can be a short hitch. `seed_prebuild = used` under [performance] in rekarina.ini brings back the old way. Thanks Roze for the report and the logs.\n- Cards that draw mesh shaders through compute (Steam Deck, RX 6600 to 6950 XT, Intel Arc on Windows, RX 7000 and 700M/800M on Linux): the game still built the card's own mesh pipelines at the start, though it never uses them there. It skips them now: a shorter first start and less video memory (about 280 MB less on my machine in that mode, the village at night down to 2.9 GB with the change above).\n- Performance overlay: after a run that didn't close normally, GPU load and video memory could vanish from the overlay for good. The safety switch behind it is meant for PCs that shut down while it reads the GPU, and it now reacts only to those. If yours are gone, this build brings them back. Thanks Nunesk.\n\nEverything from 2.0.9-rc.7 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158242846,
+     "sha256": "9d5e7558f7164ea9813cf4a2a7d2141546f53a6f62d45b8a3950f7e726c92589"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.8-windows.zip",
+     "size": 157794090,
+     "sha256": "8040241c633b77036550761308cdbb9255dfb3b0973c9ae37f68611d24ba601c"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "f445958c0ecf5d26a2f3162e55a23a8b49c25b915913a57b2b2798bd655925b9"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.7",
+   "date": "2026-12-03",
+   "notes": "## Rekarina 2.0.9-rc.7 (test build): Steam Machine and Radeon 700M hangs, faster frames on every AMD card\n\nWhat to test\n- Linux on a Steam Machine, a ROG Ally or another PC with a Radeon 7000-series card or a Radeon 700M/800M chip: play where the game froze or the machine restarted before. The log should say `triangle mesh draws run emulated`.\n- Any AMD Radeon card or chip, on Windows or Linux, the Steam Deck and the ROG Ally included: your fps and 1% low at the Market and in the field against rc.6, with the overlay on Full.\n\nChanged\n- Linux, Radeon RX 7000 cards and Radeon 700M/800M chips: one of the lighting's mesh-shader draws could hang the card, and on a Steam Machine the whole machine restarted. Under Mesa these cards now draw them through compute, as the Steam Deck and RX 6000 cards already do. RX 9000 cards keep their own mesh shaders. Thanks Dantwan and Sean for the reports.\n- Every AMD card and chip: the CPU prepared most of a frame's draws on one thread, while on NVIDIA cards the same work is spread over several. A mode AMD cards need for passes that read the picture they draw into kept those passes whole on that one thread. They are now split up like on every other card. On my machine in AMD's mode, preparing a Market frame went from 10.4 to 8.5-9.1 ms. Thanks Grimbordin, whose RX 5700 XT log showed it. If something looks wrong on AMD with this build, tell me in #testing; `REKARINA_PAR_FBL=0` brings back the old way.\n\nEverything from 2.0.9-rc.6 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158240966,
+     "sha256": "d1fed7674793c410c960e3a5f8a5e732693be367756e8edccdea6a8db64d290a"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.7-windows.zip",
+     "size": 157792210,
+     "sha256": "4c925f2f6f61dcdb8f95a4aed72ef8b40c2d7386f1b3abcbb4539288b4f505a8"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "2743c53944eae70ec6edee3083e38626c6a18dccf5ddebb152e3e9f05d5cde81"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.6",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.9-rc.6 (test build): DLSS on Linux, and DLSS Frame Generation on Linux\n\nWhat to test\n- Linux with an RTX card, the game in a folder whose path has letters outside plain English (accents, Cyrillic and so on): DLSS should turn on now.\n- Linux with an RTX 40 or 50 card: Frame generation, NVIDIA DLSS. Your fps with it on and off, and whether motion looks smooth or stutters. The launcher fetches NVIDIA's Linux frame generation library for these cards, so let it update first.\n\nChanged\n- Linux: DLSS didn't start when the game's folder path had letters outside plain English. NVIDIA's library can't read such a path. The game now links NVIDIA's files into a folder of its own with a plain path and points DLSS there. Thanks torradaz for the report.\n- Linux: DLSS Frame Generation on RTX 40 and 50 cards. Streamline doesn't run on Linux, so the game talks to NVIDIA's driver directly and shows the generated frames itself, spaced evenly between the real ones. 2x, 3x and 4x.\n\nEverything from 2.0.9-rc.5 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158239772,
+     "sha256": "6123232db3fa27372ba4abebb9404c2d86332851e27d394b5f9193b19e5086d4"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.6-windows.zip",
+     "size": 157791016,
+     "sha256": "ba11a72cc1fa881be0e63d861992503b2b72daa0624e8b09d90133d8f893bc2b"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "fd800df101ea5bd21a795c891c9ea59d3eb84bd66717b0196dcb5c1526748578"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.5",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.9-rc.5 (test build): the HUD at the edges of wide monitors\n\nWhat to test\n- On a 21:9, 32:9 or 16:10 monitor: the hearts, the item slots, the minimap and the button prompts should now sit at the edges of your screen instead of the middle 16:9. Open the map and close it, walk into a dungeon, play a minigame. Anything cut off, overlapping or in an odd spot: a screenshot please.\n\nChanged\n- On a monitor wider or narrower than 16:9 the HUD moves out to the picture's edges: hearts, item slots, minimap, button prompts and the place name. Menus and the map screen stay in the middle 16:9. It's a new row in Screen, \"HUD at the screen's edges\", on by default; turn it off for the old layout (after a restart). The rules for what moves where come from ozwaldorf's ultrawide UI mod; Rekarina works them out at start for your picture's shape, so it fits any width, and 16:10 too.\n\nEverything from 2.0.9-rc.4 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158222219,
+     "sha256": "8cf211aa754ba1a06bf3316c1121c8a2aa1672ddeea112cc5834207641955dc8"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.5-windows.zip",
+     "size": 157773439,
+     "sha256": "04409ab1fcb40a9a13af0637b77635a7f7a0ffdf4b3b65e6479c690962a99da3"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "56ce9999052b8b50176ddde49b65c45e1d37be8df2b58b8ecaf88ad52dddcf74"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.4",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.9-rc.4 (test build): the game over screen on wide monitors, a wait that ran out on slower PCs, Linux textures\n\nWhat to test\n- On a 21:9, 32:9 or 16:10 monitor: losing all your hearts. The blurred game over picture should fill the whole screen, with the text in its normal shape.\n- On a slower or busy processor, or an older AMD card: white or dark frames, and the game stopping with a device loss in the forest or the field.\n- Under Linux: textures in the field, and how smooth the field runs.\n\nChanged\n- On a monitor wider than 16:9 the game over screen's blurred picture covered only the middle of the screen, and the game kept moving at the sides. Its layout is now widened to your picture's shape when the game starts, so it covers the whole screen and the text keeps its shape. Thanks CrazyBebop.\n- Before each frame Rekarina waits for the game to finish writing the frame's light lists. That wait gave up after 100 ms, which a busy or slower processor can overrun, and the frame then went on with half-written lists: white or dark frames, and on an RX 580 two such waits came right before a device loss. The wait now gives up after a second, and a wait past 100 ms is written to the log. On most PCs it takes 1 to 3 ms. Thanks Nunesk.\n- Linux: Rekarina now reuses a texture the game only moved in memory, after checking all its bytes, instead of uploading it again. In the field that was 70 to 100 textures, about 30 MB, every few frames. Thanks MozkoMor.\n\nEverything from 2.0.9-rc.3 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158212143,
+     "sha256": "61c7584b4ccda183fad3dcfc4e320edcaaa37fc4af47b147322ab0c1b18f91aa"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.4-windows.zip",
+     "size": 157763351,
+     "sha256": "79861d10f6a4195d5a5cb166add162822b2a16357bdf2a27c3b00a437cea14f4"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "a34664fb08d2b5eaf18281c2e420d1446e93c7ef37e1914d1a8778173f04cd11"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.3",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.9-rc.3 (test build): the game over screen in HDR, a crash on a notes option\n\nWhat to test\n- With HDR on: losing all your hearts. The screen should go dark around the hero, then show the game over screen on black, the way it does without HDR.\n- The option in the game's settings that links to the phone app's notes: turning it on should no longer stop the game.\n\nChanged\n- HDR: the game over screen went white or black and flashed, and the hero was missing or a flat grey shape. The game draws that screen with its own version of the scene shader (the spotlight around the hero), and in HDR Rekarina ran its replacement for the normal version in its place, which read the wrong data. That version now has its own replacement, so the screen looks as it does without HDR, with either tone mapper. Thanks CrazyBebop.\n- Turning on the option that links to the phone app's notes stopped the game at once. The game opens a web page in the console's browser there, and Rekarina had nothing behind that call. It now answers the way the console does when you close the page: the game shows \"Connecting...\" and goes back to its settings with the option still off, because the phone app can't link to Rekarina. Thanks CrazyBebop.\n\nEverything from 2.0.9-rc.2 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158209471,
+     "sha256": "df21386d352749a05db008ccfbe230070ba5a5d8198a2aa9b97cd4afce112073"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.3-windows.zip",
+     "size": 157760679,
+     "sha256": "20c10c441c5d40f3561686f315751d843b6a6e34e80412d45ebaa0ec7243b733"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "c83f0410628f42076e59150234492c67f541fa8a9ac230d341e9045b51edea66"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.2",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.9-rc.2 (test build): the fade after loading, shadow maps on 8 GB cards\n\nWhat to test\n- Loading a save, and entering a new place: the place should fade in from black again, the way the game does it.\n- Cards with 8 GB of video memory or less, in the Market and the field: no more hitches of a second or longer.\n\nChanged\n- After a loading screen the place fades in from black again. rc.1 keeps the loading screen up at least 2 s, and the game's own fade ran out of sight behind it, so the place came up from black at once. Now the picture fades in over 0.4 s after a long loading screen, shaped like the game's own fade. `arrive_fade_ms = 0` in rekarina.ini turns it off.\n- The shadow maps of lamps, torches and the sun: the game makes them at a new size almost every frame, and here the old ones stayed. On an 8 GB card in the Market they piled up to 2.5 GB of video memory, and every time that memory had to grow past the card's budget, the driver took 30 ms to 7.7 s. Now, once they hold more than 384 MB, the ones the game has drawn over and not used for a while are let go. On my PC they stay under that, so nothing changes there. Thanks Grimbordin.\n\nEverything from 2.0.9-rc.1 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158199702,
+     "sha256": "fc4d4eb6b1c6ee7d980b4e3ac4c68a99982285b98e024802f28430c5d1540075"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.2-windows.zip",
+     "size": 157750886,
+     "sha256": "9aa656cf0580a5adfea4ad11d7d918b68a569f6a32d2b82aeab46732c0f12ad2"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "e93589531271ec6ec0fe64dd00e65a4fdee8ef0089ec85812bfbe60d6af41ffa"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
+   "version": "2.0.9-rc.1",
+   "date": "2026-12-02",
+   "notes": "## Rekarina 2.0.9-rc.1 (test build): arrivals on the Steam Deck, Intel Arc's first start\n\nWhat to test\n- Steam Deck: enter new places (the Market, the field, the village). The first frames after the loading screen should now come in smooth, with the loading screen up 2 to 2.5 s. If you want to compare, `async_hold = 0` in rekarina.ini is the old way, and `replay_async = 0` is the PC's way.\n- Intel Arc: the second start should get past the black preparation screen much faster than the first.\n- Any PC: entering a new place should be smooth from the first frame shown. Tell me if the longer loading screen bothers you.\n\nChanged\n- Steam Deck: the first frames of a new place were never held behind the loading screen there, because the Deck's profile records frames on a separate thread and the hold only worked without it (the Market came in at 15 fps for about four seconds). Now they are held there too. On my PC set up like the Deck: 1 slow frame over a whole tour instead of 10 to 12. `async_hold = 0` in rekarina.ini turns it off. Thanks Koe.\n- Entering a new place is smoother: the loading screen now stays up at least 2 s on a map change and after loading a save from the title. The game brings a place's textures in waves for about 2 s after its first frame, and before, the hold could end between two waves (or be skipped when the first frame was long), so the later waves landed in the frames you see. On my PC with 8 threads, over a whole tour: 4.4 frames over 25 ms on average instead of 9.7, and the 1 % low up from about 60 to 65 fps. The cost is a loading screen up to about 1.4 s longer when you change maps; `arrive_min_ms = 0` in rekarina.ini turns the floor off.\n- Intel Arc: when the driver keeps one of the game's pipelines for over a minute at the start, Rekarina puts its shaders on the skip list at once, so later starts don't wait for it; that pipeline is built the first time it's drawn, beside play. Thanks Arcade.\n\nEverything from 2.0.8 is in.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",
+   "files": [
+    {
+     "name": "Rekarina.exe",
+     "size": 158196238,
+     "sha256": "5367af860891cc8e07b39cd3cb29224ccd2477392a4c99c3196f350aae7c7750"
+    },
+    {
+     "name": "Rekarina-Setup-2.0.9-rc.1-windows.zip",
+     "size": 157747422,
+     "sha256": "64c67568128a8b651084a46b63490efc2c88c1358a4ac49a4ea47425ba517e96"
+    },
+    {
+     "name": "SHA256SUMS",
+     "size": 183,
+     "sha256": "e0219376218ffc745ca50b53b5fe754d1ac7668d1007db2718b0e1b70dbb5e8c"
+    }
+   ],
+   "xlate_id": "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726"
+  },
+  {
    "version": "2.0.7-rc.14",
    "date": "2026-12-02",
    "notes": "## Rekarina 2.0.7-rc.14 (test build): calmer arrivals, Steam Deck and 8 GB cards\n\nWhat to test\n- Entering a new place (the field, the Market, the village, any door): the first frames after the loading screen should be smooth. The loading screen may stay up a fraction of a second longer, that's where the work went.\n- Steam Deck, and any PC on texture quality Half or Quarter (cards with 8 GB or less pick it by default): arrivals and turning the camera in a new place should hitch much less.\n- The first seconds after loading a save: smoother than before.\n\nChanged\n- Arrivals: the game loads a new place's textures in waves while its clock runs. Rekarina held the first frames back with the game's clock nearly stopped, so the waves came after the hold, in the frames you see. Now the game's clock runs during the hold and the waves come behind the loading screen: on my PC 2.75 instead of 6.5 slow frames per arrival, the fade-in the same.\n- Texture quality Half and Quarter: new textures' images are now made ahead on worker threads there too. Before, those settings made every image on the frame's own thread; one arrival on a Deck spent almost two seconds on it. Thanks Koe.\n- The first seconds after you load a save: the graphics card copied about 100 MB a frame of its own results back for about four seconds before it learned the game never reads them. That now stops after about a second, so the start is smoother.\n- The frame's main rendering thread no longer probes a big stack area on every draw (about 1 % of its time).\n- NVIDIA cards with 4 GB of video memory: DLSS frame generation stays off and the menu says why. The game alone fills such a card, and with generation on top NVIDIA's library ran out of memory and crashed the game or the card dropped out. Thanks SuperPieMan.\n\nSomething broken? Esc, Advanced, Make a problem report, and post the zip in #testing.\n",

@@ -120,6 +120,7 @@ static struct {
     uint64_t stretches, chunks_n, draws, walk_ns, join_ns, joins;   // REKARINA_TRACE=perf
     // par_handoff_log, always on: who records the chunks, and how long a sleeping chunk thread takes to run once woken
     uint64_t lg_t, lg_stretches, lg_chunks, lg_own, lg_join_ns, lg_joins;   // the replay thread's side
+    uint64_t lg_fbl_cut, lg_fbl_kept;    // stretches with a target in the feedback layout: cut, kept whole (par_fbl_on)
     volatile uint64_t wake_t;            // when the last handout set a sleeping thread's event (0: none since)
     volatile uint64_t wake_n, wake_ns, wake_max;   // the chunk threads' side: woken, wake to running
     uint32_t serial;                     // stretches handed out: the tag of their chunks' state words
@@ -1702,11 +1703,25 @@ static int state_op(VkExec *ex, const op_hdr *h) {
 //   they read or needs it unchanged (par_join_op: waits, signals, dispatches, copies, uniform updates).
 // Measured in the forest, 2026-11-12: a stretch of ~1,100 draws took 3.8 ms on the replay thread and takes 0.4 ms of it
 // (the walk); with a wait at each stretch's end, stretches under 100 draws cost more than they saved.
-// Not cut: a stretch of fewer than REKARINA_PAR_MIN draws, one whose pass has no attachment, a target in the feedback layout
-// or a 3D BC stand-in, indirect mesh draws (their count copies end the pass), a held rest or compute rest being
+// A pass with a target in the feedback layout (AMD's mode, vk_device.c "feedback loops"; vk_exec_draw.c feedback_prepare)
+// is cut like any other (REKARINA_PAR_FBL=0 keeps it whole, as every build before 2.0.9-rc.7 did): the chunks begin it
+// again with the attachment layouts of the replay thread's begin (PAR.ri), their copies of the queue state hold the
+// same images in that layout (the descriptors' layout, the feedback pipelines and by-region barriers), the fragment
+// barrier at a chunk's start makes the chunks before it visible to its first feedback draw (par_fragment_barrier), and
+// a target first learned inside a chunk restarts the chunk's own pass in the layout it has (vk_exec_par_restart), as
+// in the restart mode. Kept whole, the scene's passes of every AMD card were recorded on the replay thread alone: a
+// player's RX 5700 XT (Windows, 2.0.9-rc.2) bound resources for ~2,000 draws a frame on the replay thread at the Market
+// and handed out 1.15 chunks per stretch, an RTX in the restart mode ~250 and 1.6 to 2.1.
+// Not cut: a stretch of fewer than REKARINA_PAR_MIN draws, one whose pass has no attachment, a 3D BC stand-in, indirect
+// mesh draws (their count copies end the pass), a held rest or compute rest being
 // recorded, per-object motion (its lists follow the draws in order), DLSS outside OoT (the viewport jitter and the
 // camera block are noted draw by draw; OoT's DLSS hooks keep no order: vk_dlaa.c vk_dlaa_draw counts under a lock
 // and evaluate waits for the chunks, REKARINA_PAR_DLSS=0 keeps them off as before), a frame dump.
+static int par_fbl_on(void) {   // REKARINA_PAR_FBL / par_fbl: passes with a target in the feedback layout are cut
+    static int on = -1;
+    if (on < 0) on = rt_knob("PAR_FBL", "1");
+    return on;
+}
 static int par_dlss_bars(void) {
 #ifdef GAME_OOT
     static int ok = -1;
@@ -1721,7 +1736,7 @@ int vk_exec_mesh_draw_emulated(const prog_t *p);   // vk_exec_draw.c: a mesh dra
 static int par_is_draw(uint32_t op) {
     return op == OP_DRAW || op == OP_DRAW_IDX || op == OP_DRAW_IDX_IND
 #ifdef GAME_NS2
-           || (op == OP_DRAW_MESH && !vk_exec_mesh_emulated())
+           || (op == OP_DRAW_MESH && (!vk_exec_mesh_emulated() || vk_exec_par_emu()))
 #endif
         ;
 }
@@ -2117,15 +2132,20 @@ static const op_hdr *exec_op_(VkExec *ex, const op_hdr *h, int depth, int holdab
 static void par_handoff_log(uint64_t now) {
     uint64_t wn = __atomic_exchange_n(&PAR.wake_n, 0, __ATOMIC_RELAXED), wns = __atomic_exchange_n(&PAR.wake_ns, 0, __ATOMIC_RELAXED);
     uint64_t wmax = __atomic_exchange_n(&PAR.wake_max, 0, __ATOMIC_RELAXED);
+    char fbl[160] = "";
+    if (PAR.lg_fbl_cut || PAR.lg_fbl_kept)
+        snprintf(fbl, sizeof fbl, "; with a target in the feedback layout %llu stretches cut, %llu kept whole (REKARINA_PAR_FBL)",
+                 (unsigned long long)PAR.lg_fbl_cut, (unsigned long long)PAR.lg_fbl_kept);
     rt_log("vk: chunk threads, last %.0f s: %llu stretches, %llu chunks, %llu of them (%.1f %%) recorded by the replay thread "
            "itself at its waits; %llu waits for chunks, %.3f ms each; %llu wake-ups of a sleeping thread, %.0f us to running "
-           "each, %.0f us at most (%d threads%s)",
+           "each, %.0f us at most (%d threads%s)%s",
            (now - PAR.lg_t) / 1e9, (unsigned long long)PAR.lg_stretches, (unsigned long long)PAR.lg_chunks,
            (unsigned long long)PAR.lg_own, PAR.lg_chunks ? 100.0 * (double)PAR.lg_own / (double)PAR.lg_chunks : 0.0,
            (unsigned long long)PAR.lg_joins, PAR.lg_joins ? PAR.lg_join_ns / 1e6 / (double)PAR.lg_joins : 0.0,
            (unsigned long long)wn, wn ? (double)wns / 1e3 / (double)wn : 0.0, wmax / 1e3, PAR.threads,
-           PAR.idle_active ? ", spinning between stretches: REKARINA_PAR_IDLE=active" : "");
+           PAR.idle_active ? ", spinning between stretches: REKARINA_PAR_IDLE=active" : "", fbl);
     PAR.lg_t = now, PAR.lg_stretches = PAR.lg_chunks = PAR.lg_own = PAR.lg_join_ns = PAR.lg_joins = 0;
+    PAR.lg_fbl_cut = PAR.lg_fbl_kept = 0;
 }
 
 static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
@@ -2135,8 +2155,10 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
 #ifdef GAME_NS2
     // A mesh draw that runs emulated ends the pass and needs barriers (vk_exec_draw.c mesh_emulate): where only the draws
     // through a task shader are (REKARINA_MESH_EMULATE=tasks), the stretch ends before the first such draw, which the
-    // program bound at that point tells
+    // program bound at that point tells. With REKARINA_PAR_EMU (vk_exec_draw.c vk_exec_par_emu) a direct one is a
+    // draw of the stretch like any other: its chunk ends its own pass for the kernels and begins it again.
     const prog_t *prog = ex->prog;
+    const int par_emu = vk_exec_par_emu();
 #endif
     for (;; e = nvn_op_next(e)) {
         uint32_t op = e->op;
@@ -2145,7 +2167,7 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
         if (op == OP_BIND_PROGRAM) {
             const p_bind_program *b = nvn_op_payload(e);
             if (b->stages & ~NVN_SHADER_STAGE_COMPUTE_BIT) prog = b->prog;
-        } else if (op == OP_DRAW_MESH && vk_exec_mesh_draw_emulated(prog)) {
+        } else if (op == OP_DRAW_MESH && !par_emu && vk_exec_mesh_draw_emulated(prog)) {
             break;
         }
 #endif
@@ -2177,7 +2199,14 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
         vk_exec_pass_begin(ex);
     }
-    if (ex->pass_noatt || ex->nfbl || ex->fbl_mask) return NULL;
+    if (ex->pass_noatt) return NULL;
+    if (ex->nfbl || ex->fbl_mask) {   // a target in the feedback layout (the comment above)
+        if (!par_fbl_on()) {
+            PAR.lg_fbl_kept++;
+            return NULL;
+        }
+        PAR.lg_fbl_cut++;
+    }
     for (uint32_t i = 0; i < ex->pass_ncolor && i < 8; i++)
         if (ex->color[i].image && ex->color[i].img && ex->color[i].img->image != ex->color[i].image) return NULL;
     uint64_t t0 = plat_now_ns();
@@ -2285,6 +2314,13 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
         uint32_t op = o->op;
         if (par_is_draw(op)) {
             vk_exec_frame.draws_seen++;
+#ifdef GAME_NS2
+            // An emulated mesh draw that runs (as vk_exec_draw.c mesh_emulate decides, from the same state) ends the
+            // query of the draws before it inside their pass and begins one of its own after its kernels, which the
+            // draws after it share: the walk cuts the segment here, as a pass end would.
+            if (op == OP_DRAW_MESH && par_emu && !ex->render_disabled && ex->prog && vk_exec_mesh_draw_emulated(ex->prog))
+                vk_exec_oq_scan_cut(ex);
+#endif
             PAR.slots[PAR.nslots++] = ex->render_disabled ? -1 : vk_exec_oq_scan_draw();
             in_chunk++;
             __atomic_store_n(&PAR.walked, nvn_op_next(o), __ATOMIC_RELEASE);

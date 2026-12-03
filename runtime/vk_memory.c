@@ -1881,6 +1881,39 @@ uint64_t vk_mem_vram_real(void) {
     return cap && r > cap ? cap : r;
 }
 
+// The card's room as vk_mem_vram_real gives it, in GiB, for a decision made once at the start, before the room thread's
+// first sample: the adapter counter is read here then. -1 when it is not known (no counter, Linux, an integrated GPU).
+double vk_mem_room_gib_now(void) {
+#ifdef _WIN32
+    VkCtx *c = vk_ctx();
+    if (!c || !c->has_memory_budget || c->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
+        !rt_knob("VRAM_OTHERS", "1"))
+        return -1;
+    uint64_t r = vk_mem_vram_real();
+    if (!r) {
+        VkPhysicalDeviceIDProperties id = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &id};
+        vkGetPhysicalDeviceProperties2(c->phys, &p2);
+        PlatLoad *l = plat_load_open(id.deviceLUIDValid ? id.deviceLUID : NULL, -1);
+        if (!l) return -1;
+        float load = -1, adapter_mb = -1;
+        plat_gpu_load(l, &load, &adapter_mb);
+        plat_load_close(l);
+        uint64_t used, budget, size;
+        heap_budget(c, &used, &budget, &size);
+        if (adapter_mb < 0 || !size) return -1;
+        double others = adapter_mb * 1048576.0 - (double)used;
+        uint64_t held = others > 0 ? (uint64_t)others : 0;
+        r = held < size ? size - held : size / 2;
+        uint64_t cap = vk_mem_vram_cap();
+        if (cap && r > cap) r = cap;
+    }
+    return (double)r / 1073741824.0;
+#else
+    return -1;
+#endif
+}
+
 int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact) {
     VkCtx *c = vk_ctx();
     *used = *budget = 0, *exact = 0;

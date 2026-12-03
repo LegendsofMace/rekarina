@@ -275,6 +275,13 @@ def convert(main, writes):
                 out.append(x)
             repl = out or [NOP]
         else:
+            # A b / bl out of main's code goes to code the file does not hold: a mod that patches calls into its own
+            # code module (exefs/subsdk9, loaded by a console's mod loader), which the game cannot load. Built in, the
+            # call went to a place the lifted code has no function for and the game stopped at its start (rt_dispatch:
+            # no function at sdk+0x1720; a player's ExeFS mod, 2026-12-03).
+            if b and not main.in_text(b[1]):
+                raise ValueError(f'main+{a:X} branches to main+{b[1]:X}, outside the game\'s code: that code comes '
+                                 'from a code module of the mod (such as exefs/subsdk9), which the game cannot load')
             repl = [w]
         orig = main.word(a)
         kind = main.lift(orig, a).kind

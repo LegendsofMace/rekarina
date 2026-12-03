@@ -2042,6 +2042,12 @@ uint64_t plat_process_uptime_ns(void) {
     return now > at ? now - at : 0;
 }
 
+int64_t plat_boot_time_s(void) {   // CLOCK_BOOTTIME counts suspend too: one value for the whole boot
+    struct timespec t;
+    if (clock_gettime(CLOCK_BOOTTIME, &t)) return 0;
+    return (int64_t)(plat_unix_time_ns() / 1000000000u) - (int64_t)t.tv_sec;
+}
+
 uint64_t plat_unix_time_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);

@@ -91,6 +91,9 @@ static uint8_t *unzs(const uint8_t *in, size_t n, size_t *out_n, const char *kee
     return out;
 }
 
+// unzs for the other host readers (romfs.c common_ui_overlay).
+uint8_t *oot_unzs(const uint8_t *in, size_t n, size_t *out_n, const char *keeps) { return unzs(in, n, out_n, keeps); }
+
 // The decompressed bytes of the .zs RomFS file rel handed to fn a piece at a time (fn(piece, n, its offset in the
 // decompressed file, ctx); fn returns 1 for more, 2 when it has all it wants, 0 to give up), with the dictionary its
 // frame names. The file is read a megabyte at

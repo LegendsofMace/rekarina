@@ -90,3 +90,18 @@ void vk_mvcheck_output(VkCommandBuffer cb, VkImage out, uint32_t ow, uint32_t oh
 // vk_exec_draw.c, once a draw's fragment shader is known: 1 skips the draw (the game's FXAA while REKARINA_FXAA is 0, its
 // scaling draw when DLSS wrote the scaled picture).
 int vk_dlaa_skip_draw(VkExec *ex, const GfxShader *fs);
+
+// DLSS Frame Generation through NGX itself (vk_dlaa.c vk_ngxfg_*, vk_ngxsc.c's swapchain): REKARINA_FRAMEGEN =
+// dlss where NVIDIA Streamline does not run, which is the Linux build (Streamline is Windows only), and on Windows with
+// REKARINA_DLSSG_NGX=1 (a test of this path on a Windows RTX card). NVIDIA's frame generation library goes beside the
+// game: libnvidia-ngx-dlssg.so.<version> on Linux, nvngx_dlssg.dll on Windows.
+typedef struct { VkImage img; VkImageView view; VkFormat fmt; uint32_t w, h; } VkNgxImage;
+int vk_ngxfg_wanted(void);   // this run generates frames through NGX if it can: asked at start, DLSS upscaling on
+int vk_ngxfg_max(void);      // generated frames per rendered one NGX allows here (1 = 2x, 3 = 4x), 0 when it cannot run
+void vk_ngxfg_reset(void);   // the next generation starts without history (a resize, the menu, a pause screen)
+// vk_ngxsc.c, at the end of the present's command buffer once the frame's picture, HUD included, is in `frame`
+// (GENERAL): count generated pictures between the last call's frame and this one into out[0..count-1], in the order they
+// are shown. Returns the number made (0: none).
+int vk_ngxfg_evaluate(VkCommandBuffer cb, const VkNgxImage *frame, const VkNgxImage *hudless, const VkNgxImage *out,
+                      int count);
+void vk_ngxfg_release(void);   // vk_ngxsc.c vk_ngxsc_release, the device idle: the feature and its parameters go

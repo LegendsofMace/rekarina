@@ -1147,11 +1147,14 @@ class GpuTest(unittest.TestCase):
         self.assertEqual(components.groups_for(self.gpu('AMD Radeon RX 7800 XT', 16)), ['fsr'])
         self.assertEqual(components.groups_for(None), ['fsr'])
         # Linux: NVIDIA's DLSS library for Linux on an RTX card, nothing else (the other files are Windows libraries)
-        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 4060 Laptop GPU', 8), windows=False), ['dlss'])
+        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 4060 Laptop GPU', 8), windows=False),
+                         ['dlss', 'dlssg'])   # frame generation through NGX from the RTX 40 series on
+        self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce RTX 3060', 12), windows=False), ['dlss'])
         self.assertEqual(components.groups_for(self.gpu('NVIDIA GeForce GTX 1660', 6), windows=False), [])
         self.assertEqual(components.groups_for(self.gpu('AMD Radeon RX 7800 XT', 16), windows=False), [])
         self.assertEqual(components.groups_for(None, windows=False), [])
-        self.assertEqual([f.name for f in components.LINUX_FILES], ['libnvidia-ngx-dlss.so.310.9.16'])
+        self.assertEqual([f.name for f in components.LINUX_FILES],
+                         ['libnvidia-ngx-dlss.so.310.9.16', 'libnvidia-ngx-dlssg.so.310.9.16'])
         self.assertEqual([f.name for f in components.wanted(self.gpu('AMD Radeon RX 6600', 8))],
                          ['amd_fidelityfx_loader_vk.dll', 'amd_fidelityfx_upscaler_vk.dll',
                           'amd_fidelityfx_framegeneration_vk.dll'])

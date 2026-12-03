@@ -219,6 +219,14 @@ static PlatMutex seen_lock = PLAT_MUTEX_INIT;
 static volatile uint64_t g_front, g_front_ns;   // the front menu screen and plat_now_ns of its last update
 static volatile int32_t g_active;               // oot_menu_mouse_poll: the pointer is the menu's now
 static volatile int32_t g_wheel;                // wheel notches the poll took for the menu, not yet used
+static volatile uint64_t g_pause_ns;            // plat_now_ns of the pause screen's last update with a focused button
+
+// vk_texture.c (the eviction sweeps): 1 while the pause screen is shown (updated in the last quarter second with a
+// focused button: the test the front screen takes, so a pause screen object that is only kept is not counted).
+int oot_pause_shown(void) {
+    uint64_t at = __atomic_load_n(&g_pause_ns, __ATOMIC_RELAXED);
+    return at && plat_now_ns() - at < 250000000ull;
+}
 
 static Seen *seen_of(uint64_t screen, uint64_t now) {
     Seen *old = NULL;
@@ -303,6 +311,7 @@ static void menu_update(Cpu *c) {
             front = &seen[i];
     int mine = front == me, pause = me->vt == PAUSE_VTABLE;
     if (mine) __atomic_store_n(&g_front, screen, __ATOMIC_RELAXED), __atomic_store_n(&g_front_ns, now, __ATOMIC_RELAXED);
+    if (pause && (me->focus || now - me->lost < 500000000ull)) __atomic_store_n(&g_pause_ns, now, __ATOMIC_RELAXED);
     plat_mutex_unlock(&seen_lock);
     if (!mine) return;
     {   // REKARINA_MENU_MOUSE_LOG: the front screen's buttons and their boxes, when it comes in front and every 2 s
@@ -432,4 +441,5 @@ int oot_menu_mouse_poll(uint64_t *buttons) {
     (void)buttons;
     return 0;
 }
+int oot_pause_shown(void) { return -1; }
 #endif

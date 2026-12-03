@@ -1,6 +1,6 @@
 // Adapted from MacNativeGames games/totk/runtime/services.c (lines 208-302), applet_host.c, account.c, time_host.c and
 // shared_font.c @ b75be8cf (MIT, Copyright (c) 2026 MacNativeGames contributors).
-// System service overrides: nn::oe, applet, am, prepo, nfp, err, aoc, pctl, diag,
+// System service overrides: nn::oe, applet, am, prepo, nfp, err, web, aoc, pctl, diag,
 // account, time and pl, and the six observers. Nothing here talks to a Horizon service; each call is answered by the
 // host. Stub rule: queries and initialisation succeed with neutral values, data paths stop with a named fatal.
 //
@@ -400,6 +400,37 @@ static void ov_show_error(Cpu *c) {
     char lr[96];
     rt_log("err: game error dialog %04u-%04u (result %#x) from %s", 2000 + (r & 0x1ff), (r >> 9) & 0x1fff, r,
            caller(c, lr, sizeof lr));
+}
+
+// Result web::ShowWebPage(WebPageReturnValue *out, const ShowWebPageArg &arg): the web browser applet. The game opens
+// it for one page, the phone app's page behind its notes option. With no browser here the call is answered the way
+// the applet answers when the player closes the page: success and exit reason 0, so the game goes on as it does on a
+// console. The return value is the SDK's list of entries as WebPageReturnValue::GetWebExitReason reads it: a u16 count
+// at 0, then from byte 8 a header {u16 kind, u16 size, u32} per entry with its data 8 bytes on; kind 1 is the exit
+// reason. Without this the SDK starts the applet through nn::applet::CreateLibraryApplet, which the host does not have,
+// and the game stops at a null call.
+#define WEB_RETURN_SIZE 0x2000   // nn::web::WebPageReturnValue::DataSize and ShowWebPageArg::DataSize
+static void ov_show_web_page(Cpu *c) {
+    uint8_t *out = arg_p(c, 0);
+    const char *arg = arg_p(c, 1), *url = "";
+    char lr[96];
+    for (int i = 0; arg && i + 8 < WEB_RETURN_SIZE; i++)
+        if (!memcmp(arg + i, "http", 4)) {
+            url = arg + i;
+            break;
+        }
+    rt_log("web: the game asked for the web page %.160s from %s: there is no web browser here, answered as closed "
+           "by the player", url, caller(c, lr, sizeof lr));
+    if (out) {
+        const uint16_t count = 1, kind = 1, size = 8;
+        const uint64_t reason = 0;
+        memset(out, 0, WEB_RETURN_SIZE);
+        memcpy(out, &count, 2);
+        memcpy(out + 8, &kind, 2);
+        memcpy(out + 10, &size, 2);
+        memcpy(out + 16, &reason, 8);
+    }
+    ret_x(c, 0);
 }
 
 // ==== SDK-internal initialisation (services.c)
@@ -934,6 +965,7 @@ HOST_OVERRIDE("_ZN2nn3nfp13StopDetectionERKNS0_12DeviceHandleE", ov_nfp_stop_det
 HOST_OVERRIDE("_ZN2nn3nfp10GetTagInfoEPNS0_7TagInfoERKNS0_12DeviceHandleE", ov_nfp_get_tag_info);
 HOST_OVERRIDE("_ZN2nn3nfp12GetModelInfoEPNS0_9ModelInfoERKNS0_12DeviceHandleE", ov_nfp_get_model_info);
 HOST_OVERRIDE("_ZN2nn3err9ShowErrorENS_6ResultE", ov_show_error);
+HOST_OVERRIDE("_ZN2nn3web11ShowWebPageEPNS0_18WebPageReturnValueERKNS0_14ShowWebPageArgE", ov_show_web_page);
 
 HOST_OVERRIDE("nndiagStartup", ov_diag_startup);
 HOST_OVERRIDE("_ZN2nn3aoc10InitializeEv", ov_aoc_initialize);

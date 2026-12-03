@@ -110,6 +110,8 @@
                                   "Risoluzione ombre. Vale dal prossimo avvio.",
     [UI_MENU_GAME_ASPECT] = "Formato immagine",
     [UI_MENU_GAME_ASPECT_DESC] = "Il formato che il gioco disegna: 16:9, quello della finestra, 21:9 o 32:9. La telecamera vede di più ai lati; HUD, menu e filmati restano in 16:9 al centro. Dopo il riavvio.",
+    [UI_MENU_HUD_EDGES] = "HUD ai bordi dello schermo",
+    [UI_MENU_HUD_EDGES_DESC] = "Con un'immagine più larga o più stretta di 16:9 (Formato immagine, sopra), cuori, minimappa e indicazioni dei tasti si spostano ai bordi dell'immagine. Disattivato: restano con i menu al centro in 16:9. Dopo il riavvio.",
     [UI_MENU_GAME_RES] = "Altezza immagine",
     [UI_MENU_GAME_RES_DESC] = "L'altezza dell'immagine che il gioco disegna. Dopo il riavvio.",
     [UI_MENU_GAME_RES_NATIVE] = "Finestra",

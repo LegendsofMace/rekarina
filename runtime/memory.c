@@ -1283,15 +1283,24 @@ void mem_kernel_free(void *p, uint64_t size) {
 // the card then). Windows takes such pages only when the PC has run out, and then from every program at once while
 // the next map waits for the page file: a 16 GB laptop sat at 15.0 to 15.3 of 15.4 GB with frames of 27 to 122 ms in
 // play and of half a second at the title (2.0.0-rc.5).
-// So while the PC is short of memory (under a quarter of it, 4 GiB at most, available; until half as much again is)
+// So while the PC is short of memory (under a sixteenth of it, 1 GiB at most, available; until half as much again is)
 // a thread takes resident memory out of the working set (plat_mem_trim: contents kept, the system writes the pages
 // to the page file when it likes and has them to hand out from then on; a page that is used after all comes back at
 // that touch, from memory). Two kinds, and nothing a frame reads while the game is played:
 // - Texture storage, every 2 s: the pools the texture code alone reads (vk_mem_cold_pools), 256 MiB a pass. One that
 //   came back (a texture made again from its source) waits twice as long each time.
-// - Everything, once when a loading screen comes up: the heap and the alias region in 2 MiB pieces. What the
-//   loading and the game's own threads use comes back behind the screen; the pieces seen back within 20 s are the
-//   ones in use and sit out the next 2, 4, 8... loading screens, so the working core settles and is left alone.
+// - Everything, once when the game loads a map (oot_map_loading; a game without the flag: any loading screen): the
+//   heap and the alias region in 2 MiB pieces. What the loading and the game's own threads use comes back behind the
+//   screen; the pieces seen back within 20 s are the ones in use and sit out the next 2, 4, 8... loading screens, so
+//   the working core settles and is left alone.
+// Up to 2.0.9-rc.8 the line was a quarter of the PC, 4 GiB at most, and the sweep ran at any page without a scene
+// (the conversation log, for one). Two players with 16 GB (a GTX 1650 with an i3, an RX 580 with a Xeon)
+// sat at 12.2 to 12.7 GB of 16.2 in use from the start, so it ran all through their play: 4 to 5 GiB at each sweep,
+// 5 to 12 GiB a session. Windows trims little with 3.5 GiB available, but the pieces taken were written out and
+// came back in the frames after it: one player's same return to the Market, minutes apart in one session, ran 10
+// frames over 25 ms before the sweep and 81 after it (4.1 s of frames whose recording took twice as long, the process
+// from 5.3 back to 8.4 GB). A run here cannot show it: on a PC with room the pieces stay in memory and come back for
+// little (scratch\t7\wscold.py, 2026-11-25). Now it waits until the PC is about to page.
 // The first form of this walked all of it every 2 s in play and cost 5 to 9 % of the frame rate with frames over 25 ms
 // three to five times as many (the Market and the field, 2026-11-26): pieces a frame reads were taken again and
 // again. Nothing here changes what any page holds.
@@ -1333,13 +1342,14 @@ static void cold_take(uint64_t a, uint64_t n) {
     }
 }
 
+int oot_map_loading(void);   // oot_warp.c: 1 the game loads a map, 0 it does not, -1 not known (vk_texture.c: weak -1)
 typedef struct { uint64_t lo; uint32_t due; uint8_t st, back; } ColdPool;   // by the pool's address (open addressing)
 
 static void cold_main(void *arg) {
     (void)arg;
     plat_thread_priority(PLAT_PRIO_BELOW_NORMAL);
     const char *e = cfg_get("REKARINA_COLD_TRIM"), *lm = cfg_get("REKARINA_COLD_TRIM_MB");
-    int force = e && *e == '1', pools_only = e && *e == 'p', active = 0, said = 0, was_loading = 0, watch = 0;
+    int force = e && *e == '1', pools_only = e && *e == 'p', active = 0, said = 0, swept = 0, watch = 0;
     uint32_t nheap = (uint32_t)(L.heap.size / COLD_CHUNK), nall = nheap + (uint32_t)(L.alias.size / COLD_CHUNK);
     uint8_t *st = calloc(nall, 1), *back = calloc(nall, 1), *got = malloc((size_t)nall * 2);
     uint32_t *due = calloc(nall, sizeof *due), *who = malloc((size_t)nall * 2 * sizeof *who);
@@ -1356,7 +1366,7 @@ static void cold_main(void *arg) {
         if (do_pass) {
             plat_mem_info(&used, &total, &proc);
             if (total <= 0 || used < 0) continue;
-            float line = lm && *lm ? (float)atof(lm) : total / 4 < 4096 ? total / 4 : 4096;
+            float line = lm && *lm ? (float)atof(lm) : total / 16 < 1024 ? total / 16 : 1024;
             int was = active;
             active = force || total - used < line * (was ? 1.5f : 1.0f);
             if (active != was && said < 16) {
@@ -1368,9 +1378,16 @@ static void cold_main(void *arg) {
             }
             pass++;
         }
+        // a sweep once a stretch without a scene, and only while the game loads a map (the comment above)
         int loading = perf_scene_frames_ago() >= 30;
-        int edge = loading && !was_loading && !pools_only;
-        was_loading = loading;
+        if (!loading) swept = 0;
+        int ml = oot_map_loading();
+#ifdef GAME_OOT
+        int map_load = ml == 1;
+#else
+        int map_load = ml != 0;
+#endif
+        int edge = loading && !swept && map_load && !pools_only && active;
         if (!active) continue;
         if (edge || (do_pass && watch)) {
             // two sample pages of each piece: the heap up to its size, the alias region where a sample is mapped
@@ -1387,7 +1404,8 @@ static void cold_main(void *arg) {
                 rt_log("mem: cold memory: the working set cannot be asked here; nothing is given back");
                 return;
             }
-            if (edge) sweeps++, watch = COLD_WATCH;
+            uint64_t mb0 = sweep_mb;
+            if (edge) sweeps++, watch = COLD_WATCH, swept = 1;
             else watch--;
             for (uint32_t i = 0; i < n;) {
                 uint32_t c = who[i], r = 0;
@@ -1403,6 +1421,9 @@ static void cold_main(void *arg) {
             }
             if (!watch)   // what stayed out is cold and done with: only a piece seen back counts as in use
                 for (uint32_t c = 0; c < nall; c++) st[c] = 0;
+            if (edge && sweeps <= 24)
+                rt_log("mem: cold memory: the map load's sweep %u took %llu MiB; the PC %.0f of %.0f MiB in use, this "
+                       "process %.0f MiB", sweeps, (unsigned long long)(sweep_mb - mb0), used, total, proc);
         }
         if (do_pass && !loading) {
             uint32_t np = vk_mem_cold_pools(plo, psz, COLD_POOLS), n = 0;

@@ -436,6 +436,7 @@ int vk_tpool_bound_recently(uint64_t frame) {
 // frames are not seen, so the slots are resolved in long runs; the lock is still let go between updates for the game's
 // registering threads.
 int vk_arrive_holding(void);
+int codec_movie_live(void);   // ns2_codec.c (frame_rate.c answers 0 where no codec is built)
 static uint64_t hold_ns(void) {
     static uint64_t ns;
     if (!ns) {
@@ -626,6 +627,35 @@ static void update(void) {
     uint64_t budget_old = pumping ? pump_ns : backlog >= burst_min ? burst_ns : old_ns;
     uint64_t budget = pumping ? pump_ns : backlog >= burst_min ? burst_ns : backlog >= 16 ? mid_ns : T.budget_ns;
     if (vk_arrive_holding()) budget = budget_old = hold_ns();
+    // A movie plays (ns2_codec.c codec_movie_live): the game loads the forest behind its opening movie, and the place's
+    // slots are resolved while the movie shows (nothing is held then: vk_arrive.c movie_live). The movie must keep its
+    // 60 fps, or its picture falls behind its sound, but no scene binds the pool, so the pump ran its 8 ms in the game's
+    // own submission on every frame, and the replay thread waited for the lock meanwhile: a tester's 6-core PC (GTX
+    // 1650 SUPER, 2.0.9-rc.11) held the texture lock 3-9 ms a frame through the movie's first 100 frames and the movie
+    // ran under 60 fps there. While a movie plays the updates of a frame get REKARINA_TPOOL_MOVIE_MS together (default
+    // 2, 0: the budgets above), and the slots are done over more of the movie. Together, as the pool is updated at every
+    // submission, the game's and the replay's, four to six a frame in the movie: 2 ms for each update, and the two
+    // loops' budgets each measured from their own start, held the lock 12-18 ms a frame and the same tester's movie still
+    // fell behind its sound (2.0.9-rc.13).
+    static uint64_t movie_frame, movie_spent;   // the frame whose updates movie_spent counts (gfx_counters.frames)
+    uint64_t movie_ns = 0;
+    if (!vk_arrive_holding() && codec_movie_live()) {
+        static uint64_t movie_cfg = 1;
+        if (movie_cfg == 1) {
+            const char *e = cfg_get("REKARINA_TPOOL_MOVIE_MS");
+            int ms = e && *e ? atoi(e) : 2;
+            movie_cfg = ms > 0 ? (uint64_t)ms * 1000000ull : 0;
+            rt_log("vk_texpool: while a movie plays the pool's updates of a frame take %d ms together at most "
+                   "(REKARINA_TPOOL_MOVIE_MS%s)", ms, ms > 0 ? "" : ": off");
+        }
+        if ((movie_ns = movie_cfg)) {
+            uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+            if (f != movie_frame) movie_frame = f, movie_spent = 0;
+            uint64_t left = movie_spent < movie_ns ? movie_ns - movie_spent : 0;
+            if (budget > left) budget = left;
+            if (budget_old > left) budget_old = left;
+        }
+    }
     // The budget is looked at after every slot: a new texture's slot can cost milliseconds (its creation, its storage's
     // hash, its cache file's read), and sixteen of them between two looks held the lock 30-90 ms where the budget said
     // 4 or 8 (the start's logo, the title). REKARINA_TPOOL_CHECK_EVERY=16 (a power of two; the default with
@@ -672,6 +702,7 @@ static void update(void) {
         resolve_slot(id, reg);
     }
     uint64_t t1 = plat_now_ns();
+    if (movie_ns) budget = budget > t1 - t0 ? budget - (t1 - t0) : 0;   // a movie: one budget for both loops
     for (int k = 0, id = !n ? 0 : full ? (int)(T.scan % (uint32_t)n) : (int)sweep_lo, todo = full ? n : (int)sweep_n; k < todo && !stopped;
          k++, id = id + 1 == n ? 0 : id + 1) {
         uint32_t reg = (uint32_t)(regs[id] >> 16);   // the slot's registration serial; 0: never registered
@@ -758,6 +789,7 @@ static void update(void) {
         }
     }
     if (sec0 && stopped) sec_peak(SEC_TP_BACKLOG, (uint64_t)backlog);   // slots still to resolve after this update
+    if (movie_ns) movie_spent += plat_now_ns() - t0;
     T.sweep = sweep_lo + sweep_n;
     sync_copy();
     static uint64_t last_log;

@@ -155,7 +155,14 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     }
     vk_upload_flush(0);   // an upload vk_texture_get just recorded goes before the blit
     int vk_arrive_held(uint64_t frame);
-    if (!value && vk_arrive_held(frame)) return;   // vk_arrive.c: made, not shown (the display keeps the last picture)
+    if (vk_arrive_held(frame)) {   // vk_arrive.c: made, not shown (the display keeps the last picture)
+        if (value) {   // the asynchronous replay's present: its queued value is still signalled, in order
+            vk_present_drain();
+            uint64_t f = vk_sync_submit(NULL, 0);
+            if (f != value) rt_fatal("vk: held present signalled %llu, queued as %llu", (unsigned long long)f, (unsigned long long)value);
+        }
+        return;
+    }
     plat_mutex_lock(&pl);
     if (!present_thread) {
         if (!plat_thread_spawn(present_main, NULL, "vk present", 0)) rt_fatal("vk: cannot start the present thread");
@@ -208,6 +215,7 @@ typedef struct {
     const void *queue;   // RI_SUBMIT: the game's queue (vk_exec.c holds a submission per queue)
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
     void *cap;          // RI_SUBMIT: its uniform copies, taken at the submit call (REKARINA_ASYNC_CAPTURE)
+    int held;           // RI_PRESENT: vk_arrive.c held this frame (made, not shown; REKARINA_ASYNC_HOLD)
 } ReplayItem;
 #define RQ_CAP 8192   // a frame queues a few submits, 1 present and a few hundred registrations and releases; a scene
                       // load registers thousands of textures at once
@@ -376,6 +384,7 @@ static void replay_main(void *arg) {
             free((void *)it.tex);
         } else {
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
+            if (it.held) { void vk_arrive_mark_held(uint64_t); vk_arrive_mark_held(frame); }   // present_image skips it
             vk_dlssg_submitted(frame);   // the frame's submissions were replayed before its present
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
         }
@@ -491,6 +500,9 @@ void gfx_exit_log(void) {
     if (gfx_replay_async() && r_started && !plat_xchg32(&done, 1)) replay_log(game_frames, 1);
 }
 
+// nvn_api_obj.c, the game's thread, before vk_be_present: vk_arrive.c held the frame it presents next.
+static int next_held;
+void vk_be_next_present_held(int held) { next_held = held; }
 static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     vk_sync_start();
     vk_dlssg_game_present();
@@ -520,7 +532,8 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     perf_present(frame);
     ftrace_frame(frame);
     if (frame % 1800 == 0) replay_log(frame, 0);
-    ReplayItem it = {.kind = RI_PRESENT, .tex = t, .at = at_ns, .queued = kern_now_ns()};
+    ReplayItem it = {.kind = RI_PRESENT, .tex = t, .at = at_ns, .queued = kern_now_ns(), .held = next_held};
+    next_held = 0;
     if (crop) {
         it.has_crop = 1;
         for (int i = 0; i < 4; i++) it.crop[i] = crop[i];
