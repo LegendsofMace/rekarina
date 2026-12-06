@@ -51,6 +51,11 @@
 #define HOST_DEPTH_PROBE (RT_PATCH_PAGE + 0xdf0)  // DEBUG-PASSPROBE
 #define HOST_LIST_PROBE (RT_PATCH_PAGE + 0xd10)   // DEBUG-PASSPROBE (0xde0 is oot_farshadow.c's)
 #define HOST_DEPTH_KEEP (RT_PATCH_PAGE + 0xd00)
+#define HOST_STEER_RATE (RT_PATCH_PAGE + 0xc90)   // (0xca0 is oot_boxlight.c's, 0xcb0 oot_texheap.c's)
+#define HOST_COMPANION_TURN (RT_PATCH_PAGE + 0xc80)
+#define HOST_BARRIER_PASS (RT_PATCH_PAGE + 0xc70)
+#define HOST_BARRIER_OR (RT_PATCH_PAGE + 0xc60)
+#define HOST_BARRIER_SLEEP (RT_PATCH_PAGE + 0xc50)
 
 #define VFR_SLOT (MOD_MAIN_BASE + 0x4c7e890)   // -> the VFR manager -> its time object, +0x10 the step in 60 Hz frames
 
@@ -164,7 +169,9 @@ static void day_clock(Cpu *c) {
     first_run(&day.seen, "the day's clock keeps the fraction of its seconds (set daytime)");
     __atomic_store_n(&day_object, c->x[19], __ATOMIC_RELAXED);
     if (day.hold == -2) {
-        const char *e = cfg_get("REKARINA_DAYTIME");
+        const char *oot_bench_value(void);   // oot_warp.c
+        const char *e = cfg_get("REKARINA_DAYTIME"), *bench = oot_bench_value();
+        if ((!e || !*e) && bench && *bench) e = "12:00";   // the benchmark's tour (oot_warp.c) runs at noon
         int h = -1, m = 0;
         day.hold = e && sscanf(e, "%d:%d", &h, &m) >= 1 && h >= 0 && h < 24 && m >= 0 && m < 60 ? h * 3600 + m * 60 : -1;
         if (day.hold >= 0) rt_log("oot fps: the day's clock is held at %02d:%02d (REKARINA_DAYTIME)", h, m);
@@ -372,6 +379,173 @@ static void floor_carry(Cpu *c) {
                "%.1f, step %.3f)", take(&floor_carry_n.full), take(&floor_carry_n.calls), inv_dt, step);
 }
 
+// ---- set steerrate
+
+// main+0x261eb18 in place of fmul s1, s0, s1 and the fmul s0, s0, s8 after it (now a nop): the steering update's two
+// bounds of the rate it saves, s0 = |the turn| (the rate times the step), s1 = -step, s8 = the step. Writes s1 and s0:
+// the turn divided by -step and by step while the step is under 1 (the rate, as at 60 fps), else the game's products.
+static struct { int seen; uint64_t next; long long calls, short_; } steer;
+static void steer_rate(Cpu *c) {
+    first_run(&steer.seen, "a creature's steering keeps its turning rate as at 60 fps (set steerrate)");
+    float turn = vget(c, 0), neg = vget(c, 1), step = vget(c, 8);
+    int s = short_frame(step) && neg < 0.0f;
+    vset(c, 1, s ? turn / neg : turn * neg);
+    vset(c, 0, s ? turn / step : turn * step);
+    count(&steer.calls, 1), count(&steer.short_, s);
+    if (log_due(&steer.next))
+        rt_log("oot fps: steering: %lld of %lld saved rates kept whole (step %.3f)", take(&steer.short_), take(&steer.calls),
+               step);
+}
+
+// ---- set compturn
+
+// main+0x8969f0 in place of fmul s3, s1, s10: the companion's level heading, already turned by this frame's part (s0,
+// s1, s2; y 0), and its up vector, banked while it turns (s8, s9, s10). Projecting the heading onto up's plane swings it
+// sideways by one angle a frame; while the step is under 1 the heading given back lies in that plane already and has
+// swung by the step's part of the angle only, so the game's crosses keep it. Writes s0, s1, s2, and s3 as the site's
+// own instruction (from the heading given back). The game's values stay at a step of 1 or more, for an up vector near
+// the horizontal (no heading of its own in its plane) and for a heading or swing too short to have a direction.
+static struct { int seen; uint64_t next; long long calls, short_; } comp;
+static void companion_turn(Cpu *c) {
+    first_run(&comp.seen, "the companion's turn swings by the step's part above 60 fps (set compturn)");
+    const float pi = 3.14159265f;
+    float h0 = vget(c, 0), h1 = vget(c, 1), h2 = vget(c, 2), u0 = vget(c, 8), u1 = vget(c, 9), u2 = vget(c, 10);
+    float step = frame_step();
+    int s = 0;
+    if (short_frame(step) && u1 >= 0.1f && isfinite(h0) && isfinite(h1) && isfinite(h2) && isfinite(u0) && isfinite(u2)) {
+        float dot = h0 * u0 + h1 * u1 + h2 * u2, sx = h0 - u0 * dot, sz = h2 - u2 * dot;
+        if (hypotf(h0, h2) >= 1e-3f && hypotf(sx, sz) >= 1e-3f) {
+            float from = atan2f(h0, h2), swing = atan2f(sx, sz) - from;
+            if (swing > pi) swing -= 2.0f * pi;
+            else if (swing < -pi) swing += 2.0f * pi;
+            float a = from + swing * step, sn = sinf(a), cs = cosf(a);
+            float rise = -(u0 * sn + u2 * cs) / u1, level = 1.0f / hypotf(rise, 1.0f);   // in up's plane, unit length
+            vset(c, 0, sn * level), vset(c, 1, rise * level), vset(c, 2, cs * level);
+            s = 1;
+        }
+    }
+    vset(c, 3, vget(c, 1) * u2);
+    count(&comp.calls, 1), count(&comp.short_, s);
+    if (log_due(&comp.next))
+        rt_log("oot fps: companion: %lld of %lld turns swung by the step's part (step %.3f)", take(&comp.short_),
+               take(&comp.calls), step);
+}
+
+// ---- set barrierwait
+
+// The game's parallel-for job (main+0x798a0, run by the main thread and the job workers over one job block P) takes its
+// items through bitmasks in P, P+0x1d0 to P+0x208: an item's bit is ORed in (ldset) as it becomes ready, is claimed and
+// is done, one mask per phase. A thread with nothing to take sleeps 20 us (main+0x7a474) and starts the loop again at
+// its head (main+0x79a00). Standing in the Market that is ~120 sleeps a frame on four logical processors (4.4 ms of
+// thread time a frame) and ~186 on sixteen. A short sleep yields at every pass with at most 12 logical processors and
+// spins above (kernel.c sleep_ns), so on few processors those sleeps are thousands of thread switches a frame. With the
+// set a thread waits until a mask of its block moves, with no processor spent:
+// - the loop's head notes the block and the generation of its slot (64 slots by P's address);
+// - every OR into a mask of P in the function (12 sites) is done here, then moves the slot's generation and wakes the
+//   slot's waiters when there are any;
+// - the sleep waits on the generation while it is still the one its pass noted, 1 ms at most (the game's loop looks again
+//   after it, as after its sleep); a pass in which a mask of the block moved, the thread's own ORs included, sleeps the
+//   game's way.
+// No wake is lost (every access sequentially consistent): the generation moves after the OR, every time, so a pass that
+// began before an OR finds the generation moved; a waiter counts itself before it reads the generation, so a waker that
+// moves it after that read finds the count and wakes it, and the wait itself returns at once on a moved word. The rule
+// (wait until the work moves, wake at the OR) is the Longshot project's barrier wait; the pass's note is ours.
+#define BW_SLOTS 64
+#define BW_TIMEOUT_NS 1000000ull
+static struct { _Alignas(64) uint32_t gen; } bw_slot[BW_SLOTS];
+static _Alignas(64) int bw_waiters;
+static __thread uint64_t bw_block;   // the block the thread's pass noted (0: none, or used by a sleep)
+static __thread uint32_t bw_note;    // its slot's generation then
+static struct {
+    int seen[3];
+    uint64_t next;
+    long long woke, timed, moved, plain, ors, wakes;
+} bw;
+// The ORs: main offset, the instruction (ldset Ws, Wt, [Xn]) and the mask's offset in P.
+static const struct { uint32_t at, word, off; } bw_ors[] = {
+    {0x79954, 0xb8293108, 0x1d8}, {0x799b4, 0xb8383108, 0x1dc}, {0x799d4, 0xb8383328, 0x1e0}, {0x7a394, 0xb8373108, 0x1e8},
+    {0x7a6a4, 0xb8383108, 0x1f0}, {0x7a6b0, 0xb8373108, 0x1f4}, {0x7a6c4, 0xb8373108, 0x1fc}, {0x7a6e8, 0xb8373108, 0x200},
+    {0x7a714, 0xb8373108, 0x1f8}, {0x7a738, 0xb8293108, 0x1d0}, {0x7a9ec, 0xb8293108, 0x208}, {0x7b028, 0xb8293108, 0x1d0},
+};
+
+static uint32_t *bw_gen(uint64_t p) { return &bw_slot[(uint32_t)(p >> 6 ^ p >> 12 ^ p >> 18) % BW_SLOTS].gen; }
+
+static void bw_log(void) {
+    if (log_due(&bw.next))
+        rt_log("oot fps: barrier: in 20 s %lld waits woken by an OR, %lld for the whole 1 ms, %lld sleeps the game's way "
+               "after a pass in which a mask moved, %lld without a pass noted; %lld ORs, %lld wakes",
+               take(&bw.woke), take(&bw.timed), take(&bw.moved), take(&bw.plain), take(&bw.ors), take(&bw.wakes));
+}
+
+// main+0x79a00 in place of ldrsw x8, [x24, #0x30] (x24 P): performs the load and notes P and its slot's generation.
+static void barrier_pass(Cpu *c) {
+    first_run(&bw.seen[0], "the job barrier's sleeps wait for a mask to move (set barrierwait)");
+    uint64_t p = c->x[24];
+    bw_block = p;
+    bw_note = __atomic_load_n(bw_gen(p), __ATOMIC_SEQ_CST);
+    c->x[8] = (uint64_t)(int64_t)(int32_t)g32(p + 0x30);
+}
+
+// In place of each ldset of the table (x30 the site + 4): performs it, then moves P's generation and wakes its waiters.
+static void barrier_or(Cpu *c) {
+    uint32_t at = (uint32_t)(c->x[30] - 4 - MOD_MAIN_BASE);
+    int i = 0, n = (int)(sizeof bw_ors / sizeof bw_ors[0]);
+    while (i < n && bw_ors[i].at != at) i++;
+    if (i == n) rt_fatal("oot fps: barrier OR called from main+%#x, not one of its sites", at);
+    uint32_t w = bw_ors[i].word, rs = w >> 16 & 31, rn = w >> 5 & 31, rt = w & 31;
+    uint64_t addr = c->x[rn];
+    uint32_t old = __atomic_fetch_or((uint32_t *)(uintptr_t)addr, (uint32_t)c->x[rs], __ATOMIC_SEQ_CST);
+    if (rt != 31) c->x[rt] = old;
+    uint32_t *g = bw_gen(addr - bw_ors[i].off);
+    __atomic_add_fetch(g, 1, __ATOMIC_SEQ_CST);
+    count(&bw.ors, 1);
+    if (__atomic_load_n(&bw_waiters, __ATOMIC_SEQ_CST)) plat_addr_wake_all(g), count(&bw.wakes, 1);
+}
+
+// main+0x7a474 in place of bl SleepThread (x0 the time, 20 us; x24 P): the wait, or the game's sleep. The wait is for
+// machines whose short sleeps yield (kernel.c sleep_yield_on, at most 12 usable logical processors); where they spin
+// on pauses the spin sees a mask move sooner than a woken thread. Measured 2026-12-04 (scratch/n39/bw.sh, the Market's
+// camera turn at 1080p): four cores 64.0 against 63.6 fps, 1 % low 47.1 against 46.0 (ABBA); sixteen logical
+// processors 93.5 against 94.6, 1 % low 66.7 against 67.8 (one pair).
+static void barrier_sleep(Cpu *c) {
+    first_run(&bw.seen[1], "a job barrier waited for a mask to move (set barrierwait)");
+    uint64_t p = c->x[24], ask = c->x[0];
+    if (!kern_sleep_yields()) p = 0;
+    if (p && p == bw_block) {
+        uint32_t *g = bw_gen(p), note = bw_note;
+        bw_block = 0;
+        if (__atomic_load_n(g, __ATOMIC_SEQ_CST) == note) {
+            __atomic_add_fetch(&bw_waiters, 1, __ATOMIC_SEQ_CST);
+            uint64_t end = plat_now_ns() + BW_TIMEOUT_NS;
+            int how = 2;   // 1 moved, 2 timed out, 0 no address wait on this system
+            for (;;) {
+                if (__atomic_load_n(g, __ATOMIC_SEQ_CST) != note) {
+                    how = 1;
+                    break;
+                }
+                uint64_t now = plat_now_ns();
+                if (now >= end) break;
+                if (!kern_wait_word(g, note, end - now, ask)) {
+                    how = 0;
+                    break;
+                }
+            }
+            __atomic_sub_fetch(&bw_waiters, 1, __ATOMIC_SEQ_CST);
+            if (how) {
+                count(how == 1 ? &bw.woke : &bw.timed, 1);
+                bw_log();
+                return;
+            }
+        } else {
+            count(&bw.moved, 1);
+        }
+    } else {
+        count(&bw.plain, 1);
+    }
+    bw_log();
+    kern_svc(c, 0x0B);   // SleepThread(x0)
+}
+
 // ---- set songrec: the recorded song's elapsed frames (+0x265fc of its object)
 
 // s0 of a counter's site, the amount the game cuts next: its whole frames while the frame is short.
@@ -464,12 +638,13 @@ static void loop_pose(Cpu *c) {
 // ---- set clothtime
 
 // main+0x1b1ac68 after ldr d0, [x22, #8] (its low float the time of a cloth step, a 60th): writes that float times the
-// step while the step is under 1 (the high half as loaded).
+// step while the step is under 1, or over 1 and at most 8 (the high half as loaded). A step over 8 is a hitch or a
+// load, not a frame rate (the Longshot project's bound in its cloth time rule), and keeps the game's 60th.
 static struct { int seen; uint64_t next; long long calls; } cloth;
 static void cloth_time(Cpu *c) {
     first_run(&cloth.seen, "cloth steps by the frame's time (set clothtime)");
     float step = frame_step();
-    if (!short_frame(step)) return;
+    if (!short_frame(step) && !(step > 1.0f && step <= 8.0f)) return;
     uint64_t d = (uint64_t)c->v[0];
     float time = bits_float((uint32_t)d);
     c->v[0] = (d & 0xffffffff00000000ull) | float_bits(time * step);
@@ -1596,6 +1771,11 @@ __attribute__((constructor)) static void oot_fps_register(void) {
     rt_register_host(HOST_SONG_CUE1, song_cue1);
     rt_register_host(HOST_HORSE_JUMP, horse_jump);
     rt_register_host(HOST_FLOOR_CARRY, floor_carry);
+    rt_register_host(HOST_STEER_RATE, steer_rate);
+    rt_register_host(HOST_COMPANION_TURN, companion_turn);
+    rt_register_host(HOST_BARRIER_PASS, barrier_pass);
+    rt_register_host(HOST_BARRIER_OR, barrier_or);
+    rt_register_host(HOST_BARRIER_SLEEP, barrier_sleep);
     rt_register_host(HOST_SONG_PLAY, song_play);
     rt_register_host(HOST_SONG_RECORD, song_record);
     rt_register_host(HOST_SONG_DONE, song_done);

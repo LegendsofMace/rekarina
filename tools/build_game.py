@@ -109,6 +109,11 @@ SDL3_DLLS = [UCRT / 'SDL3.dll', UCRT / 'libiconv-2.dll', UCRT / 'libopus-0.dll']
 # lowering needs (runtime/simd.h).
 GEN_FLAGS = ['-O1', '-fno-strict-aliasing', '-Wno-return-type', '-Wno-unused-label', '-fvisibility=hidden',
              '-march=x86-64-v3']
+# One section per function, so the linker can order the lifted functions: lld sorts sections by the call graph the
+# profile build records in each object (.llvm.call-graph-profile, on by default), which puts the hot functions of the
+# game's ~300 MB of code next to each other instead of in chunk order. Without it the chunks are whole sections and stay
+# where the link line puts them.
+GEN_FLAGS.append('-ffunction-sections')
 RT_FLAGS = ['-O2', '-g', '-Wall', '-fno-strict-aliasing', '-march=x86-64-v3']
 # The lifted C's compile time (REKARINA_FAST_COMPILE, default 1; 0: as before). ReLink, a recompilation of another game
 # on the same lifter, found where clang spends it in goto-dense giant functions (relink nx2/build.py, its flags for
@@ -134,6 +139,9 @@ def set_cpu(cpu):
     if m:
         GEN_FLAGS[GEN_FLAGS.index(march)] = f'-march={m}'
         RT_FLAGS[RT_FLAGS.index(march)] = f'-march={m}'
+    extra = os.environ.get('REKARINA_GEN_EXTRA', '').split()   # A/B: more flags for the lifted code's compile
+    if extra:
+        GEN_FLAGS.extend(extra)
 
 
 # Profile-guided optimisation (--pgo). Both modes compile the generated code at -O2, the level the profile's inlining and
@@ -224,10 +232,10 @@ LLVM_LINK_LIBS = ['-lpsapi', '-lbcrypt', '-luser32', '-lgdi32', '-ldwmapi', '-li
 DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c and ov_zstd.c
 # the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
-# functions sit on it). mouse_direct.c, oot_fps.c, oot_dash.c, oot_sunfit.c, oot_farshadow.c and oot_options.c also
-# register host callbacks relative to that version's patch page.
+# functions sit on it). mouse_direct.c, oot_fps.c, oot_dash.c, oot_sunfit.c, oot_farshadow.c, oot_options.c,
+# oot_menu_mouse.c, oot_texheap.c and oot_boxlight.c also register host callbacks relative to that version's patch page.
 INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'oot_fps.c', 'oot_dash.c', 'oot_sunfit.c',
-                'oot_farshadow.c', 'oot_options.c'}
+                'oot_farshadow.c', 'oot_options.c', 'oot_menu_mouse.c', 'oot_texheap.c', 'oot_boxlight.c'}
 LIB_NAME = 'librekarina.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/rekarina.rc: the manifest of rekarina.exe

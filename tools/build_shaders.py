@@ -5,6 +5,11 @@ and records the SHA-256 of the source it came from. The headers are committed, s
 compiler; tools/build_game.py refuses to build when a header no longer matches its source. Run this after editing a
 shader. Needs glslc and spirv-val from MSYS2 UCRT64 (package mingw-w64-ucrt-x86_64-shaderc, spirv-tools).
 
+A runtime/shaders/<name>.ffx is a recipe for one of AMD's FidelityFX passes, compiled unedited from
+runtime/third_party/fidelityfx_sdk (MIT): a `source <file under the SDK folder>` line and any `define NAME=value`
+lines, on top of FFX_DEFINES (the promises about this runtime's inputs, the same for every pass). Its recorded hash
+covers the recipe, FFX_DEFINES and every file of the SDK folder, so any change to them makes the header stale.
+
     python tools/build_shaders.py [--check]
 """
 
@@ -20,11 +25,43 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(r'C:\msys64\ucrt64\bin')   # Windows; elsewhere glslc and spirv-val come from PATH
 WIN = os.name == 'nt'
 TARGET = 'vulkan1.1'
-STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment'}
+STAGES = {'.comp': 'compute', '.vert': 'vertex', '.frag': 'fragment', '.ffx': 'compute'}
+# The inputs runtime/vk_fsr3own.c gives AMD's FSR 3.1 passes, as the FidelityFX API path describes them to AMD's library
+# (vk_ffx.cpp context_for: HDR colour, infinite far plane, depth not inverted; vk_ffx_upscale: motion at the render size,
+# without the jitter)
+FFX_DEFINES = ['FFX_GPU=1', 'FFX_GLSL=1', 'FFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT=1',
+               'FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS=1', 'FFX_FSR3UPSCALER_OPTION_JITTERED_MOTION_VECTORS=0',
+               'FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH=0']
+
+
+def ffx_sdk(src):
+    return src.parent.parent / 'third_party' / 'fidelityfx_sdk'
+
+
+def ffx_recipe(src):
+    """(the pass file, its own defines) of a .ffx recipe"""
+    source, defines = None, []
+    for line in src.read_text(encoding='utf-8').splitlines():
+        word = line.split('#', 1)[0].split()
+        if len(word) == 2 and word[0] == 'source':
+            source = ffx_sdk(src) / word[1]
+        elif len(word) == 2 and word[0] == 'define':
+            defines.append(word[1])
+    if source is None:
+        raise SystemExit(f'{src}: no source line')
+    return source, defines
 
 
 def source_hash(src):
-    return hashlib.sha256(src.read_bytes().replace(b'\r\n', b'\n')).hexdigest()   # the same on a CRLF checkout
+    h = hashlib.sha256(src.read_bytes().replace(b'\r\n', b'\n'))   # the same on a CRLF checkout
+    if src.suffix == '.ffx':
+        h.update('\n'.join(FFX_DEFINES).encode())
+        sdk = ffx_sdk(src)
+        # ordered by the relative path as text: Path ordering ignores case on Windows and not elsewhere
+        for f in sorted((p for p in sdk.rglob('*') if p.is_file()), key=lambda p: p.relative_to(sdk).as_posix()):
+            h.update(f.relative_to(sdk).as_posix().encode())
+            h.update(f.read_bytes().replace(b'\r\n', b'\n'))
+    return h.hexdigest()
 
 
 def header_of(src, words):
@@ -61,8 +98,13 @@ def stale(runtime):
 def compile_one(src):
     with tempfile.TemporaryDirectory() as tmp:
         spv = Path(tmp) / 'out.spv'
+        what = [str(src)]
+        if src.suffix == '.ffx':
+            source, defines = ffx_recipe(src)
+            what = ['-I', str(ffx_sdk(src) / 'include' / 'FidelityFX' / 'gpu')] + \
+                   [f'-D{d}' for d in FFX_DEFINES + defines] + [str(source)]
         subprocess.run([str(BIN / 'glslc.exe') if WIN else 'glslc', '-O', f'--target-env={TARGET}', f'-fshader-stage={STAGES[src.suffix]}',
-                        '-o', str(spv), str(src)], check=True)
+                        '-o', str(spv)] + what, check=True)
         subprocess.run([str(BIN / 'spirv-val.exe') if WIN else 'spirv-val', f'--target-env', TARGET, str(spv)], check=True)
         data = spv.read_bytes()
     words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]

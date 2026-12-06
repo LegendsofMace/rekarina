@@ -175,7 +175,8 @@
 # 3D render scale: the scene's size relative to the game resolution, game (5/6, the game's own 1600x900 at 1080p) or
 # a percentage (25 to 400, at most 4096 pixels a side); above 100 supersamples the scene (anti-aliasing). Read at start.
 # render_scale = game
-# Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1) or bilinear, and FSR's sharpening
+# Scaling to the window when it is larger than the game resolution: fsr (AMD FSR 1), bilinear or nearest (nearest
+# neighbour, sharp when the window is a whole multiple of the picture: 720 on 1440, 1080 on 2160), and FSR's sharpening
 # from 0 (off) to 100. Changes while the game runs take effect at once.
 # upscaler = fsr
 # sharpness = 80
@@ -186,8 +187,14 @@
 # upscaler_sharpness = auto
 # Without DLSS, DLAA or FSR: 1 replaces the game's own scaler (a network that sharpens the picture strongly, made to
 # enlarge a smaller scene) with a plain copy sharpened by RCAS at the sharpness above, so 0 there is no sharpening at
-# all. Changes while the game runs take effect at once.
-# plain_scaler = 0
+# all; 0 keeps the network. auto, the default, replaces it on cards without tensor cores (GTX 10 and 16, AMD, Intel,
+# older cards), where the network is emulated and costs several milliseconds a frame. Changes while the game runs take
+# effect at once.
+# plain_scaler = auto
+# With DLAA or FSR as the anti-aliasing at the picture's own size: 1 puts their picture past the game's scaler network,
+# sharpened by the upscalers' own sharpening above; 0 runs the network on it as before. auto, the default, does it on
+# the same cards as plain_scaler's auto. Read at start.
+# dlaa_past_scaler = auto
 # Picture shape when the window's shape differs from the game resolution's (a 16:9 picture in a 21:9 fullscreen
 # window): fit, the default, keeps the shape, with black bars at the sides or above and below, so a 16:9 game in a wider
 # window is no longer stretched as it used to be; stretch fills the window. Changes while the game runs take effect at
@@ -209,6 +216,12 @@
 # color_contrast = 100
 # color_saturation = 100
 # color_gamma = 1
+# Colour vision correction, for players who see some colours alike: protan or deutan (red and green look alike), tritan
+# (blue and yellow), off (the default). The colours a player of that kind cannot tell apart are moved toward ones they
+# can, with the brightness of the picture kept; color_vision_strength (0 to 100 %) says how far. The HUD is corrected
+# with the picture. Changes while the game runs take effect at once.
+# color_vision = off
+# color_vision_strength = 100
 # Sun shadow map size: game (the game's own, which changes with the view and drops to about 400 near the ground, so
 # leaf shadows look blocky and jump) or a fixed 256, 512, 768, 1024, 1536 or 2048. Above 960 the texture heap grows with
 # it. 256 is coarser than the game's own and is for integrated GPUs short of memory bandwidth. Read at start.
@@ -218,6 +231,9 @@
 # or 3072. Larger draws those shadows finer and calmer while the camera moves; at 3072 the nearest cascade also stays
 # put in the world while the camera turns and the hero walks. Changes while the game runs take effect at once.
 # sun_shadow = auto
+# OoT: how far around the hero the short grass blades are drawn, times the game's own 22 m (1, 2, 3 or 4); they also
+# fade out that much farther away. Read at start.
+# grass_distance = 1
 # OoT: the size of the far shadow map of the towns (buildings, terrain and trunks; the game's is 12288 a side, 288 MiB of
 # video memory): auto (6144 on cards with under 7 GiB of their own video memory and on an integrated GPU, the game's on
 # the others), game, 6144 (72 MiB) or 4096 (32 MiB). Smaller draws those shadows a little softer. Taken when a map is
@@ -255,11 +271,39 @@
 # to match). They apply only with dlaa = 1 and the DLSS model next to the executable; otherwise the scene follows
 # render_scale. Changes while the game runs take effect at once (1.4.3; 1.2.1 at the next start).
 # dlss = dlaa
+# While DLSS or FSR scales the scene up, its tiling surface textures are sampled sharper (a negative texture LOD bias,
+# NVIDIA's advice); clamped ones (the depth of field's blur, bloom, colour tables, the UI) keep the game's own level.
+# 1 gives the bias to those too, as before 2.0.11 (a blocky depth of field). Read at start.
+# dlss_bias_all = 0
 # The DLSS model: default (NVIDIA's advice per mode: K for dlaa, quality and balanced, M for performance, L for
 # ultra_performance), k (K in every mode) or j (the other transformer model: slightly less ghosting behind moving
 # characters, a little more flicker). Any other model by its letter, a to m: on slower RTX cards the older model e is
 # cheaper. Changes while the game runs take effect at once (DLSS starts a new history).
 # dlss_preset = default
+# DLSS 5 (OoT): NVIDIA's neural rendering model after DLSS, before the HUD: more detail on faces, skin and surfaces,
+# at a large GPU cost. It needs NVIDIA's nvngx_dlssnr.dll next to rekarina.exe (where nvngx_dlss.dll is; Rekarina does not
+# include or download it), an NVIDIA card NVIDIA's file runs on (its FP8 model: RTX 50) and DLSS as the upscaler. Without
+# the file the menu shows no DLSS 5 rows and nothing runs. Changes take effect at once.
+# dlss5 = 0
+# The model's working size in percent of the picture (25 to 100): lower is much faster, the model sees a smaller copy
+# and only its edit is laid back over the full picture.
+# dlss5_scale = 65
+# How far the picture moves toward the model's, in hundredths (0 DLSS's picture alone, 100 the model's, above further).
+# dlss5_detail = 164
+# Colour strength in hundredths: 0 the picture's own colours at the model's light, 100 the model's colours, above more
+# saturated.
+# dlss5_color = 126
+# The most the model may brighten or darken a pixel, in hundredths of a multiple: keeps bright lights from breaking up.
+# dlss5_guard = 170
+# The model's look: standard (the strongest), natural (gentler skin tones) or cinematic (less shine, a film-like look).
+# dlss5_style = cinematic
+# The model's own strengths in hundredths (0 to 200), or model to leave the model's own value: its overall strength,
+# the fine structure, the local contrast and shading it adds, and the structure on skin. A change makes the model again
+# (a moment).
+# dlss5_intensity = 162
+# dlss5_structure = 122
+# dlss5_tone = 114
+# dlss5_skin = 74
 # Per-object motion vectors for DLSS: characters, animals and moving objects get their own motion instead of the
 # camera's, so DLSS keeps their history instead of smearing or rejecting it. Costs some CPU time each frame (about 1-2 ms
 # on a laptop CPU); 0 leaves camera-only motion. Read at start.
@@ -300,6 +344,10 @@
 # operation_mode = docked
 # OoT: 1 = faster dialogue, the game's messages without the pauses between phrases (romfs-patches-fasttext, at start).
 # fast_text = 0
+# OoT: how fast the dialogue's letters appear: normal (the game's), 2, 4 or instant (a page at once). Live.
+# text_speed = normal
+# OoT: the dialogue's letters drawn larger: 100 (the game's), 110, 125, 150 or 175 percent, from the next line on.
+# text_size = 100
 # OoT: the language the game speaks in, apart from its text: game (the text's language), en, ja, de, fr, it, es,
 # es-419, pt-BR or fr-CA (its own lines where the game has them, the French ones elsewhere, as the game does). Voice
 # files of that language replace the text language's at start; text and menus stay as they are.
@@ -343,6 +391,21 @@
 # 1: no sound while another window is in front (after Alt+Tab, say); it comes back with the game window. Changes while
 # the game runs.
 # bg_mute = 0
+# The controller speaker: a DualSense on a USB cable (Vibration on auto) plays some kinds of the game's sounds on its own
+# speaker. 0 keeps every sound on the TV. Each kind: off (the TV), pad (the controller alone) or both. Volume in percent
+# (0 to 200; 100 is twice the game's level); pad_speaker_gain is the speaker's preamp (0 to 7). All change at once.
+# pad_speaker = 1
+# pad_speaker_volume = 100
+# pad_speaker_voice = pad
+# pad_speaker_companion = both
+# pad_speaker_target = pad
+# pad_speaker_music = both
+# pad_speaker_pickup = pad
+# pad_speaker_items = both
+# pad_speaker_cues = both
+# pad_speaker_health = pad
+# pad_speaker_menu = pad
+# pad_speaker_gain = 4
 
 [input]
 # Gamepad motion controls (0 = off) and vibration (0 = off).
@@ -364,6 +427,15 @@
 # A DualSense that RenHDrum plays also kicks back in its triggers and taps through its speaker with the vibration
 # (0 = the vibration alone). Changes while the game runs.
 # dualsense_extras = 1
+# A DualSense's or DualShock 4's light bar follows the hero: a short red flash when he is hit, a slow orange breath at
+# one heart or less, otherwise the pad's own colour (0 = the pad's own colour always). Changes while the game runs.
+# pad_light = 1
+# A DualSense's fine vibration accents each note's start (RenHDrum's crisp notes; 0 = the bands as they come).
+# dualsense_crisp = 1
+# A DualSense's R2 follows the item on the hero's ZR (the bow draws, the chain shooters aim, the hammer is heavy) and L2
+# pulses when he is hit, both let go in menus, loads and scenes; needs dualsense_extras and RenHDrum 0.7. Changes while
+# the game runs.
+# dualsense_game_triggers = 1
 # Rumble strength in percent (0 to 300; 0 = off) and the exponent on the amplitude (0.2 to 1.5; lower = weak pulses
 # stronger, 1 = linear). rumble_triggers = 1 also drives the impulse triggers of an Xbox pad.
 # rumble_strength = 100
@@ -390,6 +462,10 @@
 # five camera sensitivities in the game's Options. Keys bound to the right stick follow it; the mouse keeps mouse_sens.
 # Read at start.
 # stick_sens = 1
+# OoT: 1 stops the camera turning by itself toward where the hero walks; it stays where the mouse or the stick left it.
+# The stick, the recenter button and the game's own camera moves in scenes work as before. Changes while the game runs
+# take effect at once.
+# no_camera_centering = 0
 # The dead zone of one stick, in place of stick_deadzone for that stick (0 to 50; unset = stick_deadzone). The Controls
 # tab shows each stick's deflection now, so a drifting stick's resting value can be read off.
 # lstick_deadzone = 8
@@ -444,6 +520,13 @@
 # sets both.
 # stick_dash = 0
 # dash_key = v
+# OoT: keys of their own for the instrument's five notes and four bends while it waits for notes: key names as in the
+# bind_ lines below, comma separated, from the lowest note (bend) to the highest. The notes are the game's L, R, A, Y
+# and X buttons, the bends the left stick down, the d-pad down, the d-pad up and the left stick up. Those keys do nothing else meanwhile; every other key keeps its
+# binding, the game's own note keys included. none: the game's buttons alone. The Controls tab also offers
+# rctrl,down,right,left,up for the notes.
+# note_keys = z,x,c,v,b
+# note_bends = down,left,right,up
 # Write the input of this run to a file that replays as a script (docs/controls.md, "Scripted input"). Default: off.
 # input_record = input.txt
 # Remap buttons: the Controls tab of the settings menu (F1) writes these lines. One line per Switch button or stick
@@ -489,12 +572,22 @@
 # replaces there, and the oldest beyond this count is deleted (after a lower count, at the next save). The launcher's
 # Saves page brings a backup back. The menu's Game tab sets it too. Default: 3.
 # save_backups = 3
+# OoT: 1 starts the game straight in the newest save the file list can load (slot_00 to slot_05 with progress.sav and
+# caption.sav), with no title screen, file list or presses. Without such a save the title shows. The menu's Game tab
+# sets it too. Read at start. Default: 0.
+# skip_title = 0
 
 [cheats]
 # One line per cheat of the mods' cheat files, mods\<mod>\cheats\<build id>.txt (docs/cheats.md); the Cheats tab of
 # the menu writes them. cheat_<hash> = 1 switches a cheat on, the hash being FNV-1a 32 of "<mod folder>/<cheat name>".
 # Default: every cheat off.
 # cheat_0123abcd = 1
+# OoT: how much the hero loses from a hit, in percent of the game's damage: 0, 50, 100, 200 or 400. Healing stays the
+# game's. Changes while the game runs take effect at once.
+# damage_taken = 100
+# OoT: 1 ends story cutscenes about a second after they start, through the game's own skip (the patch set cinematic):
+# conversations and the walks through doors and gates play as usual. The menu's Game tab sets it too. Default: 0.
+# skip_cinematics = 0
 
 [diagnostics]
 # Extra lines in the log, comma separated: svc, host, ipc, fs, gfx, perf, sched, audio, present or all. The menu's

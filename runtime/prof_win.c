@@ -63,6 +63,10 @@ static int only_render;             // REKARINA_PROFILE_RENDER=1: sample the ren
 static int only_main;               // REKARINA_PROFILE_MAIN=1: sample the guest main thread only
 static int only_guest;              // DEBUG-PROFGUEST: REKARINA_PROFILE_GUEST=1: sample the guest threads only
 static int only_par;                // DEBUG-PROFPAR: REKARINA_PROFILE_PAR=1: sample the chunk threads of vk_exec.c only
+// DEBUG-PROFRUN: REKARINA_PROFILE_RUNNING=<cycles> (1: 200000, about 50 us): a thread that ran fewer cycles since its
+// previous sample is not sampled, so the counts are of processor time, not of wall time (a waiting thread sits in
+// the system library's wait call). Not 0: the suspension of a waiting thread itself runs some of its cycles.
+static uint64_t only_running;
 volatile uint32_t prof_par_tid[16];  // their thread ids (vk_exec.c par_thread)
 static int is_par(uint32_t tid) {
     for (int i = 0; i < 16; i++)
@@ -279,6 +283,10 @@ static DWORD WINAPI sampler_main(void *arg) {
             ThreadSlot *t = &threads[i];
             if ((only_render && t->tid != render_tid) || (only_main && t->tid != main_tid) || (only_guest && !t->guest)) continue;
             if (only_par && !is_par(t->tid)) continue;   // DEBUG-PROFPAR
+            if (only_running && !slow_ns) {   // DEBUG-PROFRUN
+                uint64_t cy = 0;
+                if (QueryThreadCycleTime(t->h, &cy) && cy - t->cycles < only_running) continue;
+            }
             uint64_t cyc = 0;
             if (slow_ns && t->depth && QueryThreadCycleTime(t->h, &cyc) && cyc == t->cycles) {   // still waiting
                 Sample *s = &ring[ring_n++ & (SLOW_RING - 1)];
@@ -302,6 +310,7 @@ static DWORD WINAPI sampler_main(void *arg) {
                 memcpy(stk_buf, (void *)ctx.Rsp, n);
             }
             ResumeThread(t->h);
+            if (only_running && !slow_ns) QueryThreadCycleTime(t->h, &t->cycles);   // the sample's own cycles
             if (!ok) continue;
             count_rip(ctx.Rip);
             if (only_guest) count_trip(t->tid, ctx.Rip);
@@ -413,6 +422,11 @@ int prof_sampler_start(void) {
     only_main = !only_render && cfg_get("REKARINA_PROFILE_MAIN") != NULL;
     only_guest = cfg_get("REKARINA_PROFILE_GUEST") != NULL;
     only_par = cfg_get("REKARINA_PROFILE_PAR") != NULL;   // DEBUG-PROFPAR
+    {   // DEBUG-PROFRUN
+        const char *r = cfg_get("REKARINA_PROFILE_RUNNING");
+        only_running = r ? strtoull(r, NULL, 10) : 0;
+        if (only_running == 1) only_running = 200000;
+    }
     const char *ch = cfg_get("REKARINA_PROFILE_CHAINS");
     const char *sl = cfg_get("REKARINA_PROFILE_SLOW");
     slow_ns = sl && atoi(sl) > 0 ? (uint64_t)atoi(sl) * 1000000ull : 0;

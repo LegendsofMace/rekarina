@@ -674,6 +674,16 @@ class FeedTest(Sandbox):
         self.assertEqual(self.server.hits, ['/releases/latest.json'])            # GitHub was not asked
         self.assertEqual(update.download(info, self.dir / 'dl').read_bytes(), archive)
 
+    def test_feed_answer_reused_ten_minutes(self):
+        # a build published since the last answer shows at the next start, not six hours later
+        root = self.root('1.0.0')
+        self.serve_feed('1.0.1')
+        self.assertEqual(update.check(root, now=1000)['version'], '1.0.1')
+        self.serve_feed('1.0.2')
+        self.assertEqual(update.check(root, now=1000 + 10 * 60 - 1)['version'], '1.0.1')   # reused
+        self.assertEqual(update.check(root, now=1000 + 10 * 60 + 1)['version'], '1.0.2')   # asked again
+        self.assertEqual(self.server.hits, ['/releases/latest.json'] * 2)
+
     def test_falls_back_to_github(self):
         root = self.root('1.0.0')
         self.serve_release('1.0.1')
@@ -1730,7 +1740,7 @@ class EtaTest(Sandbox):
                 self.assertNotIn(name, cat.texts)
 
     def test_every_language_has_the_launcher_words(self):
-        """The window never falls back to English in the middle of a screen: each of the thirteen catalogs has every
+        """The window never falls back to English in the middle of a screen: each of the fourteen catalogs has every
         id the English one has for the launcher, with the same parameters."""
         import re
         from .guilogic import UI_LANGUAGES, load_texts

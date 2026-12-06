@@ -52,6 +52,8 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "input.h"
+#include "input_map.h"
 #include "pacelog.h"   // DEBUG-PACELOG
 #include "layout.h"
 #include "platform/platform.h"
@@ -131,6 +133,7 @@ static int fps60_set = -2;
 static unsigned limit_seen;
 static int limit_read;
 static int limit_hz = -1;   // 0: display; -1 before the first read
+static int limit_div = 1;   // with limit_hz 0: the monitor's rate divided by this (2: REKARINA_FPS_LIMIT=half)
 
 static int limit_parse(void) {
     const char *e = cfg_get("REKARINA_FPS_LIMIT"), *old = cfg_get("REKARINA_FPS60");
@@ -139,6 +142,7 @@ static int limit_parse(void) {
 #endif
     if (!e || !*e) return old && !strcmp(old, "0") ? 30 : 60;
     if (!strcmp(e, "display")) return 0;
+    if (!strcmp(e, "half")) return -2;   // half the monitor's rate (frame_limit_live)
     char *end;
     long n = strtol(e, &end, 10);
     if (!*end && n > LIMIT_MAX_HZ) {
@@ -156,9 +160,11 @@ static void frame_limit_live(void) {
     if (limit_read && v == limit_seen) return;
     limit_read = 1;
     limit_seen = v;
-    int hz = limit_parse();
-    if (hz == limit_hz) return;
-    limit_hz = hz;
+    int hz = limit_parse(), div = 1;
+    if (hz == -2) hz = 0, div = 2;
+    if (hz == limit_hz && div == limit_div) return;
+    limit_hz = hz, limit_div = div;
+    if (div > 1) rt_log("frame rate: limit half the monitor's rate");
     if (fps60_set == -2) fps60_set = rt_patch_set("fps60");
     if (fps60_set >= 0) rt_patch_switch(fps60_set, hz != 30);
     if ((hz > 60 || hz == 0) && !step_word)
@@ -230,8 +236,8 @@ static int page_cap_hz(void) {
 
 uint64_t frame_step_cap_ns(void) {
     frame_limit_live();
-    double hz = limit_hz ? limit_hz : gfx_window_refresh_hz();
-    if (hz < LIMIT_MIN_HZ) hz = 60;   // display rate unknown (no window yet)
+    double hz = limit_hz ? limit_hz : gfx_window_refresh_hz() / limit_div;
+    if (hz < LIMIT_MIN_HZ) hz = limit_div > 1 && hz > 0 ? LIMIT_MIN_HZ : 60;   // display rate unknown (no window yet)
     if (hz > LIMIT_MAX_HZ) hz = LIMIT_MAX_HZ;
     int mhz = movie_cap_hz();
     if (mhz) hz = mhz;   // above or below: the movie's script keeps its own 60 Hz count (movie_cap_hz)
@@ -250,8 +256,8 @@ uint64_t frame_step_cap_ns(void) {
 double frame_step_limit_hz(void) {
     int hz = limit_hz;
     if (hz < 0) return 0;
-    double r = hz ? hz : gfx_window_refresh_hz();
-    if (r < LIMIT_MIN_HZ) r = 60;
+    double r = hz ? hz : gfx_window_refresh_hz() / limit_div;
+    if (r < LIMIT_MIN_HZ) r = limit_div > 1 && r > 0 ? LIMIT_MIN_HZ : 60;
     return !step_word && r > 60 ? 60 : r > LIMIT_MAX_HZ ? LIMIT_MAX_HZ : r;
 }
 
@@ -468,6 +474,49 @@ void pacelog_write(void) {
     pl_state = 0;
 }
 
+// Fast forward (REKARINA_FAST_FORWARD, the Game tab): while its key or the gamepad's two triggers are held, each step is
+// REKARINA_FAST_FORWARD_SPEED percent of the real-time one, still at most the longest step, so the game runs that many
+// times as fast where the frame rate leaves room for it (at 60 fps 400 % reaches the longest step, 1/15 s, which the game
+// takes at 15 fps anyway). The real-time step only; not while an arrival's first frames are held. DEBUG:
+// REKARINA_FAST_FORWARD_HOLD=1 holds it from the start (test runs: the input script has no keys).
+static int ff_how, ff_pct = 200, ff_on, ff_test = -1;
+static unsigned ff_seen = ~0u;
+static uint64_t ff_from_ns, ff_note_ns;
+static double ff_game;   // the game time stepped in this hold
+
+static void ff_live(void) {
+    unsigned v = cfg_version();
+    if (v == ff_seen) return;
+    ff_seen = v;
+    const char *k = cfg_value("REKARINA_FAST_FORWARD");
+    ff_how = !strcmp(k, "f2") ? KEY_F2 : !strcmp(k, "f3") ? KEY_F3 : !strcmp(k, "zlzr") ? INPUT_FF_TRIGGERS : 0;
+    int p = atoi(cfg_value("REKARINA_FAST_FORWARD_SPEED"));
+    ff_pct = p >= 150 && p <= 400 ? p : 200;
+    if (ff_test < 0) {
+        ff_test = rt_knob("FAST_FORWARD_HOLD", "0") != 0;   // a switch without a row: cfg_bool had no default to fall back on
+        if (ff_test) rt_log("fast forward: held from the start (REKARINA_FAST_FORWARD_HOLD)");
+    }
+}
+
+static double ff_scale(double step, uint64_t now_ns) {
+    ff_live();
+    int held = ff_test || input_fast_forward_held(ff_how);
+    if (held != ff_on) {
+        ff_on = held;
+        if (held) ff_from_ns = ff_note_ns = now_ns, ff_game = 0, rt_log("fast forward: on, %d %%", ff_pct);
+        else rt_log("fast forward: off after %.1f s, the game stepped %.1f s", (now_ns - ff_from_ns) * 1e-9, ff_game);
+    }
+    if (!held) return step;
+    step *= ff_pct / 100.0;
+    if (step > STEP_MAX_S) step = STEP_MAX_S;
+    ff_game += step;
+    if (now_ns - ff_note_ns >= 10000000000ull) {   // a long hold reports every 10 s
+        ff_note_ns = now_ns;
+        rt_log("fast forward: held %.1f s, the game stepped %.1f s", (now_ns - ff_from_ns) * 1e-9, ff_game);
+    }
+    return step;
+}
+
 // vk_arrive.c: while a scene's first frames are held unshown, each steps the game by the shortest step, so its opening
 // animation and fade barely move before the first frame is shown; the average starts again after.
 static int step_hold;
@@ -498,6 +547,7 @@ void frame_step_present(uint64_t display_ns, int interval) {
             step = sum / sample_count;
             if (step > STEP_MAX_S) step = STEP_MAX_S;
             if (step < STEP_MIN_S) step = STEP_MIN_S;
+            step = ff_scale(step, display_ns);
             step_store((float)step);
             if (dt > STEP_MAX_S) dt = STEP_MAX_S;   // world_clock's frame time, as before
         }

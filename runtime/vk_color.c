@@ -10,6 +10,7 @@
 // The source view of slot s is destroyed when slot s records again (present_image has waited for that slot's fence);
 // the output image is shared by all slots, and each frame's first barrier orders it after the previous frame's reads.
 // On an HDR10 swapchain this pass does not run: the PQ encode grades with the same values (vk_color_hdr).
+// The colour vision correction (REKARINA_COLOR_VISION, vision_matrix) rides the same pass and the same PQ encode.
 #include "vk.h"
 
 #include <math.h>
@@ -39,6 +40,9 @@ static struct {
     float adj[4];                  // brightness (added), contrast, saturation, gamma
     float out[4];                  // the values the pass uses: adj, or adj with the fade from black (adjusting)
     int fade_only;                 // the pass runs for the fade alone (adj is "unchanged")
+    int vision;                    // REKARINA_COLOR_VISION: 0 off, 1 protan, 2 deutan, 3 tritan
+    float vision_k;                // REKARINA_COLOR_VISION_STRENGTH / 100
+    float cv[12];                  // its matrix's columns, each padded to four, cv[3] 1 when on (vision_matrix)
 } C = {.seen = ~0u};
 
 static int init(VkCtx *c) {
@@ -52,7 +56,7 @@ static int init(VkCtx *c) {
     VkDescriptorSetLayoutCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
                                            .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR,
                                            .bindingCount = 2, .pBindings = b};
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
                                      .pSetLayouts = &C.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_NEAREST,
@@ -145,8 +149,49 @@ static float fade_share(void) {   // 1: no fade under way
     return 1.0f - (1.0f - t) * (1.0f - t);
 }
 
+// The colour vision correction for players who see red and green alike (protan: the long-wave cones missing or weak;
+// deutan: the middle-wave ones) or blue and yellow (tritan: the short-wave ones). A picture made for full colour vision
+// loses for them the part their eyes do not tell apart, and a red marker on green grass, a blue gem against yellow, are
+// one colour. One matrix in linear light carries that lost part into colours they do see:
+// - what the viewer sees of a colour c is S c, with S the simulation of Machado, Oliveira and Fernandes (2009) at
+//   severity 1, so the part lost is e = (I - S) c;
+// - e is moved into the channels the viewer tells apart: for red-green into green and blue, for blue-yellow into red
+//   against green (the red-green shift of Fidaner, Lin and Ozguven (2005), and its counterpart for the short-wave
+//   cones);
+// - its luma is taken off again, so the shift changes hue and colourfulness but not how bright a pixel is: the
+//   picture's light, the HUD's contrast and what a player with full colour vision sees of the brightness stay;
+// - scaled by the strength, added to c.
+// So M = I + k (I - 1 y^T) R (I - S), y the Rec. 709 luma weights. The shaders bring a result outside the range back by
+// pulling it toward its own grey (shaders/color_grade.comp vision). Checked offline on pairs each kind of viewer
+// confuses: the difference such a viewer sees grew on most of them, Lab dE 5 -> 58 for a deutan's red against green,
+// 36 -> 70 for a protan's, 29 -> 86 for a tritan's blue against green (a protan's purple against blue lost a little,
+// 12 -> 9), with the luma of every colour unchanged.
+static void vision_matrix(int kind, float k, float m[12]) {
+    static const float sim[3][9] = {   // row-major, linear RGB
+        {0.152286f, 1.052583f, -0.204868f, 0.114503f, 0.786281f, 0.099216f, -0.003882f, -0.048116f, 1.051998f},
+        {0.367322f, 0.860646f, -0.227968f, 0.280085f, 0.672501f, 0.047413f, -0.011820f, 0.042940f, 0.968881f},
+        {1.255528f, -0.076749f, -0.178779f, -0.078411f, 0.930809f, 0.147602f, 0.004733f, 0.691367f, 0.303900f}};
+    static const float shift[2][9] = {{0, 0, 0, 0.7f, 1, 0, 0.7f, 0, 1}, {1, 0, 0.7f, 0, 1, -0.7f, 0, 0, 0}};
+    static const float y[3] = {0.2126f, 0.7152f, 0.0722f};
+    const float *s = sim[kind - 1], *r = shift[kind == 3];
+    float e[9], d[9];
+    for (int i = 0; i < 9; i++) e[i] = (i % 4 == 0 ? 1.0f : 0.0f) - s[i];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) d[i * 3 + j] = r[i * 3] * e[j] + r[i * 3 + 1] * e[3 + j] + r[i * 3 + 2] * e[6 + j];
+    for (int j = 0; j < 3; j++) {
+        float l = y[0] * d[j] + y[1] * d[3 + j] + y[2] * d[6 + j];
+        for (int i = 0; i < 3; i++) d[i * 3 + j] -= l;
+    }
+    for (int col = 0; col < 3; col++) {
+        for (int i = 0; i < 3; i++) m[col * 4 + i] = (i == col ? 1.0f : 0.0f) + k * d[i * 3 + col];
+        m[col * 4 + 3] = col == 0 ? 1.0f : 0.0f;
+    }
+}
+
+static const char *const vision_names[] = {"off", "protan", "deutan", "tritan"};
+
 // The four values from the settings, re-read when they change, into C.out with the fade. 1 when the pass has work:
-// any value differs from "unchanged", or a fade is under way.
+// any value differs from "unchanged", the colour vision correction is on, or a fade is under way.
 // The fade multiplies the graded picture by f. The pass computes pow(sat((c + b - 0.5) * k + 0.5), g), with sat linear
 // in its argument, so f times it is the same pass with that argument scaled by m = f^(1/g): contrast k*m and
 // brightness b + 0.5/k - 0.5/(k*m).
@@ -158,8 +203,16 @@ static int adjusting(void) {
         C.adj[1] = (float)cfg_double("REKARINA_COLOR_CONTRAST") / 100.0f;
         C.adj[2] = (float)cfg_double("REKARINA_COLOR_SATURATION") / 100.0f;
         C.adj[3] = (float)cfg_double("REKARINA_COLOR_GAMMA");
+        const char *v = cfg_value("REKARINA_COLOR_VISION");
+        C.vision = 0;
+        for (int i = 1; i < 4; i++)
+            if (v && !strcmp(v, vision_names[i])) C.vision = i;
+        C.vision_k = (float)cfg_double("REKARINA_COLOR_VISION_STRENGTH") / 100.0f;
+        if (C.vision_k <= 0.0f) C.vision = 0;
+        memset(C.cv, 0, sizeof C.cv);
+        if (C.vision) vision_matrix(C.vision, C.vision_k, C.cv);
     }
-    int base = C.adj[0] != 0.0f || C.adj[1] != 1.0f || C.adj[2] != 1.0f || C.adj[3] != 1.0f;
+    int base = C.adj[0] != 0.0f || C.adj[1] != 1.0f || C.adj[2] != 1.0f || C.adj[3] != 1.0f || C.vision;
     memcpy(C.out, C.adj, sizeof C.out);
     float f = fade_share();
     C.fade_only = 0;
@@ -205,8 +258,8 @@ static void applied(const int crop[4], int hdr) {
     if (said_w[hdr] == (uint32_t)crop[2] && said_h[hdr] == (uint32_t)crop[3]) return;
     said_w[hdr] = (uint32_t)crop[2], said_h[hdr] = (uint32_t)crop[3];
     rt_log("vk: the colour profile is applied to the %dx%d picture%s (brightness %+.0f %%, contrast %.0f %%, "
-           "saturation %.0f %%, gamma %.2f)", crop[2], crop[3], hdr ? " in HDR10" : "", C.adj[0] * 100, C.adj[1] * 100,
-           C.adj[2] * 100, C.adj[3]);
+           "saturation %.0f %%, gamma %.2f, colour vision %s %.0f %%)", crop[2], crop[3], hdr ? " in HDR10" : "",
+           C.adj[0] * 100, C.adj[1] * 100, C.adj[2] * 100, C.adj[3], vision_names[C.vision], C.vision_k * 100);
 }
 
 void vk_color_not_drawn_hdr(void) {
@@ -215,10 +268,11 @@ void vk_color_not_drawn_hdr(void) {
 
 // On an HDR10 swapchain the PQ encode grades the picture with the same four values (shaders/hdr_encode.comp, in the
 // sRGB code values of the picture relative to its white, highlights above it included): 1 and the values in adj when
-// the profile changes anything.
-int vk_color_hdr(float adj[4], const int crop[4]) {
+// the profile changes anything; cv the colour vision matrix (all zero when off).
+int vk_color_hdr(float adj[4], float cv[12], const int crop[4]) {
     if (!adjusting()) return 0;
     memcpy(adj, C.out, sizeof C.out);
+    memcpy(cv, C.cv, sizeof C.cv);
     if (!C.fade_only) applied(crop, 1);
     return 1;
 }
@@ -253,8 +307,9 @@ VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.pipe);
     rec_push(C.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 2, w);
-    struct { int32_t offset[2], size[2]; float adj[4]; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
-                                                              {C.out[0], C.out[1], C.out[2], C.out[3]}};
+    struct { int32_t offset[2], size[2]; float adj[4], cv[12]; } pc = {{crop[0], crop[1]}, {crop[2], crop[3]},
+                                                                       {C.out[0], C.out[1], C.out[2], C.out[3]}};
+    memcpy(pc.cv, C.cv, sizeof pc.cv);
     vkCmdPushConstants(cb, C.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, ((uint32_t)crop[2] + 7) / 8, ((uint32_t)crop[3] + 7) / 8, 1);
     // later submissions that write src wait for this read; FSR and the blit read the output

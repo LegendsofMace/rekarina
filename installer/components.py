@@ -22,6 +22,12 @@ to try again.
         prints the detected card, its groups, its preset and, with --dest, the files that folder lacks; --fetch
         downloads them there
 
+On Linux the FSR group is built, not downloaded (build_linux_fsr): AMD ships FSR 4 for Vulkan as a Windows library
+only, so the setup builds fsr4up-vk (tools/vendor/fsr4up-vk, MIT: a native Linux implementation of FSR 4.1.2 over AMD's
+own shaders and network) into amd_fidelityfx_upscaler_vk.so beside the game, from AMD's upscaler DLL of the same SDK,
+downloaded and pinned like the Windows file and read as data only. FSR 4 on every card that can run it: the Radeon
+models AMD picks, its INT8 network on NVIDIA and Intel cards.
+
 detect() names the card: Win32_VideoController through PowerShell for the adapters present, the display class
 registry key for the real video memory (the WMI value is a 32-bit number and stops at 4 GiB), nvidia-smi when the
 driver brought it; on Linux the kernel's display devices (sysfs_adapters) with nvidia-smi's names and sizes. preset() is the table of first settings; package_oot.py writes them into a new rekarina.ini only.
@@ -116,10 +122,13 @@ FILES = (
     streamline('NvLowLatencyVk.dll', 57840, '2a77dc3e1c724b7eea5755be0ae7423752e79a2459fae72181a9f00e3507e5d6'),
 )
 GROUPS = ('fsr', 'dlss', 'dlssg')
-# Off Windows the FSR group is a community Linux build of AMD's FSR 4 upscaler (fsr4up-vk) the player put beside the
-# game, which runtime/vk_ffx.cpp loads: the setup brings no FSR library for Linux, so it is never wanted or downloaded,
-# only shown and taken for the first settings when it is there.
+# Off Windows the FSR group is a Linux build of AMD's FSR 4 upscaler (fsr4up-vk) beside the game, which
+# runtime/vk_ffx.cpp loads: the setup builds it there (build_linux_fsr), or the player put their own there. It is never
+# in FILES: no Linux library is downloaded for it.
 LINUX_FSR = 'amd_fidelityfx_upscaler_vk.so'
+# What the build reads besides the vendored sources: AMD's upscaler DLL of FSR SDK 2.4.0, the same pinned file as on
+# Windows (fsr4up-vk's scripts check the same SHA-256 and take its shaders and network data out of it).
+LINUX_FSR_INPUT = next(f for f in FILES if f.name == 'amd_fidelityfx_upscaler_vk.dll')
 WIN_FILES = FILES
 # Linux: NVIDIA's DLSS library for Linux from the same repository and tag, which NGX (the driver's libnvidia-ngx.so.1)
 # loads from beside the game (runtime/vk_dlaa.c; runtime/resolution.c dlss_dll takes any libnvidia-ngx-dlss.so.<version>
@@ -523,6 +532,76 @@ def preset(gpu, have=GROUPS):
 
 
 # ---- downloading --------------------------------------------------------------------------------------------------
+
+# The SHA-256 of the library build_linux_fsr made last, beside it: a library there without this note, or with another
+# digest, is the player's own and stays as it is.
+LINUX_FSR_NOTE = '.' + LINUX_FSR + '.sha256'
+
+
+def linux_fsr_is_ours(dest):
+    dest = Path(dest)
+    so, note = dest / LINUX_FSR, dest / LINUX_FSR_NOTE
+    if not so.is_file():
+        return True   # (nothing there: the build may put it there)
+    try:
+        return note.read_text(encoding='ascii').strip() == file_sha256(so)
+    except OSError:
+        return False
+
+
+def build_linux_fsr(dest, temp, src, llvm, include, python, sysroot=None, log=None, cancel=None, progress=None):
+    """FSR 4 for Linux: amd_fidelityfx_upscaler_vk.so in dest, built from fsr4up-vk's sources (src:
+    tools/vendor/fsr4up-vk) and AMD's upscaler DLL of FSR SDK 2.4.0 (LINUX_FSR_INPUT, downloaded into temp and checked)
+    with the release's clang++ against its Steam Runtime sysroot, libstdc++ linked in (the library then needs glibc
+    2.27 and nothing else). fsr4up-vk's tools/setup.py takes AMD's SPIR-V and network data out of the DLL (Python's
+    standard library only). A library already in dest that is not ours (linux_fsr_is_ours) stays. Returns None when
+    the library is there, else the reason it is not; raises nothing but net.Cancelled. A few seconds of compiling."""
+    dest, temp, src = Path(dest), Path(temp), Path(src)
+    log = log or (lambda text: None)
+    if not linux_fsr_is_ours(dest):
+        log(f'components: {LINUX_FSR} in the game folder is the player\'s own: kept as it is')
+        return None
+    f = LINUX_FSR_INPUT
+    work = temp / 'fsr4'
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        src_info = SOURCES[f.source]
+        log(f'components: {LINUX_FSR} is built here from fsr4up-vk (tools/vendor/fsr4up-vk, MIT) and {f.name} from '
+            f'{f.url}: {src_info.title} {src_info.version}, {src_info.license}, {src_info.link}')
+        dll = work / f.name
+        net.fetch_file(f.url, dll, f.size, f.sha256, cancel=cancel, log=log,
+                       progress=(lambda n, _t: progress('fsr', n, f.size)) if progress else None)
+        gen = work / 'gen'
+        r = subprocess.run([str(python), '-I', str(src / 'tools' / 'setup.py'), '--dll', str(dll), '--out', str(gen)],
+                           capture_output=True, text=True, errors='replace')
+        if r.returncode or not (gen / 'assets.bin').is_file():
+            return f'the shader extraction failed: {(r.stderr or r.stdout).strip()[-300:]}'
+        if cancel and cancel():
+            raise net.Cancelled
+        out = work / LINUX_FSR
+        cmd = [str(Path(llvm) / 'bin' / 'clang++'), *(['--target=x86_64-linux-gnu', f'--sysroot={sysroot}'] if sysroot else []),
+               '-std=c++20', '-O2', '-fPIC', '-shared', '-fvisibility=hidden', '-fvisibility-inlines-hidden',
+               '-ffp-contract=off', '-w', '-I', str(src / 'third_party' / 'amd-fidelityfx-api'), '-I', str(include),
+               '-I', str(gen), f'-Wa,-I{gen}', str(src / 'src' / 'fsr4up.cpp'), str(src / 'src' / 'assets.S'),
+               '-fuse-ld=lld', '-static-libstdc++', '-static-libgcc', '-Wl,--no-undefined', '-Wl,-z,defs', '-ldl', '-lm',
+               '-o', str(out)]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
+        if r.returncode or not out.is_file():
+            return f'the compile failed: {(r.stderr or r.stdout).strip()[-300:]}'
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out, dest / (LINUX_FSR + '.part'))
+        os.replace(dest / (LINUX_FSR + '.part'), dest / LINUX_FSR)
+        (dest / LINUX_FSR_NOTE).write_text(file_sha256(dest / LINUX_FSR) + '\n', encoding='ascii')
+        log(f'components: {LINUX_FSR} built ({(dest / LINUX_FSR).stat().st_size} bytes)')
+        return None
+    except net.DownloadError as e:
+        return str(e)
+    except OSError as e:
+        return f'{type(e).__name__}: {e}'
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
 
 def file_sha256(path):
     h = hashlib.sha256()

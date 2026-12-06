@@ -5,7 +5,8 @@
 
 int vk_fg_wanted(void);                      // REKARINA_FRAMEGEN = fsr3 with DLSS or FSR 3.1 upscaling on (read once)
 uint32_t vk_fg_queue_count(void);            // graphics-family queues the device creates: 3 with frame generation, else 1
-void vk_fg_queues(VkQueue present, uint32_t present_family, VkQueue acquire, VkQueue async, uint32_t async_family);   // vk_device.c
+void vk_fg_queues(VkQueue present, uint32_t present_family, VkQueue acquire, uint32_t acquire_family, VkQueue async,
+                  uint32_t async_family);   // vk_device.c
 int vk_fg_async_wanted(void);   // vk_device.c, before the device exists: REKARINA_FG_ASYNC asks for a queue of its own
 // vk_device.c, before the device exists: 1 when AMD frame generation should present on a queue of the compute-only
 // family (presentable: that family can present to the window); REKARINA_FG_PRESENT_QUEUE

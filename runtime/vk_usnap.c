@@ -486,7 +486,9 @@ static void snap_make(Snap *s, Rng *col, int ncol, int ccol, const Wrote *wr, in
     if (!s->nreg) return;
     if (!(s->arena = arena_get(total))) return;
     uint8_t *dst = s->arena->map;
-    if (vk_dlaa_available()) {
+    // a host copy too where the replay reads the copies on the CPU: DLSS's camera, and the asynchronous replay's
+    // storage pointers (vk_exec_draw.c ubo_ptr), each draw's an uncached read across the bus otherwise
+    if (vk_dlaa_available() || vk_replay_async()) {
         if (!s->arena->cpu && !(s->arena->cpu = malloc(s->arena->size))) rt_fatal("vk_usnap: out of memory");
         dst = s->arena->cpu;
     }
@@ -806,9 +808,19 @@ int vk_usnap_poke(uint64_t addr, const void *p, uint64_t n) {
     return 1;
 }
 
+// The arena vk_usnap_find's offsets point into on this thread: a chunk thread's lookups go through its view
+// (find_view), whose arena stays the running submission's while U changes places with a held rest's snapshot
+// (vk_usnap_held_enter); the replay thread's go through U.
+static Arena *found_arena(void) {
+    extern _Thread_local int vk_par_worker;   // vk_exec.c
+    return vk_par_worker ? PV.arena : U.arena;
+}
+
 const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n) {
     VkDescriptorBufferInfo bi;
-    return vk_usnap_find(addr, n, 1, &bi) ? host_copy() + bi.offset : NULL;
+    if (!vk_usnap_find(addr, n, 1, &bi)) return NULL;
+    Arena *a = found_arena();
+    return (a->cpu ? a->cpu : a->map) + bi.offset;
 }
 
 // The copy of [addr, addr+n) into out; 0 when the range has no copy. Without a host copy (no DLAA: take() writes the
@@ -819,8 +831,9 @@ const uint8_t *vk_usnap_bytes(uint64_t addr, uint64_t n) {
 int vk_usnap_read(uint64_t addr, void *out, uint64_t n) {
     VkDescriptorBufferInfo bi;
     if (!vk_usnap_find(addr, n, 1, &bi)) return 0;
-    const uint8_t *src = host_copy() + bi.offset;
-    if (U.arena->cpu || !n) {
+    Arena *ar = found_arena();
+    const uint8_t *src = (ar->cpu ? ar->cpu : ar->map) + bi.offset;
+    if (ar->cpu || !n) {
         memcpy(out, src, n);
         return 1;
     }

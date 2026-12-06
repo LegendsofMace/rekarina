@@ -44,7 +44,7 @@ BUILD = ROOT / "build" / "xlate"
 WIN = os.name == "nt"
 EXE = "totk_xlate.exe" if WIN else "totk_xlate"
 VSWHERE_DIR = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer"
-PATCH_COUNT = 46   # tools/xlate/patches/*.patch: a missing or stray file stops the build
+PATCH_COUNT = 47   # tools/xlate/patches/*.patch: a missing or stray file stops the build
 
 
 def find_dotnet() -> str | None:
@@ -187,8 +187,18 @@ def prepare_sources() -> Path:
 # them): comment lines only, checked by applying the patches and comparing the patched tree with the one the built
 # translator came from.
 SAME_AS = {
-    "3338a01f78d8f4b74a9cc19fd6014d03433977113d647859d28034dda8573660":
+    # Patch 0048 changes only shaders that read global memory through the memory pool table (a storage buffer at
+    # cb_slot 255, about one in twenty of OoT's), and Program.cs marks exactly those with "gmem_rev": 3;
+    # runtime/gfx_shader.c gmem_rev_stale translates a cached one without that mark again. A corpus of OoT shaders
+    # translated with both builds: the ones without the table came out the same to the byte (42,851 shaders, the 29,370 without it; 2026-12-05).
+    "d85a533904559ffdf6d9eb778858c2e356a6acd06f5ca6e8450642432f522591":
         "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
+    # The same sources as the Linux build hashes them: sorted() orders the vendored tree without case on Windows and
+    # with it on Linux, so the hash differs there, and 2.0.10-rc.23's Linux translator wrote under its own raw hash
+    # (2d67c14c). Without this entry every Linux cache would go stale; the shaders with the table translate again
+    # through their missing mark as on Windows.
+    "4ce8e279b0960f14252a4b5b586190725c60e0392c37c78bb7f6d9a9f0374336":
+        "2d67c14c1eb1b2955c9e8203adbee3db9d87b6695bbf174cd7986e41a9e0d00e",
 }   # same-as-end
 
 

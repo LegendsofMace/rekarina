@@ -168,7 +168,10 @@ int vk_draw_marks_read(uint32_t *reached, uint32_t *finished) {   // DEBUG-DRAWM
 static VkPassMark ring[VK_PASS_MARKS];
 static uint32_t seq;                        // marks made; the replay thread and chunk threads take ids atomically
 
-// REKARINA_PASS_CRUMBS: unset, buffer marks where VK_AMD_buffer_marker exists; 1, also NVIDIA checkpoints; 0, neither.
+// REKARINA_PASS_CRUMBS: unset, buffer marks where VK_AMD_buffer_marker exists; 1, also NVIDIA checkpoints; nv, NVIDIA
+// checkpoints alone; 0, neither. A buffer mark at the end of a pass waits for the GPU to finish what came before it, so
+// the marks also take the overlap of passes away: a forest GPU hang on the dev PC (one in four 8-minute tours without
+// marks, 2026-12-05) never came in nine tours with them. NVIDIA's checkpoints are the driver's own and keep the overlap.
 // After a run whose graphics device was lost (report.c report_recent_run_lost_device: logs/rekarina.1.log to .3.log at
 // this start, the three runs before this one), a player's run (one that writes logs/rekarina.log) marks its passes as
 // REKARINA_PASS_CRUMBS=1 would, unless the setting says otherwise: the logs that two players sent of such losses said
@@ -206,7 +209,7 @@ static void pass_marks_init(VkCtx *c) {
                lost_runs_ago == 1 ? "the last run" : lost_runs_ago == 2 ? "the run before the last" : "a run three starts ago");
     set_checkpoint = c->has_nv_checkpoints
                          ? (PFN_vkCmdSetCheckpointNV)vkGetDeviceProcAddr(c->device, "vkCmdSetCheckpointNV") : NULL;
-    pm_amd = !off && write_marker && words;
+    pm_amd = !off && write_marker && words && !(e && !strcmp(e, "nv"));
     vk_pass_marks_on = pm_amd || set_checkpoint;
     if (vk_pass_marks_on)
         rt_log("vk: pass marks on (%s%s%s; REKARINA_PASS_CRUMBS=0 turns them off%s)", pm_amd ? "VK_AMD_buffer_marker" : "",
@@ -228,6 +231,7 @@ static void describe_mark(uint32_t id, char *o, size_t size);
 static struct {
     int state;                               // 0 not decided, 1 waiting, 2 recording, 3 recorded, -1 off or done
     uint64_t frame;
+    uint64_t every;                          // REKARINA_GPU_PASSTIME=every:<frames>: frames between profiles (0: once)
     VkQueryPool pool;
     uint32_t id0, id1;                       // marks [id0, id1) were profiled
 } PT;
@@ -320,7 +324,15 @@ static void pt_mark(uint32_t id) {
         const char *e = cfg_get("REKARINA_GPU_PASSTIME");
         PT.state = -1;
         if (!e || !*e) return;
-        PT.frame = strtoull(e, NULL, 0);
+        // every:<frames>: two frames profiled again and again, that many frames apart, the first that many frames from
+        // now: a player standing anywhere sends the times without knowing a frame number (a Radeon's field, 2026-12-03)
+        if (!strncmp(e, "every:", 6)) {
+            PT.every = strtoull(e + 6, NULL, 0);
+            if (PT.every < 120) PT.every = 120;
+            PT.frame = pt_frame() + PT.every;
+        } else {
+            PT.frame = strtoull(e, NULL, 0);
+        }
         VkCtx *c = vk_ctx();
         VkQueryPoolCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP,
                                     .queryCount = PT_N * 2};
@@ -331,7 +343,14 @@ static void pt_mark(uint32_t id) {
     uint64_t f = pt_frame();
     if (PT.state == 1 && f >= PT.frame) PT.state = 2, PT.id0 = id;
     else if (PT.state == 2 && f >= PT.frame + 2) PT.state = 3, PT.id1 = id;
-    else if (PT.state == 3 && f >= PT.frame + 8) PT.state = -1, pt_report();
+    else if (PT.state == 3 && f >= PT.frame + 8) {
+        pt_report();
+        PT.state = -1;
+        if (PT.every) {   // the next round: the pool's queries reset (host reset, as at its creation)
+            vkResetQueryPool(vk_ctx()->device, PT.pool, 0, PT_N * 2);
+            PT.frame = f + PT.every, PT.state = 1;
+        }
+    }
 }
 
 void vk_pass_mark_cmd(VkCommandBuffer cb, uint32_t id, int end) {

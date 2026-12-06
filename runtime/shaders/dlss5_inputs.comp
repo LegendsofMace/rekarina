@@ -1,0 +1,50 @@
+#version 450
+// DLSS 5's inputs at the model's size (vk_dlss5.inc dlss5_run): the picture DLSS made, perceptually encoded for the model
+// (the square root of the scene light, held under 1 by its brightest channel: the light target is linear and goes past
+// 1), and the scene's depth and motion vectors resampled from the render size to the model's, the vectors in the model's
+// pixels. One pass writes all three; the model then sees a smaller copy where the model resolution is under 100 %, and
+// only its edit is laid back over the full picture (dlss5_comp.comp).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D picture;    // DLSS's output, RGBA16F at the output size (linear light)
+layout(binding = 1) uniform sampler2D depth;      // the scene depth, render size
+layout(binding = 2) uniform sampler2D motion;     // render pixels, render size
+layout(binding = 3, rgba16f) uniform writeonly image2D proxy;
+layout(binding = 4, r32f) uniform writeonly image2D nr_depth;
+layout(binding = 5, rg16f) uniform writeonly image2D nr_motion;
+layout(push_constant) uniform P {
+    ivec2 size;      // the model's
+    ivec2 out_size;  // the picture's
+    ivec2 render;    // the scene's (depth, motion)
+} pc;
+
+vec3 encode(vec3 light) {
+    vec3 h = max(light, vec3(0.0));
+    return sqrt(h / (1.0 + max(h.r, max(h.g, h.b))));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.size))) return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(pc.size);
+    vec4 c;
+    if (all(equal(pc.size, pc.out_size))) {
+        c = texelFetch(picture, p, 0);
+        c.rgb = encode(c.rgb);
+    } else {   // a box of the picture's pixels under this one, encoded each: no aliasing in the copy the model sees
+        vec2 lo = vec2(p) * vec2(pc.out_size) / vec2(pc.size), hi = vec2(p + 1) * vec2(pc.out_size) / vec2(pc.size);
+        ivec2 a = ivec2(floor(lo)), b = max(ivec2(ceil(hi)) - 1, a);
+        b = min(b, a + 2);   // at most 3x3 taps (a model resolution down to a third)
+        vec3 sum = vec3(0.0);
+        float alpha = 0.0, n = 0.0;
+        for (int y = a.y; y <= b.y; y++)
+            for (int x = a.x; x <= b.x; x++) {
+                vec4 t = texelFetch(picture, min(ivec2(x, y), pc.out_size - 1), 0);
+                sum += encode(t.rgb), alpha += t.a, n += 1.0;
+            }
+        c = vec4(sum / n, alpha / n);
+    }
+    imageStore(proxy, p, c);
+    ivec2 q = min(ivec2(uv * vec2(pc.render)), pc.render - 1);
+    imageStore(nr_depth, p, vec4(texelFetch(depth, q, 0).r));
+    imageStore(nr_motion, p, vec4(texelFetch(motion, q, 0).xy * vec2(pc.size) / vec2(pc.render), 0.0, 0.0));
+}

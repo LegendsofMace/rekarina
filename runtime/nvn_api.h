@@ -96,6 +96,12 @@ typedef struct { volatile uint32_t *val; uint32_t mode, value; } p_signal_event;
 typedef struct { volatile uint32_t *val; uint32_t mode, value; } p_wait_event;     // OP_WAIT_EVENT; mode: NVNeventWaitMode
 int nvn_event_cpu_signalled(const volatile uint32_t *val);   // nvn_api_core.c: the CPU has signalled this event word
 uint64_t nvn_event_cpu_signal_ns(const volatile uint32_t *val);   // when it last did (plat_now_ns), 0 never
+// its newest signal for a log line: when, the guest thread and its caller, the value it left; 0 when it never signalled
+int nvn_event_cpu_last(const volatile uint32_t *val, uint64_t *ns, uint64_t *thr, uint64_t *lr, uint32_t *value);
+uint64_t nvn_event_cpu_seq(void);   // the count of the CPU's signals so far (all words)
+// whether the CPU left the word meeting the wait (mode, value) when the count was `since`, or in a signal since
+int nvn_event_cpu_met_since(const volatile uint32_t *val, uint64_t since, uint32_t mode, uint32_t value);
+uint64_t nvn_event_cpu_setter(const volatile uint32_t *val, uint32_t mode, uint32_t value);
 typedef struct { uint64_t type, addr; } p_report_counter;  // OP_REPORT_COUNTER: NVNcounterType, NVNcounterData address
 typedef struct { uint64_t type; } p_reset_counter;         // OP_RESET_COUNTER
 typedef struct { uint64_t src, dst, size; } p_copy_b2b;    // OP_COPY_B2B: GPU addresses

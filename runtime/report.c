@@ -244,28 +244,46 @@ static void add(Text *t, const char *fmt, ...) {
     if (k > 0) t->at += (size_t)k < t->cap - t->at ? (size_t)k : t->cap - t->at - 1;
 }
 
-typedef struct { Text *t; uint64_t files, bytes; } Tally;
+typedef struct { uint64_t files, bytes; int depth; char dir[PLAT_PATH_MAX * 3 + 64]; } Tally;
 
 static int tally(const char *name, int kind, uint64_t size, void *ctx) {
-    (void)name;
     Tally *y = ctx;
     if (kind == PLAT_FS_FILE) y->files++, y->bytes += size;
+    else if (kind == PLAT_FS_DIR && y->depth < 4 && strcmp(name, ".") && strcmp(name, "..")) {
+        size_t n = strlen(y->dir);
+        if (n + strlen(name) + 2 < sizeof y->dir) {
+            snprintf(y->dir + n, sizeof y->dir - n, "/%s", name);
+            y->depth++;
+            plat_fs_list(y->dir, tally, y);
+            y->depth--;
+            y->dir[n] = 0;
+        }
+    }
     return 1;
 }
 
-// The size of a file or a folder's files (one level), for the shader cache's state.
-static void add_cache(Text *t, const char *dir, const char *name) {
-    char p[PLAT_PATH_MAX * 3 + 64];
-    snprintf(p, sizeof p, "%s/%s", dir, name);
+// The size of a file or a folder's files, its subfolders' four levels down included (NVIDIA's driver cache keeps its
+// files three folders down, nv-cache/GLCache/<gpu>/<driver>/: counted at the top only, every report said 0 files).
+static void add_cache_at(Text *t, const char *p, const char *name) {
     if (plat_dir_exists(p)) {
-        Tally y = {t, 0, 0};
-        plat_fs_list(p, tally, &y);
-        add(t, "  %-26s folder, %llu files, %.1f MB\n", name, (unsigned long long)y.files, y.bytes / 1048576.0);
+        Tally *y = calloc(1, sizeof *y);   // (its path buffer is large for the stack)
+        if (!y) return;
+        snprintf(y->dir, sizeof y->dir, "%s", p);
+        plat_fs_list(y->dir, tally, y);
+        uint64_t files = y->files, bytes = y->bytes;
+        free(y);
+        add(t, "  %-26s folder, %llu files, %.1f MB\n", name, (unsigned long long)files, bytes / 1048576.0);
     } else {
         int64_t s = plat_file_size(p);
         if (s >= 0) add(t, "  %-26s %.1f MB\n", name, s / 1048576.0);
         else add(t, "  %-26s missing\n", name);
     }
+}
+
+static void add_cache(Text *t, const char *dir, const char *name) {
+    char p[PLAT_PATH_MAX * 3 + 64];
+    snprintf(p, sizeof p, "%s/%s", dir, name);
+    add_cache_at(t, p, name);
 }
 
 static int add_mod(const char *name, int kind, uint64_t size, void *ctx) {
@@ -357,6 +375,27 @@ int report_make(char *path, size_t n) {
                                          "pipeline-keys-mesh.bin", "compute-used.bin", "nv-cache", "mesa-cache",
                                          RT_FILE_STEM "_xlate.id"};
     for (size_t i = 0; i < sizeof caches / sizeof *caches; i++) add_cache(&t, dir, caches[i]);
+    {   // the caches the settings moved (rekarina.ini shader_cache, pipeline_cache, nv_cache_dir): the runs use these
+        const char *sc = cfg_get("REKARINA_SHADER_CACHE"), *pc = cfg_get("REKARINA_PIPELINE_CACHE"),
+                   *nv = cfg_get("REKARINA_NV_CACHE_DIR");
+        if ((sc && *sc) || (pc && *pc) || (nv && *nv)) {
+            add(&t, "Caches where the settings moved them:\n");
+            if (sc && *sc) add_cache_at(&t, sc, "shader-cache");
+            if (pc && *pc) {
+                add_cache_at(&t, pc, "pipeline-cache.bin");
+                char pd[PLAT_PATH_MAX * 3 + 64];
+                snprintf(pd, sizeof pd, "%s", pc);
+                char *cut = plat_last_sep(pd);
+                if (cut) {
+                    *cut = 0;
+                    static const char *const beside[] = {"shader-prepared.bin", "pipeline-keys.bin",
+                                                         "shader-warm-done.bin"};
+                    for (size_t i = 0; i < sizeof beside / sizeof *beside; i++) add_cache(&t, pd, beside[i]);
+                }
+            }
+            if (nv && *nv) add_cache_at(&t, nv, "nv-cache");
+        }
+    }
     {
         char mods[PLAT_PATH_MAX * 3 + 16];
         snprintf(mods, sizeof mods, "%s/mods", dir);
@@ -376,10 +415,21 @@ int report_make(char *path, size_t n) {
     }
     // the logs of the preparation's other modes (main.c log_open): the launcher's libraries build, the texture walk
     static const char *const child_logs[] = {"logs/" RT_FILE_STEM "-warm-libraries.log",
-                                             "logs/" RT_FILE_STEM "-scan-textures.log"};
-    for (int i = 0; i < 2; i++) {
+                                             "logs/" RT_FILE_STEM "-scan-textures.log",
+                                             "logs/" RT_FILE_STEM "-benchmark.txt"};   // oot_warp.c bench_write
+    for (int i = 0; i < 3; i++) {
         snprintf(p, sizeof p, "%s/%s", dir, child_logs[i]);
         zip_add_file(&z, child_logs[i], p, 1);
+    }
+    {   // the per-user folder the logs go to when the game folder's cannot be written (main.c log_open)
+        char u[PLAT_PATH_MAX * 3];
+        if (rt_log_user_folder(u, sizeof u))
+            for (int i = 0; i < 5; i++) {
+                if (i) snprintf(name, sizeof name, "logs-user/" RT_FILE_STEM ".%d.log", i);
+                else snprintf(name, sizeof name, "logs-user/" RT_FILE_STEM ".log");
+                snprintf(p, sizeof p, "%s/%s", u, name + sizeof "logs-user/" - 1);
+                zip_add_file(&z, name, p, 1);
+            }
     }
     // a lost graphics device's files (vk_device.c, vk_exec_draw.c draw marks): the driver's fault data and the code of
     // the shaders of the draw the GPU did not finish; each kept only while 16 MiB or less

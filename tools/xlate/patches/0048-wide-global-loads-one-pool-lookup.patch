@@ -1,0 +1,299 @@
+TOTK: a wide global load (LDG.64 / LDG.128) traced to no storage buffer looks the memory pool table up once, not once a
+word. InstEmitAmpereMem.ALdg tags the words of such a load as one group (Operation.VecGroup, VecIndex, VecCount), each
+word keeping its own address as before; the load is aligned to its size, so its words lie in the first word's page and
+pool. GlobalToStorage turns the first word into a call of LoadGlobalRawX2 / X4 (TryGenerateRawVectorLoad:
+the lookup of TryGenerateRawStorageOp, then the words, the first returned and the others in out arguments, all 0 outside
+every pool) and the group's other words into copies of its out arguments (GenerateCallRawVectorLoad). The driver inlines
+the lookup at every call: OoT's foliage mesh shaders called it 496 times where they read 137 groups (255 registers, 400 KB
+of machine code), its skinned vertex shaders 253 times for 70 groups. A narrow load, a store, an atomic and a load traced
+to a storage buffer translate as before, to the byte: the words' addresses are what they were, so the shaders
+that never use the pool table come out as the build before this patch made them.
+
+--- a/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
++++ b/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpereMem.cs
+@@ -3,6 +3,7 @@ using Ryujinx.Graphics.Shader.IntermediateRepresentation;
+ using Ryujinx.Graphics.Shader.Translation;
+ using System.Collections.Generic;
+ using System.Numerics;
++using System.Threading;
+ using static Ryujinx.Graphics.Shader.Instructions.InstEmitAluHelper;
+ using static Ryujinx.Graphics.Shader.Instructions.InstEmitHelper;
+ using static Ryujinx.Graphics.Shader.IntermediateRepresentation.OperandHelper;
+@@ -264,6 +265,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             return (lo, hi);
+         }
+ 
++        private static int _wideLoadGroups;
++
+         // LDG Rd, [Ra + UR + offset]: size 73..76; the uniform form (0x981) loads only where its predicate (64..67, stored as 7 - P; 67 inverts) holds,
+         // and is zero elsewhere
+         public static void ALdg(EmitterContext context)
+@@ -290,8 +293,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
+             // reads of its scene data, LDG.P R5, [R5 + UR4], which read at the table's start when R5 was zeroed first: every instance at the first one's transform, and a black scene)
+             (Operand[] los, Operand[] his) = (new Operand[count], new Operand[count]);
+ 
++            // TOTK: a wide load is aligned to its size (the GPU faults otherwise), so its words lie in the first word's page and pool:
++            // the loads are tagged as one group, for which GlobalToStorage looks the memory pool table up once with the first word's
++            // address (GenerateCallRawVectorLoad). Each word keeps its own address here, so a load traced to a storage buffer
++            // translates as it did. A lookup per word made the driver inline it 496 times in OoT's foliage mesh shaders, where 137
++            // groups are read: 255 registers and 400 KB of machine code (2026-12-05).
++            bool wide = count > 1 && storageKind == StorageKind.GlobalMemory;
++            int group = wide ? Interlocked.Increment(ref _wideLoadGroups) : 0;
++
+             for (int index = 0; index < count; index++)
+             {
+                 (Operand lo, Operand hi) = AGlobalAddress(context, x, 90, 32, index * 4);
+                 (los[index], his[index]) = (context.Copy(lo), context.Copy(hi));
+             }
+@@ -316,7 +327,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
+                     break;
+                 }
+ 
+-                context.Copy(Register(x.Rd + index, RegisterType.Gpr), context.Load(storageKind, los[index], his[index]));
++                Operand value = context.Load(storageKind, los[index], his[index]);
++
++                if (wide && value.AsgOp is Operation load)
++                {
++                    load.VecGroup = group;
++                    load.VecIndex = index;
++                    load.VecCount = count;
++                }
++
++                context.Copy(Register(x.Rd + index, RegisterType.Gpr), value);
+             }
+ 
+             if (lblSkip != null)
+--- a/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Operation.cs
++++ b/src/Ryujinx.Graphics.Shader/IntermediateRepresentation/Operation.cs
+@@ -44,6 +44,13 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
+ 
+         public int Index { get; }
+ 
++        // TOTK: the words of one wide global load (LDG.64 or LDG.128, InstEmitAmpereMem.ALdg): a group number unique in the
++        // translation, the word's place in the load and the load's word count; GlobalToStorage looks the memory pool table up
++        // once for the whole group
++        public int VecGroup { get; set; }
++        public int VecIndex { get; set; }
++        public int VecCount { get; set; }
++
+         private Operation(Operand[] sources)
+         {
+             // The array may be modified externally, so we store a copy.
+--- a/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
++++ b/src/Ryujinx.Graphics.Shader/Translation/Optimizations/GlobalToStorage.cs
+@@ -82,6 +82,23 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                 _hfm = hfm;
+             }
+ 
++            // TOTK: the memory pool table's wide loads by word count (TryGenerateRawVectorLoad)
++            private readonly Dictionary<int, int> _rawVectorLoads = new();
++
++            public bool TryGetRawVectorLoad(int count, out int functionId)
++            {
++                return _rawVectorLoads.TryGetValue(count, out functionId);
++            }
++
++            public int AddRawVectorLoad(int count, Function function)
++            {
++                int functionId = _hfm.AddFunction(function);
++
++                _rawVectorLoads[count] = functionId;
++
++                return functionId;
++            }
++
+             public int AddFunction(Operation baseOp, bool isMultiTarget, IReadOnlyList<uint> targetCbs, Function function)
+             {
+                 int functionId = _hfm.AddFunction(function);
+@@ -224,7 +241,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                         continue;
+                     }
+ 
+-                    if (IsGlobalMemory(operation.StorageKind))
++                    // TOTK: a word of a wide load that GenerateCallRawVectorLoad turned into a copy keeps its storage kind
++                    if (IsGlobalMemory(operation.StorageKind) && operation.Inst != Instruction.Copy)
+                     {
+                         LinkedListNode<INode> nextNode = ReplaceGlobalMemoryWithStorage(
+                             gtsContext,
+@@ -381,11 +399,17 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                     targetLanguage,
+                     block,
+                     operation,
+-                    out int functionId))
++                    out int functionId,
++                    out int vectorCount))
+                 {
+                     return null;
+                 }
+ 
++                if (vectorCount > 1)
++                {
++                    return GenerateCallRawVectorLoad(node, operation, functionId, vectorCount);
++                }
++
+                 return GenerateCallStorageOp(node, operation, null, functionId);
+             }
+         }
+@@ -589,8 +613,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             TargetLanguage targetLanguage,
+             BasicBlock block,
+             Operation operation,
+-            out int functionId)
++            out int functionId,
++            out int vectorCount)
+         {
++            vectorCount = 0;
++
+             Queue<PhiNode> phis = new();
+             HashSet<PhiNode> visited = [];
+             List<uint> targetCbs = [];
+@@ -664,6 +691,15 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+                     : $"Failed to find storage buffer for global memory operation \"{operation.Inst}\".");
+             }
+ 
++            // TOTK: the first word of a wide load (InstEmitAmpereMem.ALdg) through the memory pool table: one lookup for all its words
++            if (targetCbs.Count == 0 && memoryMap && operation.Inst == Instruction.Load && operation.StorageKind == StorageKind.GlobalMemory &&
++                operation.VecIndex == 0 && operation.VecCount > 1)
++            {
++                vectorCount = operation.VecCount;
++
++                return TryGenerateRawVectorLoad(gtsContext, resourceManager, vectorCount, out functionId);
++            }
++
+             if (gtsContext.TryGetFunctionId(operation, isMultiTarget: true, targetCbs, out functionId))
+             {
+                 return true;
+@@ -992,6 +1028,133 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
+             return true;
+         }
+ 
++        // TOTK: a wide load's words through the memory pool table with one lookup (the entry as TryGenerateRawStorageOp finds it):
++        // arguments the first word's address, low and high; the first word returned, the others in the out arguments; all 0
++        // outside every pool. The load is aligned to its size, so its words are in the first word's page and pool.
++        private static bool TryGenerateRawVectorLoad(GtsContext gtsContext, ResourceManager resourceManager, int count, out int functionId)
++        {
++            if (gtsContext.TryGetRawVectorLoad(count, out functionId))
++            {
++                return true;
++            }
++
++            if (!resourceManager.TryGetStorageBufferBinding(GmemMapCbSlot, 0, write: false, out int mapBinding))
++            {
++                return false;
++            }
++
++            resourceManager.Properties.UsesPhysicalPointers = true;
++
++            EmitterContext context = new();
++
++            Operand addrLow = Argument(0);
++            Operand addrHigh = Argument(1);
++
++            Operand MapWord(Operand entry, int word)
++            {
++                return context.Load(StorageKind.StorageBuffer, mapBinding, Const(0), context.IAdd(entry, Const(word)));
++            }
++
++            Operand chunk = context.BitwiseOr(context.ShiftLeft(addrHigh, Const(32 - GmemHintShift)), context.ShiftRightU32(addrLow, Const(GmemHintShift)));
++            Operand chunkWord = MapWord(context.BitwiseAnd(chunk, Const(GmemL1Words - 1)), GmemL1Base);
++            chunkWord = context.ConditionalSelect(context.ICompareLessUnsigned(addrHigh, Const(1 << (40 - 32))), chunkWord, Const(0));
++            Operand selected = Local();
++            Operand lblFound = Label();
++            context.Copy(selected, chunkWord);
++            context.BranchIfFalse(lblFound, context.ICompareNotEqual(context.ShiftRightU32(chunkWord, Const(31)), Const(0)));
++
++            Operand page = context.BitwiseAnd(context.ShiftRightU32(addrLow, Const(12)), Const(GmemL2Words - 1));
++            Operand pageTable = context.IMultiply(context.BitwiseAnd(chunkWord, Const(0x7fffffff)), Const(GmemL2Words));
++            context.Copy(selected, MapWord(context.IAdd(pageTable, page), GmemL2Base));
++            context.MarkLabel(lblFound);
++            Operand found = context.IMultiply(selected, Const(GmemMapEntryWords));
++            Operand endLow = MapWord(found, 2);
++            Operand endHigh = MapWord(found, 3);
++
++            Operand inPool = context.BitwiseOr(
++                context.ICompareLessUnsigned(addrHigh, endHigh),
++                context.BitwiseAnd(context.ICompareEqual(addrHigh, endHigh), context.ICompareLessUnsigned(addrLow, endLow)));
++
++            Operand lblSkip = Label();
++            context.BranchIfFalse(lblSkip, inPool);
++
++            Operand hostLow = context.IAdd(addrLow, MapWord(found, 4));
++            Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(hostLow, addrLow), Const(1), Const(0));
++            Operand hostHigh = context.IAdd(context.IAdd(addrHigh, MapWord(found, 5)), carry);
++            Operand first = context.Load(StorageKind.GlobalMemory, hostLow, hostHigh);
++
++            for (int index = 1; index < count; index++)
++            {
++                Operand wordLow = context.IAdd(hostLow, Const(index * 4));
++                Operand wordHigh = context.IAdd(hostHigh, context.ConditionalSelect(context.ICompareLessUnsigned(wordLow, hostLow), Const(1), Const(0)));
++
++                context.Copy(Argument(1 + index), context.Load(StorageKind.GlobalMemory, wordLow, wordHigh));
++            }
++
++            context.Return(first);
++            context.MarkLabel(lblSkip);
++
++            for (int index = 1; index < count; index++)
++            {
++                context.Copy(Argument(1 + index), Const(0));
++            }
++
++            context.Return(Const(0));
++
++            Function function = new(ControlFlowGraph.Create(context.GetOperations()).Blocks, $"LoadGlobalRawX{count}", true, 2, count - 1);
++
++            functionId = gtsContext.AddRawVectorLoad(count, function);
++
++            return true;
++        }
++
++        // TOTK: the call for a wide load's first word (TryGenerateRawVectorLoad): the other words of its group that follow it in the
++        // block become copies of the call's out arguments; a word an earlier pass removed (its value unused) gets an unused one
++        private static LinkedListNode<INode> GenerateCallRawVectorLoad(LinkedListNode<INode> node, Operation operation, int functionId, int count)
++        {
++            Operand[] outs = new Operand[count - 1];
++
++            for (int index = 0; index < outs.Length; index++)
++            {
++                outs[index] = Local();
++            }
++
++            Operand[] sources = new Operand[3 + outs.Length];
++
++            sources[0] = Const(functionId);
++            sources[1] = operation.GetSource(0);
++            sources[2] = operation.GetSource(1);
++
++            for (int index = 0; index < outs.Length; index++)
++            {
++                sources[3 + index] = outs[index];
++            }
++
++            Operand returnValue = Local();
++
++            node.List.AddBefore(node, new Operation(Instruction.Call, 0, returnValue, sources));
++
++            int left = outs.Length;
++
++            for (LinkedListNode<INode> next = node.Next; next != null && left > 0; next = next.Next)
++            {
++                if (next.Value is Operation word &&
++                    word.VecGroup == operation.VecGroup &&
++                    word.VecIndex > 0 &&
++                    word.VecIndex < count &&
++                    word.Inst == Instruction.Load &&
++                    word.StorageKind == StorageKind.GlobalMemory)
++                {
++                    word.TurnIntoCopy(outs[word.VecIndex - 1]);
++                    left--;
++                }
++            }
++
++            operation.TurnIntoCopy(returnValue);
++
++            return node;
++        }
++
+         private static uint PackCbSlotAndOffset(int cbSlot, int cbOffset)
+         {
+             return (uint)((ushort)cbSlot | ((ushort)cbOffset << 16));

@@ -126,7 +126,7 @@ int tex_vk_format(int nvn_format, TexVkFormat *o) {
         o->astc_bh = astc[i].bh;
         o->astc_srgb = (uint8_t)srgb;
         o->note = "no native ASTC: decoded to RGBA8 (vk_astc.c compute decoder, or tex_astc.c with REKARINA_ASTC=cpu)";
-        if (vk_astc_bc()) {
+        if (vk_astc_bc_new()) {   // (with REKARINA_ASTC_BC=0 too once video memory runs short: vk_astc.c bc_spare_check)
             int bc7 = vk_astc_bc7();
             o->vk = bc7 ? (srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK)
                         : srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;

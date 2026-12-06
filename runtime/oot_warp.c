@@ -54,9 +54,13 @@
 #include "nvn_api.h"
 #include "platform/platform.h"
 #include "report.h"
+#include "sysinfo.h"
 
 void *rt_patch_page(void);
 void boot_shots_window(uint64_t first, uint64_t count, uint64_t step);   // boot.c
+void gfx_window_request_close(void);   // ui/menu.h: as the window's close button
+void gfx_window_request_restart(void);   // ui/menu.h: the same, then the game starts again
+extern volatile int32_t fs_save_hold;   // fs_host.c: the game's saves are not written while set
 
 // oot_fps.c (with the patch set daytime): the game's time of day in seconds since midnight; -1 not known.
 __attribute__((weak)) int oot_day_seconds(void) { return -1; }
@@ -71,6 +75,7 @@ enum {
     // the value at +0; its code is the bool getter's with that table and a 32-bit store (main+0xb2a480 is a copy).
     FN_GAME_DATA_INT = 0x837070,
     FN_GAME_DATA_SET_TEXT = 0xd24e50,   // (manager, const char **value, name hash): queues a String64 write
+    FN_GAME_DATA_SET_BOOL = 0x682b20,   // (manager, value, name hash): queues a bool write, the save's copy too
     FN_ARG_MAKE = 0xd79f10,       // (arg): the request argument's constructor
     FN_EVENT_REQUEST = 0xd7a820,  // (event manager, arg) -> nonzero when taken
     FN_LINK_RELEASE = 0x20b6f0,   // (link): an actor link's release
@@ -268,6 +273,12 @@ static uint64_t hero_actor(uint64_t base) {
     if (g64(actors) != base + ACTORS_CLASS) return 0;
     uint64_t player = g64(actors + PLAYER_AT);
     return g64(player) == base + PLAYER_CLASS ? g64(player + ACTOR_AT) : 0;
+}
+
+// The hero's actor, 0 without one (oot_options.c damage_taken).
+uint64_t oot_hero_actor(void) {
+    const RtLoaded *m = ldr_module(0);
+    return m ? hero_actor(m->base) : 0;
 }
 
 // The hero's rigid body: his character controller (actor +0x270, then +80, +32, +16, +8, as hero_put walks) holds it at
@@ -540,9 +551,13 @@ static Plan plan[PLAN_MAX];
 static int plan_n = -1, plan_next;
 static int warps_made;
 
+static int bench_wanted(void);   // below
+#define BENCH_PLAN "0:field;0:market;0:forest2;0:village"
+
 static void plan_parse(void) {
     plan_n = 0;
     const char *e = cfg_get("REKARINA_WARP_AT");
+    if ((!e || !*e) && bench_wanted()) e = BENCH_PLAN;
     if (!e || !*e) return;
     places_init();
     char buf[4096];
@@ -644,7 +659,7 @@ static int plan_resolve(const Plan *p, int child, char map[64], char start[64], 
 
 enum { S_IDLE, S_LOADING, S_PLACE, S_TURN, S_TURNED, S_CAMERA, S_CHECK, S_CHECK2 };
 static struct {
-    int state, tries, turns, saw_loading;
+    int state, tries, turns, saw_loading, arrived;
     uint64_t since, at, steady;
     const Plan *p;
     char map[64], start[64];
@@ -655,8 +670,13 @@ static volatile int32_t inject_stick[2], inject_zl;
 
 // input.c poll_merged: what the warp holds on the pad (the hero turned towards the facing asked, the camera put
 // behind him), after the script's input.
+static int bench_holds_input(void);
 void oot_warp_input(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
-    (void)sr;
+    if (bench_holds_input()) {   // the tour's places measured alike: the player's buttons and sticks wait, Minus and
+        const uint64_t menu = 1ull << B_MINUS | 1ull << B_PLUS;   // Plus held together (the menu) excepted
+        *b = (*b & menu) == menu ? menu : 0;
+        sl[0] = sl[1] = sr[0] = sr[1] = 0;
+    }
     int32_t x = __atomic_load_n(&inject_stick[0], __ATOMIC_RELAXED), y = __atomic_load_n(&inject_stick[1], __ATOMIC_RELAXED);
     if (x || y) sl[0] = x, sl[1] = y;
     if (__atomic_load_n(&inject_zl, __ATOMIC_RELAXED)) *b |= 1ull << B_ZL;
@@ -784,6 +804,7 @@ static void place_tick(Cpu *c, uint64_t base, uint64_t now) {
             if (!W.steady) W.steady = now;
             if (now - W.steady < 1500000000ull) return;
             arrival(c, base, now);
+            W.arrived = 1;
             if (!W.p->pos_set) shots_arm(frame_now());
             W.state = W.p->pos_set ? S_PLACE : S_IDLE, W.since = now;
             return;
@@ -896,6 +917,82 @@ int oot_hero_life(int *life, int *max_life) {
     return ok;
 }
 
+// The light bar of a PlayStation pad following the hero (input.c pad_light_tick, gamepad thread, 50 times a second):
+// 0 when his life is not known (no hero seen in the last 5 s: the title screen, a long load), else 1 with the colour in
+// rgb. A fall of his life that leaves some flashes red for 150 ms, then at least 350 ms pass before the next flash; at
+// one heart or less (4 quarters) the bar breathes orange once a second, from dim to full; otherwise it is SDL's colour
+// for the first player, a dim blue. Colours and timings as in RenHDrum's reference integration that the Longshot
+// project took over (read for behaviour). The life is HASH_LIFE of the game data, read by memory reads alone
+// (oot_achievements.c oot_game_int_now), so the flash follows the hit within a poll and the game thread is not asked.
+int oot_game_int_now(uint32_t hash, int *out);   // oot_achievements.c
+int game_pad_light(uint64_t now_ns, uint8_t rgb[3]) {
+    static int was = -1, said;
+    static uint64_t hit_at;   // the latest flash's start, 0 none
+    plat_mutex_lock(&place_lock);
+    int seen = now_seen_ns && plat_now_ns() - now_seen_ns < 5000000000ull;
+    plat_mutex_unlock(&place_lock);
+    int life;
+    if (!seen || !oot_game_int_now(HASH_LIFE, &life)) {
+        was = -1;
+        return 0;
+    }
+    if (!said++) rt_log("pad light: the light bar follows the hero's life (%d quarters of a heart now)", life);
+    if (was >= 0 && life < was && life > 0 && (!hit_at || now_ns - hit_at >= 500000000ull)) hit_at = now_ns;
+    was = life;
+    if (hit_at && now_ns - hit_at < 150000000ull) {
+        rgb[0] = 255, rgb[1] = 0, rgb[2] = 0;
+    } else if (life <= 0 || life > 4) {
+        rgb[0] = 0, rgb[1] = 0, rgb[2] = 64;
+    } else {
+        double t = (double)(now_ns % 1000000000ull) / 1e9, k = 0.15 + 0.85 * (1.0 - cos(6.283185307179586 * t)) / 2.0;
+        rgb[0] = (uint8_t)lround(255.0 * k), rgb[1] = (uint8_t)lround(64.0 * k), rgb[2] = 0;
+    }
+    return 1;
+}
+
+// What a DualSense's R2 stands for (rumble_rh.c rh_extras, gamepad thread, by memory reads alone): 0 when both
+// triggers are to be let go (no hero, a map loading, an event playing, the pause screen up), else 1 with RenHDrum's
+// item kind of what the hero holds on ZR in *kind (0 nothing with a feel of its own, 1 the bow or the slingshot, 2 the
+// two chain shooters, 3 the fire spell, 4 the hammer), its ammunition in *ammo (-1 nothing to count) and in *hits how
+// many times his life has fallen with some left since a hero was first seen (L2's pulse). The item's code is a word
+// of the hero's player object (his parts +0x358, then +0x7d0) and the pouch's counts are 32-bit integers of the game
+// data: the codes, offsets and keys the Longshot project found for this build of the game (read for behaviour).
+#define HERO_PLAYER 0x358
+#define PLAYER_ZR_ITEM 0x7d0
+#define HASH_ARROWS 0x518ec74bu   // the pouch's arrow count
+#define HASH_SEEDS 0x5fadf7fcu    // the pouch's seed count
+int oot_pause_shown(void);        // oot_menu_mouse.c
+int oot_map_loading(void);        // below
+int game_trigger_state(int *kind, int *ammo, int *hits) {
+    static int life_was = -1, fell;
+    const RtLoaded *m = ldr_module(0);
+    uint64_t base = m ? m->base : 0, a = base ? hero_actor(base) : 0;
+    int life;
+    *hits = fell;
+    if (!a || !oot_game_int_now(HASH_LIFE, &life)) {
+        life_was = -1;   // no hero: a save loaded later with less life is no hit
+        return 0;
+    }
+    if (life_was >= 0 && life < life_was && life > 0) fell++;
+    life_was = life, *hits = fell;
+    uint64_t events = singleton(base, EVENT_MGR_SLOT);
+    if (!events || g64(events + EVENT_PLAYING) || oot_map_loading() == 1 || oot_pause_shown() == 1) return 0;
+    uint64_t parts = g64(a + HERO_PARTS), player = parts ? g64(parts + HERO_PLAYER) : 0;
+    uint32_t code = 0, pouch = 0;
+    *kind = 0, *ammo = -1;
+    if (!player || !plat_mem_read(player + PLAYER_ZR_ITEM, &code, 4)) return 1;
+    switch (code) {
+    case 0x04: *kind = 1, pouch = HASH_SEEDS; break;
+    case 0x1e: case 0x2e: case 0x2f: case 0x30: *kind = 1, pouch = HASH_ARROWS; break;   // the bow, its three arrows
+    case 0x05: case 0x06: *kind = 2; break;
+    case 0x0a: *kind = 3; break;
+    case 0x07: *kind = 4; break;
+    }
+    int n;
+    if (pouch && oot_game_int_now(pouch, &n)) *ammo = n < 0 ? 0 : n;
+    return 1;
+}
+
 int oot_place_text(char *out, size_t n) {
     plat_mutex_lock(&place_lock);
     int k = place_line[0] ? snprintf(out, n, "%s", place_line) : 0;
@@ -920,6 +1017,40 @@ int oot_map_loading(void) {
     return at && plat_now_ns() - at < 1000000000ull ? __atomic_load_n(&map_loading, __ATOMIC_RELAXED) : -1;
 }
 
+// The first grown-up night's time lock (found by the Longshot project): the clock update (main+0x3cdfc8) asks
+// main+0x345c020 whether to hold the clock, and it holds it while a story quest is not done and the saved bool 0x8592aa82
+// is 1. The game sets that bool when the hero grows up and clears it only on the arrival from the Market's main gate onto
+// the field, so a save that reaches the field another way (a warp song, a save made there with it set) stays at night
+// for good: the songs and the time of day change the clock for a moment, then it goes back. The lock belongs to the
+// Market's maps (the temple is inside them) and the sages' room: anywhere else the bool is cleared through the game's own
+// bool setter, which queues the save's copy too (a write of the live byte alone comes back at the next load). Never while
+// an event plays or a map loads (the field's arrival clears it itself); in those two maps only for a child, a state the
+// game does not leave. REKARINA_FIRST_NIGHT_FIX=0 leaves it for a run.
+#define HASH_FIRST_NIGHT 0x8592aa82u
+static void first_night_fix(Cpu *c, uint64_t base, const char *map, int child, uint64_t now) {
+    static int on = -1;
+    static uint64_t quiet_until;
+    static const char *keep[2];
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_FIRST_NIGHT_FIX");
+        on = !(e && (e[0] == '0' || e[0] == 'n' || e[0] == 'N' || e[0] == 'f' || e[0] == 'F'));
+        keep[0] = letters_back("Znexrg"), keep[1] = letters_back("FntrEbbz");
+    }
+    int set = 0;
+    if (!on || !map[0] || now < quiet_until || !game_flag(c, base, HASH_FIRST_NIGHT, &set) || !set) return;
+    if ((!strncmp(map, keep[0], strlen(keep[0])) || !strncmp(map, keep[1], strlen(keep[1]))) && child != 1) return;
+    if (busy(base, c)) return;
+    uint64_t mgr = singleton(base, GAME_DATA_SLOT);
+    if (!mgr) return;
+    Cpu saved = *c;
+    c->sp = (c->sp - 0x40) & ~0xfull;
+    rt_call(c, base + FN_GAME_DATA_SET_BOOL, 3, mgr, 0, (uint64_t)HASH_FIRST_NIGHT);
+    *c = saved;
+    quiet_until = now + 5000000000ull;   // the game applies its queue at its next update: one write, then a look later
+    rt_log("place: cleared the first grown-up night's time lock (the save was in %s, %s, away from the maps that keep "
+           "it); REKARINA_FIRST_NIGHT_FIX=0 leaves it", map, child < 0 ? "age unknown" : child ? "child" : "grown-up");
+}
+
 static void place_watch(Cpu *c, uint64_t base, uint64_t now) {
     static uint64_t next_read, next_log, steady;
     static char said_map[64];
@@ -931,6 +1062,7 @@ static void place_watch(Cpu *c, uint64_t base, uint64_t now) {
     if (!hero_pose(base, p, &yaw) || !game_text(c, base, HASH_CURRENT_MAP, map, sizeof map) || !map[0]) return;
     int child = -1, have_cam = camera_yaw(base, &cam), quiet = perf_scene_frames_ago() <= 2 && !busy(base, c);
     game_flag(c, base, HASH_IS_CHILD, &child);
+    first_night_fix(c, base, map, child, now);
     int life = -1, max_life = -1;
     if (!game_int(c, base, HASH_LIFE, &life)) life = -1;
     if (!game_int(c, base, HASH_MAX_LIFE, &max_life)) max_life = -1;
@@ -972,6 +1104,231 @@ static void place_watch(Cpu *c, uint64_t base, uint64_t now) {
 
 // ---- the pad read
 
+// ---- the benchmark (the launcher's Benchmark button)
+//
+// REKARINA_BENCHMARK=<file>: once the hero is in play (the launcher also asks for the title's skip and noon), the warp
+// plan is a tour of four places, the field, the Market, the forest and the village, each in the hero's own age. At
+// each the hero stands still where he arrives: 5 s to settle, then 20 s of frames counted as the frame-time summary
+// counts them (perf.c perf_bench_begin). The game's saves are held meanwhile (fs_host.c fs_save_hold), so a tour leaves
+// none behind even outside the launcher's copy of the profile. Then <file> gets one line per place and the whole, the
+// log the same lines, and the game closes as by its window's button. A place the game would not go to is named so.
+enum { BENCH_PLACES = 4, B_WAIT_PLAY = 0, B_IDLE, B_LOADING, B_SETTLE, B_WINDOW, B_RESULT, B_DONE };
+#define BENCH_SETTLE_NS 5000000000ull
+#define BENCH_WINDOW_NS 20000000000ull
+static struct {
+    int state, cur;
+    uint64_t since, play_since, t_start;
+    struct { int tried, ok, child; char map[64]; PerfBench r; } at[BENCH_PLACES];
+} B;
+
+// REKARINA_BENCHMARK as the game started with it, NULL without one. Asked by the title's skip (romfs.c), the day's
+// clock (oot_fps.c) and the tour; taken at the first ask, so the value stays after bench_wanted took the line out of
+// rekarina.ini.
+const char *oot_bench_value(void) {
+    static char value[PLAT_PATH_MAX * 3 + 48];
+    static int state;   // 0 not taken, 1 taken (none), 2 taken
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    int s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+    if (!s) {
+        plat_mutex_lock(&lock);
+        if (!(s = state)) {
+            const char *e = cfg_get("REKARINA_BENCHMARK");
+            s = e && *e ? 2 : 1;
+            if (s == 2) snprintf(value, sizeof value, "%s", e);
+            __atomic_store_n(&state, s, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&lock);
+    }
+    return s == 2 ? value : NULL;
+}
+
+// A benchmark line in rekarina.ini (the menu's "Run the benchmark" writes it and restarts into the tour) runs once: it
+// goes from the file as the tour begins, so closing the game during the tour cancels it (a player's next start ran the
+// tour again, 2.0.10-rc.23), and the end starts the game again for play. A .bat's variable stays its own and the game
+// closes at the end, as it does where the file is not written (REKARINA_INI_READONLY of test runs): a restart would run
+// the tour again.
+static int bench_on;        // the tour runs in this process (bench_wanted said so): the menu's row stops it
+static int bench_from_ini;  // its line was taken out of rekarina.ini: the end (or a stop) restarts for play
+static int bench_wanted(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = oot_bench_value();
+        on = e != NULL;
+        if (on) {
+            __atomic_store_n(&bench_on, 1, __ATOMIC_RELAXED);
+            fs_save_hold = 1;
+            static const char *const key[] = {"BENCHMARK"};
+            int ro = cfg_from_env("REKARINA_INI_READONLY") && cfg_bool("REKARINA_INI_READONLY");
+            if (!cfg_from_env("REKARINA_BENCHMARK") && !ro && cfg_reset(key, 1) && cfg_save())
+                __atomic_store_n(&bench_from_ini, 1, __ATOMIC_RELAXED);
+            int bench_word_on(const char *v);   // below
+            rt_log("benchmark: a tour of %d places (%s), results into %s; the game's saves are held until it ends%s",
+                   BENCH_PLACES, BENCH_PLAN, bench_word_on(e) ? RT_FILE_STEM "-benchmark.txt beside the log" : e,
+                   bench_from_ini ? "; its line left rekarina.ini (it runs once)" : "");
+        }
+    }
+    return on;
+}
+
+// REKARINA_BENCHMARK=1 (or on, true, yes): the results go to logs/rekarina-benchmark.txt beside the log, so a line in
+// rekarina.ini or a .bat needs no path; any other value is the file's own path.
+int bench_word_on(const char *v) {
+    static const char *const words[] = {"1", "on", "true", "yes"};
+    for (size_t i = 0; v && i < sizeof words / sizeof *words; i++) {
+        size_t k = 0;
+        while (words[i][k] && v[k] && (v[k] | 0x20) == words[i][k]) k++;
+        if (!words[i][k] && !v[k]) return 1;
+    }
+    return 0;
+}
+
+static void bench_write(void) {
+    const char *path = oot_bench_value();
+    char auto_path[PLAT_PATH_MAX * 3 + 48];
+    if (bench_word_on(path)) {
+        const char *lp = rt_log_path();
+        snprintf(auto_path, sizeof auto_path, "%s", lp ? lp : "");
+        char *cut = lp ? plat_last_sep(auto_path) : NULL, *f = lp ? strrchr(auto_path, '/') : NULL;
+        if (f > cut) cut = f;
+        if (cut) snprintf(cut + 1, sizeof auto_path - (size_t)(cut + 1 - auto_path), RT_FILE_STEM "-benchmark.txt");
+        else snprintf(auto_path, sizeof auto_path, RT_FILE_STEM "-benchmark.txt");
+        path = auto_path;
+    }
+    double secs = 0, frames = 0, sum_ms = 0, low1 = 0, low01 = 0;
+    int n = 0;
+    char lines[BENCH_PLACES + 1][320];
+    for (int i = 0; i < BENCH_PLACES; i++) {
+        const char *name = plan_n > i ? plan[i].text : "?";
+        if (!strcmp(name, "forest2")) name = "forest";
+        if (!B.at[i].ok) {
+            snprintf(lines[i], sizeof lines[i], "place %s: not measured (%s)", name,
+                     B.at[i].tried ? "the game did not arrive there" : "the game would not go there");
+            continue;
+        }
+        const PerfBench *r = &B.at[i].r;
+        snprintf(lines[i], sizeof lines[i], "place %s: %s, %s; %.1f s, %llu frames, mean %.1f fps, 1%% low %.1f fps, "
+                 "0.1%% low %.1f fps, over 25 ms %llu, over 50 ms %llu", name, B.at[i].map[0] ? B.at[i].map : "?",
+                 B.at[i].child ? "child" : "grown-up", r->secs, (unsigned long long)r->frames, r->mean_fps, r->low1_fps,
+                 r->low01_fps, (unsigned long long)r->over25, (unsigned long long)r->over50);
+        n++, secs += r->secs, frames += (double)r->frames;
+        if (r->mean_fps > 0) sum_ms += r->frames * 1000.0 / r->mean_fps;
+        low1 += r->low1_fps, low01 += r->low01_fps;
+    }
+    // the whole: frames over time across the places; the lows as the places' average (each window's own percentile)
+    if (n) snprintf(lines[BENCH_PLACES], sizeof lines[BENCH_PLACES], "all: %d of %d places, %.1f s, mean %.1f fps, "
+                    "1%% low %.1f fps, 0.1%% low %.1f fps (the places' average)", n, BENCH_PLACES, secs,
+                    sum_ms > 0 ? frames * 1000.0 / sum_ms : 0.0, low1 / n, low01 / n);
+    else snprintf(lines[BENCH_PLACES], sizeof lines[BENCH_PLACES], "all: no place measured");
+    for (int i = 0; i <= BENCH_PLACES; i++) rt_log("benchmark: %s", lines[i]);
+    FILE *f = path ? fopen(path, "w") : NULL;
+    if (!f) {
+        rt_log("benchmark: could not write %s", path ? path : "(no file)");
+        return;
+    }
+    fprintf(f, "rekarina-benchmark 1\nbuild %s\ntook %.0f s\n", rt_port_version, (plat_now_ns() - B.t_start) / 1e9);
+    for (int i = 0; i <= BENCH_PLACES; i++) fprintf(f, "%s\n", lines[i]);
+    char *info = malloc(16384);
+    if (info && sysinfo_text(info, 16384) > 0) fprintf(f, "\n%s", info);   // OS, CPU, RAM, GPU, settings in effect
+    free(info);
+    fclose(f);
+}
+
+// 1 while a benchmark tour runs in this process (ui/menu.cpp: its row stops it)
+int oot_bench_running(void) { return __atomic_load_n(&bench_on, __ATOMIC_RELAXED) && B.state != B_DONE; }
+
+// The menu's "Stop the benchmark" (any thread): the tour's next tick ends it without results (bench_tick).
+static int bench_stop_asked;
+void oot_bench_stop(void) {
+    if (oot_bench_running()) __atomic_store_n(&bench_stop_asked, 1, __ATOMIC_RELAXED);
+}
+
+// 1 from the tour's start in play to its end: the player's input is held back (oot_warp_input), so a run measures the
+// spots as the tour leaves them (a player moved the hero in one, 2.0.10-rc.23)
+static int bench_holds_input(void) {
+    int s = B.state;
+    return __atomic_load_n(&bench_on, __ATOMIC_RELAXED) && s != B_WAIT_PLAY && s != B_DONE;
+}
+int oot_bench_holds_input(void) { return bench_holds_input(); }   // input.c: the mouse's direct camera path
+
+// 1 while the tour holds the warp plan (not in play yet, or a place being measured)
+static int bench_tick(Cpu *c, uint64_t base, uint64_t now) {
+    if (B.state != B_DONE && __atomic_load_n(&bench_stop_asked, __ATOMIC_RELAXED)) {
+        // stopped from the menu: no results, and the game starts again for play (the line already left rekarina.ini)
+        // or closes (a .bat's variable, which would run the tour again at a restart); the saves stay held to the end
+        if (B.state == B_WINDOW) perf_bench_end();
+        B.state = B_DONE;
+        int again = __atomic_load_n(&bench_from_ini, __ATOMIC_RELAXED);
+        rt_log("benchmark: stopped from the menu: no results; the game %s", again ? "starts again for play" : "closes");
+        if (again) gfx_window_request_restart();
+        else gfx_window_request_close();
+        return 1;
+    }
+    switch (B.state) {
+    case B_WAIT_PLAY: {   // in play for 3 s: the hero seen, no map loading, no event
+        int in_play = now_seen_ns && now - now_seen_ns < 1000000000ull && !busy(base, c);
+        if (!in_play) {
+            B.play_since = 0;
+            return 1;
+        }
+        if (!B.play_since) B.play_since = now;
+        if (now - B.play_since < 3000000000ull) return 1;
+        B.t_start = now;
+        rt_log("benchmark: frame %llu: in play, the tour starts", (unsigned long long)frame_now());
+        B.state = B_IDLE;
+        return 0;
+    }
+    case B_LOADING:   // the warp's arrival came (place_tick S_LOADING), or 90 s passed without one
+        if (!W.arrived) {
+            rt_log("benchmark: %s: no arrival, not measured", plan[B.cur].text);
+            B.state = B_IDLE;
+            return 0;
+        }
+        B.state = B_SETTLE, B.since = now;
+        return 1;
+    case B_SETTLE:
+        if (now - B.since < BENCH_SETTLE_NS) return 1;
+        game_text(c, base, HASH_CURRENT_MAP, B.at[B.cur].map, sizeof B.at[B.cur].map);
+        B.at[B.cur].child = 1;
+        game_flag(c, base, HASH_IS_CHILD, &B.at[B.cur].child);
+        perf_bench_begin();
+        rt_log("benchmark: frame %llu: %s: counting %.0f s", (unsigned long long)frame_now(), plan[B.cur].text,
+               BENCH_WINDOW_NS / 1e9);
+        B.state = B_WINDOW, B.since = now;
+        return 1;
+    case B_WINDOW:
+        if (now - B.since < BENCH_WINDOW_NS) return 1;
+        perf_bench_end();
+        B.state = B_RESULT, B.since = now;
+        return 1;
+    case B_RESULT:
+        if (perf_bench_result(&B.at[B.cur].r)) {
+            B.at[B.cur].ok = 1;
+            B.state = B_IDLE;
+            return 0;
+        }
+        if (now - B.since > 5000000000ull) {   // no frame shown in 5 s to close the window
+            rt_log("benchmark: %s: the window did not close: not measured", plan[B.cur].text);
+            B.state = B_IDLE;
+            return 0;
+        }
+        return 1;
+    case B_IDLE:
+        if (plan_next < plan_n) return 0;
+        bench_write();   // (the saves stay held to the end: a commit at exit would keep the tour's place)
+        B.state = B_DONE;
+        if (__atomic_load_n(&bench_from_ini, __ATOMIC_RELAXED)) {   // its line left rekarina.ini (bench_wanted)
+            rt_log("benchmark: done: the game starts again for play");
+            gfx_window_request_restart();
+            return 1;
+        }
+        rt_log("benchmark: done: the game closes");
+        gfx_window_request_close();
+        return 1;
+    default:
+        return 1;
+    }
+}
+
 void oot_warp_tick(Cpu *c) {
     static uint64_t retry_at, tries, gap_until;
     const RtLoaded *m = ldr_module(0);
@@ -981,6 +1338,8 @@ void oot_warp_tick(Cpu *c) {
     if (!t0) t0 = now;
     void oot_sunfit_probe(uint64_t base);   // DEBUG-SUNFIT (oot_sunfit.c)
     oot_sunfit_probe(base);
+    void oot_title_skip_tick(Cpu *c, uint64_t base);   // Skip title screen: the save list's pick (oot_title_skip.c)
+    oot_title_skip_tick(c, base);
     if (plan_n < 0) plan_parse();
     place_watch(c, base, now);
     if (now_seen_ns) {   // (once a hero was seen: the game data is there) whether the game loads a map now, ten looks a second
@@ -1000,6 +1359,7 @@ void oot_warp_tick(Cpu *c) {
         if (W.state == S_IDLE) gap_until = now + 8000000000ull;   // the game needs a few seconds between two changes
         return;
     }
+    if (bench_wanted() && bench_tick(c, base, now)) return;
     if (plan_next >= plan_n || (double)(now - t0) / 1e9 < plan[plan_next].at || now < retry_at || now < gap_until) return;
     const Plan *p = &plan[plan_next];
     if (p->list) {
@@ -1034,6 +1394,7 @@ void oot_warp_tick(Cpu *c) {
     } else {
         __atomic_add_fetch(&warps_made, 1, __ATOMIC_RELAXED);
         W.state = S_LOADING;
+        if (bench_wanted() && plan_next < BENCH_PLACES) B.state = B_LOADING, B.cur = plan_next, B.at[plan_next].tried = 1;
         if (p->pos_set) {
             const ListPoint *q = list_find(W.map, W.start);
             if (q)

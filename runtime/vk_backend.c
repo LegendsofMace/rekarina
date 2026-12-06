@@ -33,6 +33,7 @@
 #include "platform/platform.h"
 #include "vk_dlaa.h"
 #include "vk_dlssg.h"
+#include "vk_reflex.h"
 
 #define WEAK __attribute__((weak))
 
@@ -82,8 +83,10 @@ static void present_main(void *arg) {
         if (flight_on) vk_thumbs_frame(j.frame);
         vk_dlssg_present_frame(j.frame);
         gfx_blit_frame(j.frame);   // DEBUG-PACELOG: the blit's moments and GPU timestamp
+        vk_reflex_tag(j.frame);    // NVIDIA Reflex (vk_reflex.c): the blit is this frame's GPU work
         vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
         uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
+        vk_reflex_tag(0);
         if (j.value && f != j.value)
             rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j.frame,
                      (unsigned long long)f, (unsigned long long)j.value);
@@ -209,6 +212,7 @@ typedef struct {
     int kind, n, has_crop, crop[4];
     uint64_t value, submit_no, at, queued;
     uint64_t seq;        // RI_SUBMIT: its number among the submissions queued (the capture handshake)
+    uint64_t ev_seq;     // RI_SUBMIT: the count of the CPU's event signals when it was queued (vk_exec_ev_since)
     void *reg;           // RI_TEXREG / RI_SAMPREG: a RegTex / RegSamp the item owns
     uint64_t *h;
     int flush;           // RI_SUBMIT: gfx_sync_fence's empty submission (vk_replay_flush_held): held rests are recorded
@@ -233,6 +237,37 @@ static uint64_t r_presents_queued, r_presents_done, r_submit_done, game_frames;
 static uint64_t r_seq_queued, r_seq_captured, r_seq_cur;   // rl: submissions queued / with their copies taken / being replayed
 static uint64_t n_captured;   // rl: submissions whose copies the submit call took (REKARINA_ASYNC_CAPTURE)
 static uint64_t r_last_queued_no;   // rl: the submit number of the newest game submission queued
+static int r_drainers, r_drain_why, r_hs_waiters, r_fb_waiting;   // rl: game threads waiting for the replay now, and why
+// The game threads that wait for the replay now (rl): their guest threads (kern_guest_tlr), what they wait in and since
+// when (plat_now_ns), for the replay's event waits (vk_exec_xfer.c ev_wait): a thread that waits here sends no event
+// signal, and a drain or the frame bound waits without a limit. r_blk_n is read without the lock as a hint.
+#define BLK_N 8
+static struct { uint64_t thr, since; int kind; } r_blk[BLK_N];
+static volatile int r_blk_n;
+static int blk_add(int kind) {   // rl
+    for (int k = 0; k < BLK_N; k++)
+        if (!r_blk[k].since) {
+            uint64_t thr = kern_guest_tlr();
+            r_blk[k].thr = thr ? thr : 1, r_blk[k].since = plat_now_ns(), r_blk[k].kind = kind;
+            __atomic_add_fetch(&r_blk_n, 1, __ATOMIC_RELEASE);
+            return k;
+        }
+    return -1;
+}
+static void blk_del(int k) {   // rl
+    if (k < 0) return;
+    r_blk[k].since = 0;
+    __atomic_sub_fetch(&r_blk_n, 1, __ATOMIC_RELEASE);
+}
+int vk_replay_blocked(VkReplayBlocked *out, int max) {
+    if (!__atomic_load_n(&r_blk_n, __ATOMIC_ACQUIRE)) return 0;
+    int n = 0;
+    plat_mutex_lock(&rl);
+    for (int k = 0; k < BLK_N && n < max; k++)
+        if (r_blk[k].since) out[n].thr = r_blk[k].thr, out[n].since = r_blk[k].since, out[n].kind = r_blk[k].kind, n++;
+    plat_mutex_unlock(&rl);
+    return n;
+}
 static _Thread_local int on_replay_thread;
 // Under rl: calls, calls that waited and the time waited per cause, since the last replay_log line and over the run.
 static uint64_t dr_calls[DR_N], dr_waits[DR_N], dr_ns[DR_N], dr_tcalls[DR_N], dr_twaits[DR_N], dr_tns[DR_N];
@@ -369,7 +404,9 @@ static void replay_main(void *arg) {
             if (it.flush) vk_exec_flush_req(1);
             __atomic_store_n(&r_cur_submit, it.submit_no, __ATOMIC_RELAXED);
             if (it.cap) vk_exec_capture_set(it.cap);
+            vk_exec_ev_since = it.ev_seq;
             uint64_t f = submit_sync(it.h, it.n);
+            vk_exec_ev_since = UINT64_MAX;
             if (it.cap) vk_usnap_capture_free(vk_exec_capture_left(), f);   // recorded nothing: not taken
             if (it.flush) vk_exec_flush_req(0);
             nvn_submit_queue = NULL;
@@ -386,6 +423,7 @@ static void replay_main(void *arg) {
             uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
             if (it.held) { void vk_arrive_mark_held(uint64_t); vk_arrive_mark_held(frame); }   // present_image skips it
             vk_dlssg_submitted(frame);   // the frame's submissions were replayed before its present
+            vk_reflex_submitted(frame);
             present_image(it.tex, it.has_crop ? it.crop : NULL, it.at, it.queued, frame, it.value);
         }
         plat_mutex_lock(&rl);
@@ -438,7 +476,7 @@ static uint64_t replay_enqueue(ReplayItem *it) {
     }
     // a release or a registration signals nothing
     it->value = it->kind == RI_SUBMIT || it->kind == RI_PRESENT ? vk_sync_reserve() : 0;
-    if (it->kind == RI_SUBMIT) it->seq = ++r_seq_queued;
+    if (it->kind == RI_SUBMIT) it->seq = ++r_seq_queued, it->ev_seq = nvn_event_cpu_seq();
     // An empty submission of gfx_sync_fence (vk_replay_flush_held) is queued from a thread that waits, outside the
     // front end's submit lock: its nvn_submit_count can already name a game submission that is prepared but not
     // queued yet, and replaying the empty one first then said that submission was replayed: the game freed its
@@ -461,11 +499,31 @@ static void replay_drain(int why) {
     dr_calls[why]++, dr_tcalls[why]++;
     if (rq_n || r_busy) {
         uint64_t p0 = perf_begin();
+        r_drainers++, r_drain_why = why;
+        int bk = blk_add(VK_BLK_DRAIN);
         int away = core_away_unlocked();
         while (rq_n || r_busy) plat_cond_wait(&rcv, &rl);
+        r_drainers--;
+        blk_del(bk);
         wait_counted(why, p0);
         core_back_unlocked(&away);
     }
+    plat_mutex_unlock(&rl);
+}
+
+// The asynchronous replay's state, for the log of a long event wait (vk_exec_xfer.c ev_wait).
+void vk_replay_state(char *buf, size_t n) {
+    if (!gfx_replay_async()) {
+        snprintf(buf, n, "the replay runs on the submitting thread");
+        return;
+    }
+    plat_mutex_lock(&rl);
+    snprintf(buf, n, "%d items queued, submission %llu being replayed (%llu of %llu queued with their copies taken), "
+             "presents %llu queued, %llu done; game threads waiting for the replay: %d in a drain (%s), %d in a submit's "
+             "handshake, %d at the frame bound", rq_n, (unsigned long long)__atomic_load_n(&r_cur_submit, __ATOMIC_RELAXED),
+             (unsigned long long)r_seq_captured, (unsigned long long)r_seq_queued, (unsigned long long)r_presents_queued,
+             (unsigned long long)r_presents_done, r_drainers, r_drainers ? dr_name[r_drain_why] : "-", r_hs_waiters,
+             r_fb_waiting);
     plat_mutex_unlock(&rl);
 }
 
@@ -498,6 +556,17 @@ void gfx_exit_log(void) {
     rec_check_log();
     vk_live_check_log();   // DEBUG-LIVECHECK
     if (gfx_replay_async() && r_started && !plat_xchg32(&done, 1)) replay_log(game_frames, 1);
+    // the whole run's frames on the display, generated ones included: about the multiplier times the game's presents
+    // when generation ran (the sampled "presented per frame" lines catch single presents only)
+    uint64_t shown = vk_dlssg_shown();
+    if (shown) rt_log("dlssg: the display got %llu frames, generated ones included", (unsigned long long)shown);
+}
+
+// nvn_api_obj.c, the game's thread, where a frame starts: Reflex's sleep, Streamline's with DLSS Frame Generation
+// (vk_dlssg.c) or else VK_NV_low_latency2's (vk_reflex.c); at most one of them runs.
+static void vk_be_frame_start(void) {
+    vk_dlssg_frame_start();
+    vk_reflex_frame_start();
 }
 
 // nvn_api_obj.c, the game's thread, before vk_be_present: vk_arrive.c held the frame it presents next.
@@ -506,9 +575,11 @@ void vk_be_next_present_held(int held) { next_held = held; }
 static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     vk_sync_start();
     vk_dlssg_game_present();
+    vk_reflex_game_present();
     if (!gfx_replay_async()) {
         uint64_t frame = __atomic_add_fetch(&gfx_counters.frames, 1, __ATOMIC_RELAXED);
         vk_dlssg_submitted(frame);
+        vk_reflex_submitted(frame);
         vk_texture_readback_tick(frame);   // small targets rendered a frame ago reach their storage (vk_texture.c)
         { void vk_event_lag_tick(uint64_t); vk_event_lag_tick(frame); }   // DEBUG-EVLAG
         { void vk_report_lag_tick(uint64_t); vk_report_lag_tick(frame); }   // DEBUG-RPLAG
@@ -523,7 +594,11 @@ static void vk_be_present(const tex_t *t, const int crop[4], uint64_t at_ns) {
     dr_calls[DR_FRAME]++, dr_tcalls[DR_FRAME]++;
     if (r_presents_done < r_presents_queued) {
         uint64_t p0 = perf_begin();
+        r_fb_waiting++;
+        int bk = blk_add(VK_BLK_FRAME);
         while (r_presents_done < r_presents_queued) plat_cond_wait(&rcv, &rl);
+        r_fb_waiting--;
+        blk_del(bk);
         wait_counted(DR_FRAME, p0);
     }
     r_presents_queued++;
@@ -691,11 +766,15 @@ static uint64_t vk_be_submit(const uint64_t *handles, int n) {
         plat_mutex_lock(&rl);
         int away = 0, waited = 0;
         if (r_seq_captured < it.seq) away = core_away_unlocked(), waited = 1;
+        r_hs_waiters += waited;
+        int bk = waited ? blk_add(VK_BLK_HANDSHAKE) : -1;
         while (r_seq_captured < it.seq) {
             uint64_t el = kern_now_ns() - t0;
             if (el >= HANDSHAKE_NS) break;
             plat_cond_wait_ns(&rcv, &rl, HANDSHAKE_NS - el);
         }
+        r_hs_waiters -= waited;
+        blk_del(bk);
         int timed_out = r_seq_captured < it.seq;
         if (waited) core_back_unlocked(&away);
         n_wait += (uint64_t)waited, n_timeout += (uint64_t)timed_out, ns_wait += kern_now_ns() - t0;
@@ -850,7 +929,7 @@ const GfxBackend gfx_vulkan_backend = {
     .results_seen = vk_be_results_seen,
     .present = vk_be_present,
     .present_end = vk_be_present_end,
-    .frame_start = vk_dlssg_frame_start,
+    .frame_start = vk_be_frame_start,
     .finish = vk_be_finish,
     .read_texels = vk_be_read_texels,
     .write_texels = vk_be_write_texels,
@@ -863,6 +942,7 @@ void vk_backend_shutdown(void) {
     replay_drain(DR_FINISH);
     gfx_exit_log();
     vk_present_drain();
+    vk_dlss5_close();   // NVIDIA's DLSS 5 model let go while the device exists (vk_dlss5.inc)
     vk_sync_shutdown();
     vk_mem_shutdown();
     vk_shutdown();

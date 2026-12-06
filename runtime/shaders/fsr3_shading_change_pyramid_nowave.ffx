@@ -1,0 +1,3 @@
+# AMD FSR 3.1's upscaler, pass ffx_fsr3upscaler_shading_change_pyramid_pass.glsl (tools/build_shaders.py: a FidelityFX recipe), as runtime/vk_fsr3own.c runs it
+source shaders/fsr3upscaler/ffx_fsr3upscaler_shading_change_pyramid_pass.glsl
+define FFX_SPD_NO_WAVE_OPERATIONS=1

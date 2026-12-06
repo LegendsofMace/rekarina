@@ -18,6 +18,13 @@
 typedef __uint128_t u128;
 #define SI static inline __attribute__((always_inline))
 #define SN static __attribute__((noinline))
+// Out-of-line helpers on hot paths that take vectors: the Windows x64 convention passes a 16-byte vector through memory,
+// vectorcall in XMM registers (simd_fp.h vnan2). Other targets pass them in registers already.
+#if defined(_WIN32) && defined(__x86_64__)
+#define SIMD_VCALL __attribute__((vectorcall))
+#else
+#define SIMD_VCALL
+#endif
 #define SIMD_CAT2(a, b) a##_##b
 #define SIMD_CAT(a, b) SIMD_CAT2(a, b)
 
@@ -687,6 +694,27 @@ SI void sv_fcvtn(Cpu *c, int sz, int part, int odd, int d, int n) {
 
 // TBL / TBX with len+1 table registers
 SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
+#if defined(__SSSE3__)
+    // One PSHUFB per table register: an index k picks byte k - 16 * i of register i where that is 0..15 (the
+    // unsigned min test), and an index past the whole table gives 0 (TBL) or keeps the destination's byte (TBX).
+    // Every source is read before d is written (d may be n, n + i or m). The same bytes as the loop (#else).
+    __m128i idx, r = _mm_setzero_si128(), hit = _mm_setzero_si128();
+    memcpy(&idx, &c->v[m], 16);
+    for (int i = 0; i <= len; i++) {
+        __m128i t, k = _mm_sub_epi8(idx, _mm_set1_epi8((char)(16 * i)));
+        memcpy(&t, &c->v[(n + i) & 31], 16);
+        __m128i in = _mm_cmpeq_epi8(_mm_min_epu8(k, _mm_set1_epi8(15)), k);
+        r = _mm_or_si128(r, _mm_and_si128(_mm_shuffle_epi8(t, k), in));
+        hit = _mm_or_si128(hit, in);
+    }
+    if (tbx) {
+        __m128i o;
+        memcpy(&o, &c->v[d], 16);
+        r = _mm_or_si128(r, _mm_andnot_si128(hit, o));
+    }
+    if (!Q) r = _mm_move_epi64(r);
+    memcpy(&c->v[d], &r, 16);
+#else
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, &c->v[(n + i) & 31], 16);
     u128 idx = c->v[m], o = c->v[d], r = 0;
@@ -695,6 +723,7 @@ SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
         lset(&r, 0, i, k < 16u * (len + 1) ? tab[k] : tbx ? lget(&o, 0, i) : 0);
     }
     c->v[d] = r;
+#endif
 }
 
 // ---- CRC32 / CRC32C (bytes = 1, 2, 4, 8)

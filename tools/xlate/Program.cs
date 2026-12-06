@@ -317,6 +317,11 @@ static class SwshXlate
                 }
                 foreach (var b in p.Info.CBuffers) res["cbufs"].AsArray().Add((JsonNode)new JsonObject { ["binding"] = b.Binding, ["slot"] = b.Slot });
                 foreach (var b in p.Info.SBuffers) res["sbufs"].AsArray().Add((JsonNode)new JsonObject { ["binding"] = b.Binding, ["slot"] = b.Slot, ["cb_slot"] = b.SbCbSlot, ["cb_offset"] = b.SbCbOffset, ["flags"] = (int)b.Flags });
+                // A shader that reads global memory through the memory pool table (its sbuf at cb_slot 255) says which way it was
+                // translated: 3 since patch 0048 (one lookup per wide load; 2 was 0048 with 0049, a test build only). The runtime
+                // translates a cached one without it again (runtime/gfx_shader.c gmem_rev_stale); every other shader translates as
+                // the build before the patch did, so the translator identity stays.
+                if (p.Info.SBuffers.Any(b => b.SbCbSlot == 255)) res["gmem_rev"] = 3;
                 foreach (var (list, name) in new[] { (p.Info.Textures, "textures"), (p.Info.Images, "images") })
                     foreach (var t in list) res[name].AsArray().Add((JsonNode)new JsonObject { ["binding"] = t.Binding, ["type"] = (int)t.Type, ["format"] = t.Format.ToString(), ["cbuf_slot"] = t.CbufSlot, ["handle"] = t.HandleIndex, ["array"] = t.ArrayLength, ["separate"] = t.Separate, ["flags"] = (int)t.Flags });
                 File.WriteAllText(Path.Combine(outDir, key + ".res.json"), res.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));

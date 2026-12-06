@@ -3638,6 +3638,8 @@ class RekarinaApp(App):
                     shutil.copy2(layout.shim, dest / oot.SHIM)
                 if layout.renhdrum.is_file():
                     shutil.copy2(layout.renhdrum, dest / oot.RENHDRUM)
+                if os.name != 'nt' and layout.ffx_fg.is_file():   # AMD frame generation for Linux, bundled
+                    shutil.copy2(layout.ffx_fg, dest / oot.FFX_FG)
                 result = components.install(dest, card, temp, cancel=cancelled, progress=lambda group, done, total: emit(
                     {'type': 'progress', 'step': step, 'phase': group, 'done': done, 'total': total, 'unit': 'bytes'}))
             except OSError as e:

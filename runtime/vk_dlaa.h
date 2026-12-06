@@ -40,6 +40,11 @@ int vk_dlaa_available(void);
 // The menu: 1 when NVIDIA DLSS can run on this device (NGX's answer at start, else an RTX card with the model file);
 // where it cannot, taa = dlss or unset runs AMD FSR.
 int vk_dlaa_dlss_offered(void);
+// DLSS 5 (vk_dlss5.inc): offered where NVIDIA's model file is beside the executable, NGX runs it and DLSS is the
+// upscaler; the menu's line for it (why it is not offered or stopped, or what it does), NULL for none; the exit.
+int vk_dlss5_offered(void);
+const char *vk_dlss5_note(void);
+void vk_dlss5_close(void);
 void vk_dlaa_warm(void);          // boot: the first DLSS feature, before the guest starts
 int vk_dlaa_sharpens(void);        // DLSS's picture is sharpened at the present on every frame (vk_fsr.c)
 // The upscalers' own sharpness, 0..100 (REKARINA_UPSCALER_SHARPNESS), sharpening their 3D before the HUD; -1 (auto):

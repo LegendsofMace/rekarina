@@ -1030,6 +1030,43 @@ static void voice_overlays(void) {
            now_s() - t0, raised, failed);
 }
 
+#ifdef GAME_OOT
+// Skip title screen (oot_title_skip.c, REKARINA_SKIP_TITLE): with a save, the title graph served changed so the start
+// goes from the title's setup straight to the saved-game load; romfs_open serves the game's own graph again once the
+// save is picked. A mod's own title graph is left as it is (the title shows).
+#define TITLE_GRAPH "Sequence/NormalTitle.module.ainb"
+int oot_title_skip_arm(void);
+int oot_title_graph_skip(uint8_t *b, size_t n, const char **why);
+void oot_title_skip_served(int ok, const char *why);
+int oot_title_skip_serving(void);
+static uint64_t title_graph_row = UINT64_MAX;   // the graph's index row while its changed copy is an overlay
+static void title_skip_overlay(void) {
+    const char *oot_bench_value(void);   // oot_warp.c
+    const char *bench = oot_bench_value();   // the benchmark (oot_warp.c) skips it too
+    if (!(cfg_bool("REKARINA_SKIP_TITLE") || (bench && *bench)) || oot_title_skip_arm() < 0) return;
+    static const char keeps[] = "the title screen shows";
+    Overlay *base;
+    size_t n = 0;
+    uint8_t *in = read_served(TITLE_GRAPH, &base, &n, keeps);
+    const char *why = "the title graph could not be read";
+    int r = in && !base ? oot_title_graph_skip(in, n, &why) : 0;
+    if (base) why = "a mod replaces the title graph";
+    if (!r) {
+        free(in);
+        oot_title_skip_served(0, why);
+        return;
+    }
+    if (!serve_generated(TITLE_GRAPH, NULL, in, n, "skip-title", "the title goes straight to the saved-game load", keeps)) {
+        oot_title_skip_served(0, "the changed title graph could not be written");
+        return;
+    }
+    title_graph_row = lower(TITLE_GRAPH);
+    oot_title_skip_served(1, NULL);
+    rt_log("skip title: the title graph %s goes from its setup straight to the saved-game load (%zu bytes)",
+           r == 2 ? "already" : "now", n);
+}
+#endif
+
 // A mod's Bootup pack with the port's scene scale (scene_pack.c): served from <profile>/mods/ in place of the mod's
 // own, which overlay_contest let win over the port's. The port's own pack, or none, is left as it is.
 #define BOOTUP "Pack/Bootup.Nin_Ounce_NVN2.pack.zs"
@@ -2591,6 +2628,7 @@ static void overlay_init(void) {
     scene_overlay();
     voice_overlays();
     common_ui_overlay();
+    title_skip_overlay();
 #endif
     // A mod's resource size table is merged with the game's and the port's (restbl_overlay), for both games: served
     // as it came, a mod's table built from the game's own gave the port's larger button font (romfs-patches
@@ -2831,6 +2869,73 @@ uint32_t romfs_mount(const char *name) {
     return 0;
 }
 
+#ifdef GAME_OOT
+// Three textures an incomplete dump damages (about 23.3 GB against a complete 23.8 GB; found by the Longshot project,
+// its game_core fixes damaged_files): each starts with zeros, not a zstd frame. The game fails every model that uses one
+// and asks for it again and again: a floor of the field's preload never finishes, and its 10.8 MiB model is decoded
+// about 15 times a second near the forest or the Market (1.3 cores of a handheld). Such a file is served as a whole
+// texture of its kind, as that project does; a good one stays as it is, and nothing of the player's files is written.
+// The names are kept with every letter moved 13 places, as oot_warp.c keeps the map names. Decided once per file.
+static const char *const damaged_rot[3][2] = {
+    {"Grk/PzaGrk_Znc_Fbvy_SnvelSbhagnva_Sybbe_Q_Aez.oagk.mf", "Grk/PzaGrk_Znc_Fnaq_SnvelSbhagnva_Fnaq_N_Aez.oagk.mf"},
+    {"Grk/Ebpx_JngreGrzcyr_Tngr_Z_01_Aez.oagk.mf", "Grk/Ebpx_JngreGrzcyr_Tngr_C_01_Aez.oagk.mf"},
+    {"Grk/EOnxr_Fprar_TnabaFgntr_T_2_1_q0_g0.oagk.mf", "Grk/EOnxr_Fprar_TnabaFgntr_T_2_2_q0_g0.oagk.mf"},
+};
+
+static void unrot(char *d, const char *s, size_t n) {
+    size_t k = 0;
+    for (; s[k] && k + 1 < n; k++) {
+        char c = s[k];
+        d[k] = c >= 'a' && c <= 'z' ? (char)('a' + (c - 'a' + 13) % 26) : c >= 'A' && c <= 'Z' ? (char)('A' + (c - 'A' + 13) % 26) : c;
+    }
+    d[k] = 0;
+}
+
+// A zstd frame or a skippable frame (28 b5 2f fd, 5? 2a 4d 18).
+static int zstd_head(const uint8_t h[4]) {
+    return (h[0] == 0x28 && h[1] == 0xb5 && h[2] == 0x2f && h[3] == 0xfd) ||
+           ((h[0] & 0xf0) == 0x50 && h[1] == 0x2a && h[2] == 0x4d && h[3] == 0x18);
+}
+
+// File i (at the relative path p) or, when it is one of the three and its start is not zstd data, its stand-in's.
+static uint64_t damaged_stand_in(const char *p, uint64_t i) {
+    static char names[3][2][96];
+    static int8_t state[3];   // 0 not looked at, 1 whole, 2 served from the stand-in
+    static int ready;
+    if (i == UINT64_MAX || !ends_with(p, ".bntx.zs")) return i;
+    if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
+        static PlatMutex m = PLAT_MUTEX_INIT;
+        plat_mutex_lock(&m);
+        if (!ready) {
+            for (int k = 0; k < 3; k++)
+                for (int s = 0; s < 2; s++) unrot(names[k][s], damaged_rot[k][s], sizeof names[k][s]);
+            __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&m);
+    }
+    for (int k = 0; k < 3; k++) {
+        if (!ends_with(p, names[k][0])) continue;
+        int st = __atomic_load_n(&state[k], __ATOMIC_ACQUIRE);
+        if (!st) {
+            uint8_t h[4] = {0};
+            Entry e = entry(i);
+            uint64_t si = file_index(names[k][1]);
+            st = game_read(i, e, h, 4) && !zstd_head(h) && si != UINT64_MAX ? 2 : 1;
+            __atomic_store_n(&state[k], (int8_t)st, __ATOMIC_RELEASE);
+            if (st == 2)
+                rt_log("romfs: %s does not start as zstd data (%02x %02x %02x %02x; an incomplete dump): served as %s",
+                       names[k][0], h[0], h[1], h[2], h[3], names[k][1]);
+        }
+        if (st == 2) {
+            uint64_t si = file_index(names[k][1]);
+            return si != UINT64_MAX ? si : i;
+        }
+        return i;
+    }
+    return i;
+}
+#endif
+
 uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     fs_trace("rom", path);
     prep_map_open(path);   // the in-play build ledger names the map (prep.c)
@@ -2839,6 +2944,9 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     const char *p = romfs_path_relative(mount_of(path), path, rel, sizeof rel);
     if (!p) return FS_R_PATH_NOT_FOUND;
     uint64_t i = file_index(p);
+#ifdef GAME_OOT
+    i = damaged_stand_in(p, i);
+#endif
     char vbuf[4096];   // a voice file in the voice language's place (voice_lang.c), when that language has it
     const char *v = voice_lang_path(p, vbuf, sizeof vbuf);
     uint64_t vi = v ? file_index(v) : UINT64_MAX;
@@ -2850,6 +2958,9 @@ uint32_t romfs_open(uint64_t *out, const char *path, int mode) {
     }
     if (i == UINT64_MAX) return FS_R_PATH_NOT_FOUND;
     uint32_t ov = overlay_slot(i);
+#ifdef GAME_OOT
+    if (ov && i == title_graph_row && !oot_title_skip_serving()) ov = 0;   // the save picked: the game's own title graph
+#endif
     PlatFile *f = NULL;
     if (ov) {
         const Overlay *o = &overlays[ov - 1];

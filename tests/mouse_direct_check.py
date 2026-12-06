@@ -218,7 +218,7 @@ void ikb_cursor_update(void) { abort(); }
 void ikb_menu_closed(void) { abort(); }
 int cfg_bool(const char *key) { (void)key; abort(); }
 int input_menu_gate(int *h,int open,uint64_t *b,int32_t s[4]) { (void)h;(void)open;(void)b;(void)s;abort(); }
-int input_overlay_gate(int *h,uint64_t *b) { (void)h;(void)b;abort(); }
+int input_overlay_gate(int *h,uint64_t *b,uint64_t p) { (void)h;(void)b;(void)p;abort(); }
 int menu_is_open(void) { abort(); }
 void menu_toggle(void) { abort(); }
 void menu_perf_cycle(void) { abort(); }

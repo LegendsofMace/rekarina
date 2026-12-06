@@ -57,6 +57,9 @@ int ach_event_pop(AchEvent *out);       // 1 and the oldest unlock not shown yet
 int ach_event_count(void);              // unlocks waiting for their toast
 enum { ACH_ICON_SUMMARY, ACH_ICON_HALL };
 const char *ach_icon(int which);        // the item icon of the summary row or of the hall
+// Every foe's name and caption in the game's language, one per line, for the menu's font atlas; NULL until the RomFS is
+// up, and for a language whose letters the menu font's base ranges cover.
+const char *ach_foe_words(void);
 void ach_sound(const AchEvent *e);      // its toast's sound (the game's own), when the setting is on
 
 // The probe (--probe-achievements): the hash, the save reader and the store on made-up data; no game files.

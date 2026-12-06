@@ -202,6 +202,19 @@ int plat_process_affinity(uint64_t mask) {
     return ok;
 }
 
+// DEBUG-STALLWATCH: not on Linux (win32.c plat_cpu_cycles)
+int plat_cpu_cycles(uint64_t *idle, uint64_t *proc, uint64_t *tsc, int *ncpu) {
+    *idle = *proc = *tsc = 0;
+    *ncpu = 0;
+    return 0;
+}
+
+// DEBUG-CPUWATCH: not on Linux (win32.c plat_cpu_dpc)
+int plat_cpu_dpc(uint64_t *dpc, uint64_t *intr, int max) {
+    (void)dpc, (void)intr, (void)max;
+    return 0;
+}
+
 // The first field of /proc/self/task/<tid>/schedstat is the time the thread has run, in ns.
 uint64_t plat_thread_cpu_ns(uint32_t tid) {
     char path[64];
@@ -441,6 +454,76 @@ uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask) {
     return prev;
 }
 
+// The level 3 caches from sysfs (/sys/devices/system/cpu/cpuN/cache/indexK: level, size such as "98304K",
+// shared_cpu_list such as "0-7,16-23"), for the first 64 logical processors.
+static uint64_t cpu_list_mask(const char *s) {
+    uint64_t m = 0;
+    while (*s) {
+        char *end;
+        long a = strtol(s, &end, 10), b = a;
+        if (end == s) break;
+        if (*end == '-') b = strtol(end + 1, &end, 10);
+        for (long i = a; i <= b && i < 64; i++)
+            if (i >= 0) m |= 1ull << i;
+        s = *end == ',' ? end + 1 : end;
+        if (*s == '\n') break;
+    }
+    return m;
+}
+
+uint64_t plat_cpu_cache_cores(void) {
+    static volatile int known;
+    static uint64_t mask;
+    if (__atomic_load_n(&known, __ATOMIC_ACQUIRE)) return mask;
+    cpu_set_t aff;
+    uint64_t proc = 0, m = 0;
+    if (!sched_getaffinity(0, sizeof aff, &aff))
+        for (int i = 0; i < 64; i++)
+            if (CPU_ISSET(i, &aff)) proc |= 1ull << i;
+    unsigned long long big = 0, small = ~0ull;
+    for (int cpu = 0; cpu < 64; cpu++)
+        for (int k = 0; k < 8; k++) {
+            char p[128], v[256];
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cache/index%d/level", cpu, k);
+            FILE *f = fopen(p, "r");
+            if (!f) break;
+            int level = fgets(v, sizeof v, f) ? atoi(v) : 0;
+            fclose(f);
+            if (level != 3) continue;
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cache/index%d/size", cpu, k);
+            unsigned long long sz = 0;
+            if ((f = fopen(p, "r"))) {
+                if (fgets(v, sizeof v, f)) {
+                    char *e;
+                    sz = strtoull(v, &e, 10);
+                    if (*e == 'K') sz <<= 10;
+                    else if (*e == 'M') sz <<= 20;
+                }
+                fclose(f);
+            }
+            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cache/index%d/shared_cpu_list", cpu, k);
+            uint64_t share = 0;
+            if ((f = fopen(p, "r"))) {
+                if (fgets(v, sizeof v, f)) share = cpu_list_mask(v);
+                fclose(f);
+            }
+            if (!sz || !share) continue;
+            if (sz < small) small = sz;
+            if (sz > big) big = sz, m = share & proc;
+        }
+    if (!(small != ~0ull && big * 2 >= small * 5 && __builtin_popcountll(m) >= 8)) m = 0;
+    const char *fake = getenv("REKARINA_CACHE_CORES_FAKE");   // DEBUG-CACHEFAKE (as win32.c)
+    if (fake && *fake) m = strtoull(fake, NULL, 0) & proc;
+    mask = m;
+    __atomic_store_n(&known, 1, __ATOMIC_RELEASE);
+    return mask;
+}
+
+int plat_thread_cache_cores(void) {
+    uint64_t m = plat_cpu_cache_cores();
+    return m && plat_thread_affinity(NULL, m) ? 1 : 0;
+}
+
 uint64_t plat_thread_cycles(void) { return 0; }   // the sections' off-CPU split is Windows only
 int plat_heap_check(uint64_t *at, uint64_t *n) { *at = 0, *n = 0; return 1; }   // DEBUG-HEAPCHECK: not checked here
 
@@ -544,9 +627,57 @@ uint64_t plat_counter_hz(void) { return 1000000000u; }
 // inherit it from the thread that creates them.
 void plat_timer_1ms(void) { prctl(PR_SET_TIMERSLACK, 1000ul, 0, 0, 0); }
 int plat_power_full(void) { return 0; }
-int plat_ws_floor(uint64_t mb, unsigned long *err) { (void)mb, *err = 0; return 0; }   // Linux has no such control
+int plat_ws_floor(uint64_t mb, int hard, unsigned long *err) { (void)mb, (void)hard, *err = 0; return 0; }   // Linux has no such control
 int plat_mem_resident(const uint64_t *pages, uint32_t n, uint8_t *out) { (void)pages, (void)n, (void)out; return 0; }
 int plat_mem_trim(uint64_t addr, uint64_t n) { (void)addr, (void)n; return 0; }
+
+// The executable's mappings that are not writable (its code and constants), found once in /proc/self/maps by the file's
+// inode and path; then each pass asks mincore which of their pages the page cache holds, 2 MiB at a time, and reads a
+// byte of each such page. Pages the cache let go are left to the game's own faults, so the pass reads nothing from the
+// disk except a page dropped between the look and the read. The mappings stay for the process's life, so the reads
+// cannot fault on an unmapped page; maps is read once because reading it takes the address space lock the game's
+// memory calls need.
+int plat_code_touch(uint64_t *kept, uint64_t *mapped) {
+    enum { CHUNK = 2 << 20, MAXR = 64 };
+    static struct { uint64_t lo, hi; } r[MAXR];
+    static int nr = -1;
+    static long page;
+    static unsigned char *vec;
+    *kept = *mapped = 0;
+    if (nr < 0) {
+        nr = 0;
+        char exe[PATH_MAX];
+        struct stat st;
+        ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+        page = sysconf(_SC_PAGESIZE);
+        if (n <= 0 || page <= 0 || stat("/proc/self/exe", &st)) return 0;
+        exe[n] = 0;
+        vec = malloc((size_t)(CHUNK + page - 1) / (size_t)page);
+        FILE *f = vec ? fopen("/proc/self/maps", "re") : NULL;
+        if (!f) return 0;
+        char line[PATH_MAX + 256];
+        while (nr < MAXR && fgets(line, sizeof line, f)) {
+            unsigned long long lo, hi, off, ino;
+            unsigned maj, mnr;
+            char perm[8];
+            if (sscanf(line, "%llx-%llx %7s %llx %x:%x %llu", &lo, &hi, perm, &off, &maj, &mnr, &ino) == 7 &&
+                hi > lo && ino == (unsigned long long)st.st_ino && perm[0] == 'r' && perm[1] != 'w' && strstr(line, exe))
+                r[nr].lo = lo, r[nr].hi = hi, nr++;
+        }
+        fclose(f);
+    }
+    if (!nr) return 0;
+    for (int i = 0; i < nr; i++) {
+        *mapped += r[i].hi - r[i].lo;
+        for (uint64_t at = r[i].lo; at < r[i].hi; at += CHUNK) {
+            uint64_t len = r[i].hi - at < CHUNK ? r[i].hi - at : CHUNK, n = (len + (uint64_t)page - 1) / (uint64_t)page;
+            if (mincore((void *)(uintptr_t)at, len, vec)) continue;
+            for (uint64_t k = 0; k < n; k++)
+                if (vec[k] & 1) (void)*(volatile const unsigned char *)(uintptr_t)(at + k * (uint64_t)page), ++*kept;
+        }
+    }
+    return 1;
+}
 
 // clock_nanosleep wakes within the timer slack (50 us by default) of its deadline; the last PLAT_SPIN_NS are spent
 // yielding so the deadline is met closely, as on Windows.
@@ -690,6 +821,19 @@ void plat_cond_broadcast(PlatCond *c) {
     futex(cv(c), FUTEX_WAKE, INT_MAX, NULL);
 }
 
+int plat_addr_wait(uint32_t *w, uint32_t expect, uint64_t timeout_ns) {
+    struct timespec ts = {(time_t)(timeout_ns / 1000000000u), (long)(timeout_ns % 1000000000u)};
+    futex(w, FUTEX_WAIT, expect, &ts);
+    return 1;
+}
+
+void plat_addr_wake_all(uint32_t *w) { futex(w, FUTEX_WAKE, INT_MAX, NULL); }
+
+int plat_hook_import(const char *module, const char *dll, const char *fn, void *hook, void **orig) {
+    (void)module, (void)dll, (void)fn, (void)hook, (void)orig;
+    return 0;
+}
+
 // ---- files
 
 int plat_file_exists(const char *path) {
@@ -700,6 +844,21 @@ int plat_file_exists(const char *path) {
 int plat_dir_exists(const char *path) {
     struct stat st;
     return !stat(path, &st) && S_ISDIR(st.st_mode);
+}
+
+int plat_dir_each(const char *dir, int (*fn)(const char *name, int is_dir, void *ctx), void *ctx) {
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    int n = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[PLAT_PATH_MAX * 2];
+        if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
+        n++;
+        if (fn(e->d_name, plat_dir_exists(p), ctx)) break;
+    }
+    closedir(d);
+    return n;
 }
 
 int plat_full_path(const char *path, char *out, size_t cap) {
@@ -1964,6 +2123,7 @@ int plat_os_version(char *out, size_t cap) {
 int plat_is_wine(void) { return 0; }
 
 int plat_gpu_scheduling(void) { return -1; }   // a Windows setting
+const char *plat_gpu_scheduling_words(void) { return ""; }
 
 int plat_machine_name(char *out, size_t cap) {
     FILE *f = fopen("/sys/class/dmi/id/product_name", "r");

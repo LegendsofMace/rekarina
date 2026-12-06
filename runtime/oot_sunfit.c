@@ -44,6 +44,18 @@
 // drawbridge against the game's 42.7), so there the game's fit stays, as Longshot decided too.
 // REKARINA_SUN_STEADY (a test switch): 0 the game's fit at every size, 1 the steady cascade 0 at every size.
 //
+// With the steady cascade 0, the cascades' splits move out (sun_splits, before the fit of all cascades reads them):
+// cascade 0 ends at 15 m instead of the game's 10.8 in the field (12 m on a 32:9 picture, between them along its
+// shape) and cascade 1 at 45 m instead of 33.3. Cascades 1 and 2 bend with the view and are refitted every frame, so a
+// shadow in them changes shape as the camera turns (two players' reports from the field, RX 9070 XT and RX 7600 XT,
+// 2026-11-30 and 12-03): more of the near ground is now in the steady cascade, and cascade 2's slice is shorter, so its
+// texels are finer in the middle distance. The longer slice costs cascade 0 about a quarter of its texels a metre,
+// which at 3072 still leaves it as sharp as the game's own fit at 1600 (about 42 texels a metre at the field's
+// drawbridge), so the move comes with the steady fit only. Where the splits sit
+// and that the far cascades flickered less with them is from the Longshot project (game/mods/shadows, splits.rs,
+// GPL-3.0; read for behaviour). REKARINA_SUN_SPLITS (a test switch): 0 the game's splits, <c0>,<c1> those ends in
+// metres (with the steady fit or not).
+//
 // REKARINA_SUNFIT_DUMP=<file>[:<cascades>] (a test switch, oot_sunfit_probe): a record per pad read: "SFIT", the frame
 // (u64), the view (u64), the map's size (u32), the cascade count dumped (u32), then each cascade's 0x628 bytes from
 // [view+0x390] on (default 4).
@@ -81,6 +93,11 @@
 #define C_WARP 0x188u
 #define C_VIEW 0x2e8u
 #define C_PROJ 0x318u
+#define VIEW_COUNT 0x250u      // the cascades asked for (the fit takes at least 1 and at most VIEW_HELD)
+#define VIEW_HELD 0x388u       // the cascades the view has
+#define VIEW_SPLITS 0x330u     // -> floats: the near plane, the splits, the far plane
+#define VIEW_OVERLAPS 0x378u   // -> floats: each cascade's overlap with the next
+#define SPLIT_MAX 4
 
 #define GAME_SIZE 1600u     // the game's map at the quality level it runs
 #define STEADY_FROM 3072u   // the steady cascade 0 from this size on (unless REKARINA_SUN_STEADY says otherwise)
@@ -145,6 +162,7 @@ void oot_sunfit_probe(uint64_t base) {
 #define HOST_SUN_SIZE (RT_PATCH_PAGE + 0xd80)
 #define HOST_SUN_BASIS (RT_PATCH_PAGE + 0xd90)
 #define HOST_SUN_BOX (RT_PATCH_PAGE + 0xda0)
+#define HOST_SUN_SPLITS (RT_PATCH_PAGE + 0xce0)
 
 // ---- Shadow resolution: the size the row asks for (0: the game's), read again when the settings' version moves.
 double vk_mem_card_gib(void);   // vk_memory.c: the card's own video memory, 0 on an integrated GPU, -1 before the device
@@ -378,10 +396,109 @@ static void sun_box(Cpu *c) {
     plat_mutex_unlock(&fit_lock);
 }
 
+// ---- the splits (header): where cascades 0 and 1 end, the game's own values kept apart from the ones written here, as
+// the game may copy them in every frame or once at the area's load. Under fit_lock.
+static struct {
+    int mode;                        // -2 unread; -1 with the steady fit; 0 never; 1 always (REKARINA_SUN_SPLITS)
+    double end[2];                   // REKARINA_SUN_SPLITS's ends (mode 1)
+    float game[SPLIT_MAX + 1];       // the game's values last seen
+    float put[SPLIT_MAX + 1];        // the values written here
+    unsigned put_mask;               // which of put hold a value written
+    uint64_t array;                  // the array written to
+    int refused;                     // the moved splits did not make ordered slices here (logged once an area)
+    double said[2];                  // the ends last logged
+} SP = {.mode = -2};
+
+// Where cascades 0 and 1 should end, in metres; 0 for the game's.
+static void split_ends(uint32_t size, double end[2]) {
+    end[0] = end[1] = 0;
+    if (SP.mode == -2) {
+        const char *e = cfg_env("REKARINA_SUN_SPLITS");
+        SP.mode = -1;
+        if (e && *e) {
+            double a = 0, b = 0;
+            if (!strcmp(e, "0")) SP.mode = 0;
+            else if (sscanf(e, "%lf,%lf", &a, &b) == 2 && a >= 1 && b > a && b <= 1000) SP.mode = 1, SP.end[0] = a, SP.end[1] = b;
+            else rt_log("sunfit: REKARINA_SUN_SPLITS=%s is not 0 or <cascade 0's end>,<cascade 1's end> in metres: the default", e);
+        }
+    }
+    if (SP.mode == 0) return;
+    if (SP.mode == 1) {
+        end[0] = SP.end[0], end[1] = SP.end[1];
+        return;
+    }
+    if (!(steady_mode == 1 || (steady_mode < 0 && size >= STEADY_FROM))) return;
+    unsigned w = 0, h = 0;
+    wide_picture(&w, &h);
+    double a = w && h ? (double)w / h : 16.0 / 9.0, lo = 16.0 / 9.0, hi = 32.0 / 9.0;
+    double t = a <= lo ? 0 : a >= hi ? 1 : (a - lo) / (hi - lo);
+    end[0] = 15.0 - 3.0 * t;   // a wider picture's slice is wider too: a shorter one keeps cascade 0's texels
+    end[1] = 45.0;
+}
+
+// At the fit of all cascades, before it reads the splits (x19 the view): the sun's view only.
+static void sun_splits(Cpu *c) {
+    const RtLoaded *m = ldr_module(0);
+    uint32_t size = 0;
+    uint64_t view = m ? sun_view(m->base, &size) : 0;
+    if (!view || view != c->x[19]) return;
+    sun_wanted();   // steady_mode read
+    int32_t asked = 0, held = 0;
+    if (!plat_mem_read(view + VIEW_COUNT, &asked, 4) || !plat_mem_read(view + VIEW_HELD, &held, 4)) return;
+    int n = asked < 1 ? 1 : asked;
+    if (n > held) n = held;
+    uint64_t sa = g64(view + VIEW_SPLITS), oa = g64(view + VIEW_OVERLAPS);
+    if (n < 2 || n > SPLIT_MAX || !sa || !oa) return;
+    float s[SPLIT_MAX + 1], o[SPLIT_MAX];
+    if (!plat_mem_read(sa, s, 4u * (unsigned)(n + 1)) || !plat_mem_read(oa, o, 4u * (unsigned)n)) return;
+    plat_mutex_lock(&fit_lock);
+    if (sa != SP.array) SP.array = sa, SP.put_mask = 0, SP.refused = 0;
+    for (int k = 0; k <= n; k++)
+        if (!(SP.put_mask >> k & 1) || s[k] != SP.put[k]) SP.game[k] = s[k], SP.put_mask &= ~(1u << k);   // the game's, new
+    double end[2];
+    split_ends(size, end);
+    float want[SPLIT_MAX + 1];
+    memcpy(want, SP.game, sizeof want);
+    for (int j = 0; j < 2; j++)   // cascade j runs to split j+1 plus its overlap
+        if (j + 1 < n && end[j] > 0) want[j + 1] = (float)(end[j] - o[j]);
+    // each slice: cascade 0 from the near plane, cascade k from split k less its overlap, to split k+1 plus its overlap
+    // (the last to the far plane); each must be longer and lie further than the one before, overlapping it
+    int ok = 1;
+    double plo = 0, phi = 0;
+    for (int k = 0; k < n && ok; k++) {
+        double lo = k ? want[k] - o[k] : want[0], hi = k == n - 1 ? want[n] : want[k + 1] + o[k];
+        if (!(lo < hi) || (k && !(lo > plo && hi > phi && lo < phi + 1e-3))) ok = 0;
+        plo = lo, phi = hi;
+    }
+    if (!ok) {
+        if (!SP.refused++)
+            rt_log("sunfit: the moved cascade splits would leave a slice empty or out of order here (far plane %.1f m, "
+                   "overlap %.2f m): the game's", SP.game[n], o[0]);
+        memcpy(want, SP.game, sizeof want);
+    }
+    for (int k = 1; k < n; k++) {
+        if (want[k] == s[k]) continue;
+        wrf(sa + 4u * (unsigned)k, want[k]);
+        if (want[k] != SP.game[k]) SP.put[k] = want[k], SP.put_mask |= 1u << k;
+        else SP.put_mask &= ~(1u << k);
+    }
+    if (ok && (end[0] != SP.said[0] || end[1] != SP.said[1])) {
+        SP.said[0] = end[0], SP.said[1] = end[1];
+        if (end[0] > 0 || end[1] > 0)
+            rt_log("sunfit: cascade 0 ends at %.2f m, cascade 1 at %.2f m (the game's %.2f and %.2f here)%s",
+                   end[0] > 0 ? end[0] : SP.game[1] + o[0], end[1] > 0 ? end[1] : SP.game[2] + o[1], SP.game[1] + o[0],
+                   SP.game[2] + o[1], SP.mode == 1 ? " (REKARINA_SUN_SPLITS)" : "");
+        else
+            rt_log("sunfit: the cascades' splits are the game's");
+    }
+    plat_mutex_unlock(&fit_lock);
+}
+
 __attribute__((constructor)) static void oot_sunfit_register(void) {
     rt_register_host(HOST_SUN_SIZE, sun_size);
     rt_register_host(HOST_SUN_BASIS, sun_basis);
     rt_register_host(HOST_SUN_BOX, sun_box);
+    rt_register_host(HOST_SUN_SPLITS, sun_splits);
 }
 #else
 uint32_t oot_sun_shadow_size(void) { return 0; }   // the generated C of another game version: no sunfit set

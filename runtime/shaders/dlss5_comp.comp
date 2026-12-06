@@ -1,0 +1,101 @@
+#version 450
+// DLSS 5's answer laid over DLSS's picture, in place (vk_dlss5.inc dlss5_run). The model worked on the encoded copy
+// (dlss5_inputs.comp: the square root of the light, held under 1 by its brightest channel) at its own size; here both
+// copies are decoded back to that compressed light, the picture moves toward the model's by the detail strength, the
+// change in brightness stays within the highlight guard both ways, and the colour strength blends from the picture's
+// own hue at the model's brightness to the model's colour (above 1, more chroma in OkLab). The difference to the copy
+// the model saw is then scaled back to the picture's own light and added to it, so an unchanged answer leaves the
+// picture exactly as it was and bright highlights never pass through the model's 0..1 range.
+// The way of composing follows the DLSS 5 path of the Longshot recompiler (gpu/vk/shaders/dlss_nr_composite.comp), which
+// follows the OptiScaler DLSS-NR fork and RenoDX's DLSS 5 addon; the OkLab matrices are Bjorn Ottosson's published ones.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D proxy;      // the copy the model saw, model size
+layout(binding = 1) uniform sampler2D neural;     // the model's answer, model size
+layout(binding = 2, rgba16f) uniform image2D picture;   // DLSS's output, output size: read and written per pixel
+layout(push_constant) uniform P {
+    ivec2 size;        // the picture's
+    ivec2 model;       // the model's
+    float detail, color, guard;
+    int debug;         // 1 the copy the model saw, 2 its raw answer, 3 the change x20 as a heat map
+} pc;
+
+const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+
+vec4 bilinear(sampler2D t, vec2 uv) {   // at the model's size, clamped at its edges
+    vec2 q = uv * vec2(pc.model) - 0.5;
+    ivec2 b = ivec2(floor(q)), hi = pc.model - 1;
+    vec2 f = fract(q);
+    vec4 a00 = texelFetch(t, clamp(b, ivec2(0), hi), 0), a10 = texelFetch(t, clamp(b + ivec2(1, 0), ivec2(0), hi), 0);
+    vec4 a01 = texelFetch(t, clamp(b + ivec2(0, 1), ivec2(0), hi), 0), a11 = texelFetch(t, clamp(b + ivec2(1, 1), ivec2(0), hi), 0);
+    return mix(mix(a00, a10, f.x), mix(a01, a11, f.x), f.y);
+}
+
+vec3 cbrt3(vec3 v) { return sign(v) * pow(abs(v), vec3(1.0 / 3.0)); }
+vec3 oklab(vec3 c) {
+    mat3 m1 = mat3(0.4122214708, 0.2119034982, 0.0883024619, 0.5363325363, 0.6806995451, 0.2817188376,
+                   0.0514459929, 0.1073969566, 0.6299787005);
+    mat3 m2 = mat3(0.2104542553, 1.9779984951, 0.0259040371, 0.7936177850, -2.4285922050, 0.7827717662,
+                   -0.0040720468, 0.4505937099, -0.8086757660);
+    return m2 * cbrt3(m1 * c);
+}
+vec3 linear_from_oklab(vec3 lab) {
+    mat3 m1 = mat3(1.0, 1.0, 1.0, 0.3963377774, -0.1055613458, -0.0894841775, 0.2158037573, -0.0638541728,
+                   -1.2914855480);
+    mat3 m2 = mat3(4.0767416621, -1.2684380046, -0.0041960863, -3.3077115913, 2.6097574011, -0.7034186147,
+                   0.2309699292, -0.3413193965, 1.7076147010);
+    vec3 lms = m1 * lab;
+    return m2 * (lms * lms * lms);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.size))) return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(pc.size);
+    bool same = all(equal(pc.size, pc.model));
+    vec4 a = same ? texelFetch(proxy, p, 0) : bilinear(proxy, uv);
+    vec4 b = same ? texelFetch(neural, p, 0) : bilinear(neural, uv);
+    vec4 src = imageLoad(picture, p);
+    vec3 h = max(src.rgb, vec3(0.0));
+    float scale = 1.0 + max(h.r, max(h.g, h.b));   // the encoding's own (dlss5_inputs.comp encode)
+    if (pc.debug == 1 || pc.debug == 2) {   // what the model saw or answered, in light the post passes take as it is
+        vec3 e = max((pc.debug == 1 ? a : b).rgb, vec3(0.0));
+        imageStore(picture, p, vec4(e * e, src.a));
+        return;
+    }
+    vec3 al = max(a.rgb, vec3(0.0)), bl = max(b.rgb, vec3(0.0));
+    al *= al, bl *= bl;
+    if (pc.debug == 3) {
+        float d = clamp(dot(abs(bl - al), Y) * 20.0, 0.0, 1.0);
+        imageStore(picture, p, vec4(clamp(vec3(3.0 * d, 3.0 * d - 1.0, 3.0 * d - 2.0), 0.0, 1.0), src.a));
+        return;
+    }
+    vec3 c = al;
+    if (dot(bl, Y) > 1e-5) {   // (an empty answer, the model's for an input it could not take: the picture as it was)
+        float detail = max(pc.detail, 0.0);
+        vec3 up = mix(al, bl, min(detail, 1.0));
+        // the change in brightness as a ratio, with the same small floor on both sides so dark pixels ease to 1; a
+        // detail strength above 1 raises it to a power (an unchanged pixel stays so), the guard bounds it both ways
+        const float fl = 1.0 / 512.0;
+        float ya = dot(al, Y), ratio = (dot(up, Y) + fl) / (ya + fl);
+        float lifted = pow(max(ratio, 1e-6), 1.0 + max(detail - 1.0, 0.0));
+        float g = max(pc.guard, 1.0);
+        float bounded = clamp(lifted, 1.0 / g, g);
+        up *= bounded / max(ratio, 1e-6);
+        c = mix(al * bounded, up, clamp(pc.color, 0.0, 1.0));
+        // more chroma above colour strength 1, only as far as the picture takes the model's (none at detail 0)
+        float boost = detail >= 1.0 ? pc.color : 1.0 + max(pc.color - 1.0, 0.0) * detail;
+        if (boost > 1.0) c = linear_from_oklab(vec3(1.0, boost, boost) * oklab(max(c, vec3(0.0))));
+        float yc = dot(c, Y);   // out-of-range channels pulled toward grey at the same brightness, not clipped
+        if (yc >= 0.0 && yc <= 1.0) {
+            vec3 ch = c - vec3(yc);
+            float k = 1.0;
+            for (int i = 0; i < 3; i++) {
+                if (ch[i] > 0.0) k = min(k, (1.0 - yc) / ch[i]);
+                if (ch[i] < 0.0) k = min(k, -yc / ch[i]);
+            }
+            c = vec3(yc) + max(k, 0.0) * ch;
+        }
+    }
+    // the edit, in the encoding's compressed light, back in the picture's own light; nothing changed: h exactly
+    imageStore(picture, p, vec4(clamp(h + (c - al) * scale, vec3(0.0), vec3(65504.0)), src.a));
+}

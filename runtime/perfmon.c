@@ -26,6 +26,8 @@
 #include "platform/platform.h"
 #include "sysinfo.h"
 
+int vk_mem_vram(uint64_t *used, uint64_t *budget, int *exact);   // vk_memory.c (perf.c has a weak one)
+
 static PlatMutex g_lock = PLAT_MUTEX_INIT;   // everything below
 static PerfStats g_stats;                    // the machine numbers the sampler wrote; the rest is made per snapshot
 
@@ -317,6 +319,7 @@ static void machine_clear(PerfStats *s) {
     s->cpu_total_pct = s->cpu_game_pct = s->cpu_temp_c = -1;
     s->ram_used_mb = s->ram_total_mb = s->ram_game_mb = -1;
     s->gpu_pct = s->gpu_temp_c = s->gpu_power_w = s->gpu_clock_mhz = s->vram_used_mb = s->vram_total_mb = -1;
+    s->vram_game_mb = -1;
 }
 
 static void machine_copy(PerfStats *d, const PerfStats *s) {
@@ -326,6 +329,7 @@ static void machine_copy(PerfStats *d, const PerfStats *s) {
     d->ram_used_mb = s->ram_used_mb, d->ram_total_mb = s->ram_total_mb, d->ram_game_mb = s->ram_game_mb;
     d->gpu_pct = s->gpu_pct, d->gpu_temp_c = s->gpu_temp_c, d->gpu_power_w = s->gpu_power_w;
     d->gpu_clock_mhz = s->gpu_clock_mhz, d->vram_used_mb = s->vram_used_mb, d->vram_total_mb = s->vram_total_mb;
+    d->vram_game_mb = s->vram_game_mb;
 }
 
 // ---- the machine numbers that took the computer down
@@ -443,6 +447,11 @@ static void sampler(void *arg) {
         s.vram_total_mb = vram_total;
         nvml_sample(&s);
         adl_sample(&s);
+        {   // the game's own video memory: what the driver counts for this process (vk_memory.c; perf.c's weak one says 0)
+            uint64_t used, budget;
+            int exact;
+            if (vk_mem_vram(&used, &budget, &exact) && exact) s.vram_game_mb = (float)(used >> 20);
+        }
         plat_mutex_lock(&g_lock);
         machine_copy(&g_stats, &s);
         if (g_smp.want) plat_cond_wait_ns(&g_smp.cv, &g_lock, 500000000ull);

@@ -74,6 +74,8 @@ struct RtThread {
     uint64_t waddr, wkey;
     uint32_t wtag, wres;
     uint64_t wseq;             // registration order: equal priority wakes first come first
+    uint64_t sigw[32];         // the last 32 distinct addresses and keys it signalled (sigr_note), for the event-wait rules
+    uint32_t sigw_next;
     RtThread *next;            // wait list
     RtThread *all;             // every thread
     // virtual core
@@ -128,6 +130,7 @@ static PlatMutex G = PLAT_MUTEX_INIT;
 static struct { int type; void *obj; } g_h[MAX_H];
 static _Thread_local RtThread *tcur;
 int kern_guest_thread(void) { return tcur != NULL; }
+uint64_t kern_guest_tlr(void) { RtThread *t = tcur; return t ? (uint64_t)(uintptr_t)t->tlr : 0; }
 static PlatMutex G;
 static RtThread *g_all;
 int kern_tid_is_guest(uint32_t tid) {   // DEBUG-PROFGUEST (prof_win.c): whether host thread tid runs a guest thread
@@ -185,16 +188,41 @@ static void kw_flush(void) {
     for (int i = 0; i < n; i++) plat_cond_signal(&kw_pend[i]->cv);
 }
 
-static void lock(void) { plat_mutex_lock(&G); }
+// DEBUG-GWATCH: REKARINA_STALL_WATCH_G=1 (test runs): G's acquisitions, the ones that found it taken and their wait,
+// the time it was held and the condition-variable sleeps, logged once a second (g_watch_main). The counters change
+// under G; an acquisition that finds G free costs the same try it did before.
+static int g_watch;
+static uint64_t g_n, g_waited, g_wait_ns, g_hold_ns, g_t_acq, g_sleeps;
+static _Thread_local uint32_t g_tn, g_tw;   // this host thread's acquisitions and waits, for the per-SVC split
+static struct { uint64_t n, ns, gn, gw; } svc_st[128];   // kern_svc: per SVC number, calls, time, G taken, G waited
+static __attribute__((noinline)) void lock_slow(void) {
+    if (!g_watch) {
+        plat_mutex_lock(&G);
+        return;
+    }
+    uint64_t t0 = plat_now_ns();
+    plat_mutex_lock(&G);
+    g_t_acq = plat_now_ns();
+    g_waited++, g_wait_ns += g_t_acq - t0;
+    g_tn++, g_tw++;
+}
+static void lock(void) {
+    if (!plat_mutex_trylock(&G)) lock_slow();
+    else if (g_watch) g_t_acq = plat_now_ns(), g_tn++;
+    g_n++;
+}
 static void unlock(void) {
+    if (g_watch) g_hold_ns += plat_now_ns() - g_t_acq;
     plat_mutex_unlock(&G);
     if (kw_n) kw_flush();
 }
 // Holding G: sleep on t's condition variable (ms 0: until signalled), after signalling the wakes this thread owes.
 static void kwait(RtThread *t, uint32_t ms) {
     if (kw_n) kw_flush();
+    if (g_watch) g_hold_ns += plat_now_ns() - g_t_acq, g_sleeps++;
     if (ms) plat_cond_wait_ms(&t->cv, &G, ms);
     else plat_cond_wait(&t->cv, &G);
+    if (g_watch) g_t_acq = plat_now_ns();
 }
 
 uint64_t kern_now_ns(void) { return plat_now_ns(); }
@@ -1182,8 +1210,60 @@ static void dg_sample(RtThread *t) {
 }
 
 
+// DEBUG-SLEEPSITES: REKARINA_SLEEP_SITES=1 counts SleepThread calls by the guest's return address (x30) with the time
+// asked and the time taken, and every 600 presents logs the 16 sites with the most sleep time a frame. Which of the
+// game's polling loops (the job barriers among them) sleep on the frame's path, for an early wake at their mask words.
+#define SLS_N 256
+static struct { uint64_t lr, n, ask, took; } g_sls[SLS_N];
+static int g_sls_on = -1;
+static int sls_on(void) {
+    if (g_sls_on < 0) g_sls_on = cfg_get("REKARINA_SLEEP_SITES") && *cfg_get("REKARINA_SLEEP_SITES") == '1';
+    return g_sls_on;
+}
+static void sls_note(uint64_t lr, int64_t ask, uint64_t took) {
+    uint32_t h = (uint32_t)((lr >> 2) * 0x9E3779B1u) % SLS_N;
+    for (int k = 0; k < SLS_N; k++, h = (h + 1) % SLS_N) {
+        uint64_t cur = __atomic_load_n(&g_sls[h].lr, __ATOMIC_RELAXED);
+        if (!cur) {
+            uint64_t z = 0;
+            if (!__atomic_compare_exchange_n(&g_sls[h].lr, &z, lr, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) && z != lr) continue;
+        } else if (cur != lr) continue;
+        __atomic_add_fetch(&g_sls[h].n, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_sls[h].ask, (uint64_t)(ask > 0 ? ask : 0), __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_sls[h].took, took, __ATOMIC_RELAXED);
+        return;
+    }
+}
+static void sls_log(uint64_t frame) {
+    static uint64_t last_n[SLS_N], last_took[SLS_N], last_ask[SLS_N];
+    int idx[SLS_N], m = 0;
+    double took[SLS_N];
+    for (int i = 0; i < SLS_N; i++) {
+        if (!__atomic_load_n(&g_sls[i].lr, __ATOMIC_RELAXED)) { took[i] = 0; continue; }
+        took[i] = (double)(__atomic_load_n(&g_sls[i].took, __ATOMIC_RELAXED) - last_took[i]);
+        idx[m++] = i;
+    }
+    for (int a = 0; a < m; a++)   // the 16 largest first (a short selection sort)
+        for (int b = a + 1; b < m && a < 16; b++)
+            if (took[idx[b]] > took[idx[a]]) { int t = idx[a]; idx[a] = idx[b]; idx[b] = t; }
+    char line[2048];
+    size_t o = (size_t)snprintf(line, sizeof line, "kernel: frame %llu: sleeps by site, last 600 frames (count/frame, asked us, took ms/frame):",
+                                (unsigned long long)frame);
+    for (int a = 0; a < m && a < 16 && o < sizeof line; a++) {
+        int i = idx[a];
+        uint64_t n = __atomic_load_n(&g_sls[i].n, __ATOMIC_RELAXED), ask = __atomic_load_n(&g_sls[i].ask, __ATOMIC_RELAXED);
+        uint64_t dn = n - last_n[i], da = ask - last_ask[i];
+        o += (size_t)snprintf(line + o, sizeof line - o, " main+%#llx %.1f/%.0f/%.3f", (unsigned long long)(g_sls[i].lr - 0x7000000000ull),
+                              dn / 600.0, dn ? da / 1e3 / (double)dn : 0.0, took[i] / 1e6 / 600.0);
+    }
+    for (int i = 0; i < SLS_N; i++)
+        last_n[i] = g_sls[i].n, last_took[i] = g_sls[i].took, last_ask[i] = g_sls[i].ask;
+    rt_log("%s", line);
+}
+
 // perf_present, every present: a line for a present over 25 ms, the 60-present summary.
 void kern_core_diag_frame(uint64_t frame, uint64_t interval_ns) {
+    if (sls_on() && frame && frame % 600 == 0) sls_log(frame);
     if (g_ap > 0 && frame && frame % 600 == 0) {   // REKARINA_ASYNC_PREEMPT counters since the start
         lock();
         uint64_t v[8] = {g_ap_sent, g_ap_taken, g_ap_host, g_ap_pc, g_ap_deferred, g_ap_fail, g_ap_spin_ok, g_sync36};
@@ -2087,6 +2167,7 @@ static void thread_main(void *p) {
     RtThread *t = p;
     tcur = t;
     t->tid = plat_thread_id();
+    rt_cache_cores(0);   // perf.c
     PlatIntr *self = ap_open_self();
     lock();
     t->hthr = self;
@@ -2132,6 +2213,7 @@ uint32_t kern_main_thread(Cpu **cpu) {
     t->cpu->sp = t->stack_top;
     t->tid = plat_thread_id();
     perf_main_thread();
+    rt_cache_cores(0);   // perf.c: on a Ryzen X3D with two CCDs, the game's threads on the CCD with the 3D V-Cache
     PlatIntr *self = ap_open_self();
     lock();
     t->hthr = self;
@@ -2333,7 +2415,209 @@ static void hang_watch(void *arg) {
     }
 }
 
+// DEBUG-STALLWATCH: REKARINA_STALL_WATCH=<ms> (test runs): two time-critical threads wake every 2 ms and log each wake
+// that came <ms> or more late, with the process time and the present count. "p" touches nothing; "m" first-writes one
+// new page of its own each wake (a demand-zero fault, which takes the process's working set lock). A stall of the whole
+// process shows on both, one of the memory manager on "m" alone, and one of the profiler's own sampling on neither.
+// The Market's late game frame about once every 1.03 s showed in the profiler as its sampler stopped 9-13 ms whatever
+// thread it sampled (2026-12-03).
+static void stall_watch(void *arg) {
+    int touch = (int)(intptr_t)arg;
+    plat_thread_priority(PLAT_PRIO_TIME_CRITICAL);
+    double lim = atof(cfg_get("REKARINA_STALL_WATCH")) * 1e6;
+    uint8_t *mem = touch ? plat_mem_alloc(512ull << 20) : NULL;
+    uint64_t pg = 0, prev = plat_process_uptime_ns();
+    int logged = 0, clogged = 0, ncpu = 0;
+    // "p" also measures the machine every wake: the share of all processors busy and the share this process used, a
+    // line for each 2 ms with 90 % or more busy (a full machine leaves the game's normal-priority threads waiting for
+    // a processor, which a time-critical thread does not see as lateness)
+    uint64_t pi = 0, pp = 0, pt = 0;
+    if (!touch) plat_cpu_cycles(&pi, &pp, &pt, &ncpu);
+    // REKARINA_STALL_WATCH_FRAMES=1: a line per present with the processor time this process and the other programs
+    // used since the previous one (2 ms resolution): a late game frame with the usual work in it took the same time of
+    // ours and waited, one with more work took more
+    int per_frame = !touch && rt_knob("STALL_WATCH_FRAMES", "0");
+    uint64_t f_last = 0, f_ours = 0, f_busy = 0, f_t0 = prev, t_first = prev, c_first = pt;
+    for (;;) {
+        plat_sleep_ns(2000000ull);
+        if (mem) mem[(pg++ % (128ull << 10)) << 12] = 1;
+        uint64_t now = plat_process_uptime_ns();
+        double late = (double)(now - prev) - 2e6;
+        prev = now;
+        uint64_t ci, cp, ct;
+        if (!touch && ncpu && plat_cpu_cycles(&ci, &cp, &ct, &ncpu) && ct > pt) {
+            double all = (double)(ct - pt) * ncpu, busy = 1.0 - (double)(ci - pi) / all, ours = (double)(cp - pp) / all;
+            if (busy >= 0.9 && clogged < 3000) {
+                clogged++;
+                rt_log("STALLWATCH cpu: busy %.0f %%, ours %.0f %% at %.1f ms, present %llu", busy * 100, ours * 100,
+                       now / 1e6, (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+            }
+            if (per_frame) {
+                f_ours += cp - pp;
+                f_busy += (ct - pt) * (uint64_t)ncpu - (ci - pi);
+                uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+                if (f != f_last && now > t_first) {
+                    double per_ms = (double)(ct - c_first) / ((now - t_first) / 1e6);   // counter ticks a millisecond
+                    if (f_last)
+                        rt_log("STALLWATCH frame %llu: ours %.2f ms, others %.2f ms of processor in %.1f ms",
+                               (unsigned long long)f_last, f_ours / per_ms, (f_busy > f_ours ? f_busy - f_ours : 0) / per_ms,
+                               (now - f_t0) / 1e6);
+                    f_last = f, f_ours = f_busy = 0, f_t0 = now;
+                }
+            }
+            pi = ci, pp = cp, pt = ct;
+        }
+        if (late >= lim && logged < 600) {
+            logged++;
+            rt_log("STALLWATCH %s: %.1f ms late at %.1f ms, present %llu", touch ? "m" : "p", late / 1e6, now / 1e6,
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+        }
+    }
+}
+
+// DEBUG-CPUWATCH: REKARINA_STALL_WATCH_CPUS=<ms> (test runs): a time-critical thread pinned to each logical processor
+// wakes every millisecond and logs each wake that came <ms> or more late, and one unpinned thread logs each 2 ms in
+// which a processor spent a millisecond or more in DPCs and interrupts. The Market's late game frame, about once every
+// 1.03 s, holds one job worker 7-12 ms on the critical path in whatever state it is in: running, woken but not yet
+// running, or waiting for a virtual core (tools/crit_path.py over REKARINA_CRIT, 2026-12-03), as if the processor it
+// was on stopped. A lateness on one pinned thread alone, at that period, is a processor taken from every thread
+// there; the DPC line says whether a driver took it.
+static void cpu_watch(void *arg) {
+    int cpu = (int)(intptr_t)arg;
+    plat_thread_priority(PLAT_PRIO_TIME_CRITICAL);
+    double lim = atof(cfg_get("REKARINA_STALL_WATCH_CPUS")) * 1e6;
+    if (cpu >= 0) {
+        if (!plat_thread_affinity(NULL, 1ull << cpu)) return;
+        uint64_t prev = plat_now_ns();
+        int logged = 0;
+        for (;;) {
+            plat_wait_ns(1000000ull);
+            uint64_t now = plat_now_ns();
+            double late = (double)(now - prev) - 1e6;
+            prev = now;
+            if (late >= lim && logged < 2000) {
+                logged++;
+                rt_log("STALLWATCH cpu %d: %.1f ms late at %.1f ms, present %llu", cpu, late / 1e6,
+                       plat_process_uptime_ns() / 1e6, (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+            }
+        }
+    }
+    enum { M = 64 };
+    uint64_t d0[M], i0[M], d1[M], i1[M];
+    int n = plat_cpu_dpc(d0, i0, M), logged = 0;
+    if (!n) return;
+    uint64_t prev = plat_now_ns();
+    for (;;) {
+        plat_wait_ns(2000000ull);
+        uint64_t now = plat_now_ns();
+        if (plat_cpu_dpc(d1, i1, M) != n) continue;
+        for (int i = 0; i < n; i++) {
+            uint64_t dd = d1[i] - d0[i], di = i1[i] - i0[i];
+            if (dd + di >= 1000000ull && logged < 4000) {
+                logged++;
+                rt_log("STALLWATCH dpc cpu %d: %.1f ms in DPCs, %.1f ms in interrupts in %.1f ms at %.1f ms, present %llu",
+                       i, dd / 1e6, di / 1e6, (now - prev) / 1e6, plat_process_uptime_ns() / 1e6,
+                       (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
+            }
+        }
+        memcpy(d0, d1, sizeof d0), memcpy(i0, i1, sizeof i0);
+        prev = now;
+    }
+}
+
+uint64_t rt_present_count(void) { return __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED); }
+
+// DEBUG-STALLWATCH: REKARINA_STALL_WATCH_CENSUS=<present>: at that present and every 2000 after, every guest thread
+// with its host thread id, handle, priority, core mask, name, entry and processor time so far: the host-side profile
+// of a run names the guest threads by host id.
+static void stall_census(void *arg) {
+    (void)arg;
+    const char *e = cfg_get("REKARINA_STALL_WATCH_CENSUS");
+    uint64_t at = e ? strtoull(e, NULL, 10) : 0;
+    while (at) {
+        while (__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) < at) plat_sleep_ms(100);
+        enum { N = 256 };
+        struct { uint32_t tid, h; int prio; uint64_t mask, fn; char nm[40]; } v[N];
+        int n = 0;
+        lock();
+        for (RtThread *t = g_all; t && n < N; t = t->all, n++) {
+            v[n].tid = t->tid, v[n].h = t->handle, v[n].prio = t->prio, v[n].mask = t->mask;
+            v[n].fn = dg_thread_name(t, v[n].nm, sizeof v[n].nm);
+        }
+        unlock();
+        for (int i = 0; i < n; i++) {
+            char en[128];
+            rt_log("STALLWATCH census at present %llu: tid %u handle %#x p%d mask %llx \"%s\" fn %s cpu %.0f ms",
+                   (unsigned long long)at, v[i].tid, v[i].h, v[i].prio, (unsigned long long)v[i].mask, v[i].nm,
+                   v[i].fn ? ldr_describe(v[i].fn, en, sizeof en) : "-", plat_thread_cpu_ns(v[i].tid) / 1e6);
+        }
+        at += 2000;
+    }
+}
+
+// DEBUG-GWATCH (lock): once a second, G's counters since the previous line.
+static void g_watch_main(void *arg) {
+    (void)arg;
+    uint64_t t0 = plat_now_ns();
+    for (;;) {
+        plat_sleep_ms(1000);
+        lock();
+        uint64_t n = g_n, w = g_waited, wn = g_wait_ns, h = g_hold_ns, s = g_sleeps;
+        g_n = g_waited = g_wait_ns = g_hold_ns = g_sleeps = 0;
+        unlock();
+        uint64_t now = plat_now_ns();
+        rt_log("STALLWATCH G: %llu acquisitions, %llu waited %.2f ms in all, held %.1f ms, %llu sleeps in %.0f ms, "
+               "present %llu", (unsigned long long)n, (unsigned long long)w, wn / 1e6, h / 1e6, (unsigned long long)s,
+               (now - t0) / 1e6, (unsigned long long)rt_present_count());
+        uint64_t in_svc = 0;
+        for (int i = 0; i < 128; i++) {
+            uint64_t sn = __atomic_exchange_n(&svc_st[i].n, 0, __ATOMIC_RELAXED);
+            uint64_t sns = __atomic_exchange_n(&svc_st[i].ns, 0, __ATOMIC_RELAXED);
+            uint64_t sgn = __atomic_exchange_n(&svc_st[i].gn, 0, __ATOMIC_RELAXED);
+            uint64_t sgw = __atomic_exchange_n(&svc_st[i].gw, 0, __ATOMIC_RELAXED);
+            in_svc += sgn;
+            if (sn >= 200)
+                rt_log("STALLWATCH G svc %#x: %llu calls, %.1f ms in them, G taken %llu, waited %llu", i,
+                       (unsigned long long)sn, sns / 1e6, (unsigned long long)sgn, (unsigned long long)sgw);
+        }
+        rt_log("STALLWATCH G: %llu of the acquisitions inside SVCs", (unsigned long long)in_svc);
+        t0 = now;
+    }
+}
+
+static void stall_watch_start(void) {
+    if (cfg_get("REKARINA_STALL_WATCH_CENSUS")) plat_thread_spawn(stall_census, NULL, "stall census", 0);
+    {   // DEBUG-CPUWATCH
+        const char *c = cfg_get("REKARINA_STALL_WATCH_CPUS");
+        if (c && atof(c) > 0) {
+            uint32_t n = plat_cpu_count();
+            if (n > 64) n = 64;
+            for (uint32_t i = 0; i < n; i++) plat_thread_spawn(cpu_watch, (void *)(intptr_t)i, "cpu watch", 0);
+            plat_thread_spawn(cpu_watch, (void *)(intptr_t)-1, "dpc watch", 0);
+            rt_log("kernel: cpu watch on %u processors: wakes %s ms or more late, 1 ms of DPCs and interrupts in 2 ms", n, c);
+        }
+    }
+    if (rt_knob("STALL_WATCH_G", "0")) {
+        g_t_acq = plat_now_ns();
+        g_watch = 1;
+        plat_thread_spawn(g_watch_main, NULL, "g watch", 0);
+    }
+    {   // DEBUG-SLOWCALL (ftrace.h)
+        const char *s = cfg_get("REKARINA_SLOWCALL_US");
+        if (s && atoll(s) > 0) {
+            slowcall_ns = atoll(s) * 1000;
+            rt_log("kernel: slow calls of %s us or more are logged", s);
+        }
+    }
+    const char *e = cfg_get("REKARINA_STALL_WATCH");
+    if (!e || atof(e) <= 0) return;
+    plat_thread_spawn(stall_watch, (void *)(intptr_t)0, "stall watch p", 0);
+    plat_thread_spawn(stall_watch, (void *)(intptr_t)1, "stall watch m", 0);
+    rt_log("kernel: stall watch: wakes %s ms or more late are logged", e);
+}
+
 static void hang_watch_start(void) {
+    stall_watch_start();
     static double limit;
     const char *e = cfg_get("REKARINA_HANG_DUMP");
     if (!e || !(limit = atof(e)) || limit <= 0) return;
@@ -2361,24 +2645,48 @@ void kern_run_on_guest_main(void (*fn)(Cpu *c)) {
 // twice that spin on the clock instead (1 ms on Windows, 120 us on Linux); the virtual core is already given up.
 #define SLEEP_SPIN_NS (2 * PLAT_WAIT_LATE_NS)
 // REKARINA_SLEEP_SPIN (read once): pause spins on pauses; yield gives the processor to another ready thread at every
-// pass (plat_yield) and comes back at once when none is ready. Unset: yield with at most 8 usable logical processors,
+// pass (plat_yield) and comes back at once when none is ready. Unset: yield with at most 12 usable logical processors,
 // pause above. Where the game's job workers, its render threads and the replay outnumber the hardware threads (four
 // cores, the Steam Deck's eight threads), a spinning worker takes time from the threads with work. Measured 2026-11-28
 // (scratch\n28\ys.sh, two runs each, the tour's field and Market): eight logical processors at 720p Market 96.0 / 98.3
 // against 95.1 fps (1 % low 66.6 / 71.0 against 64.9), field the same; four at 1080p field 80.9 / 80.7 against 77.8 /
 // 81.7 with fewer frames over 25 ms; sixteen at 1440p Market 101.5 / 102.5 against 103.5 / 106.0 and a worse 1 % low,
-// hence pause there.
+// hence pause there. Twelve (six cores with both threads, the CPUs of most players with slow busy places), measured
+// 2026-12-04 (scratch\n38\afs.sh, ABBA under an affinity mask, the Market's camera turn at 1440p): yield 84.9 / 84.0 fps
+// (1 % low 58.0 / 58.0) against pause 81.6 / 80.7 (56.3 / 54.8), so the line moved from 8 to 12.
 static int sleep_yield = -1;
 static int sleep_yield_on(void) {
     if (sleep_yield < 0) {
         const char *e = cfg_get("REKARINA_SLEEP_SPIN");
         int cpus = (int)plat_cpu_usable();
-        sleep_yield = e && *e ? !strcmp(e, "yield") : cpus <= 8;
+        sleep_yield = e && *e ? !strcmp(e, "yield") : cpus <= 12;
         rt_log("kernel: short sleeps %s while they wait (%d logical processors; REKARINA_SLEEP_SPIN=pause|yield)",
                sleep_yield ? "yield the processor" : "spin on pauses", cpus);
     }
     return sleep_yield;
 }
+int kern_sleep_yields(void) { return sleep_yield_on(); }
+// REKARINA_GUEST_YIELD (read once): what the game's YieldThread does when no thread waits for its virtual core. os:
+// it gives the processor up too (plat_yield, SwitchToThread); core: the virtual core is all the game's yield asks for,
+// so the call returns. The game yields after every job and actor callback (~1,700 times a frame); the Longshot project
+// measured, on four cores in the Market, its job threads spending about half their CPU time inside SwitchToThread,
+// handing the processor over and taking it back. Unset: core from 12 usable logical processors, os below. Measured on
+// the dev PC in the Market, 120 s runs, pairs in ABBA order (scratch/n39/bw2.sh, gy2.sh): 12 LP core 1 % low 75.5 and
+// 76.9 vs os 72.7 and 71.4, the mean the same; 4 LP os 1 % low 48.8 vs core 46.8, and core had 2 to 7 frames over
+// 25 ms where os had none (with four processors the threads the game hands work to need the yielded processor);
+// 16 LP equal within noise.
+static int guest_yield_os = -1;
+static int guest_yield_os_on(void) {
+    if (guest_yield_os < 0) {
+        const char *e = cfg_get("REKARINA_GUEST_YIELD");
+        int cpus = (int)plat_cpu_usable();
+        guest_yield_os = e && *e ? strcmp(e, "core") != 0 : cpus < 12;
+        rt_log("kernel: the game's yields %s (%d usable logical processors; REKARINA_GUEST_YIELD=os|core)",
+               guest_yield_os ? "give the processor up too" : "give up the virtual core only", cpus);
+    }
+    return guest_yield_os;
+}
+
 static void sleep_ns(RtThread *t, int64_t ns) {
     (void)t;
     if (ns <= SLEEP_SPIN_NS) {
@@ -2429,6 +2737,29 @@ static void sleep_short(RtThread *t, int64_t ns) {
     unlock();
 }
 
+// The barrier wait's sleep (host.h): as SleepThread's long path, the virtual core given up for the wait and taken
+// again after it, so the thread whose OR ends the wait can run on it.
+int kern_wait_word(uint32_t *w, uint32_t expect, uint64_t timeout_ns, uint64_t ask_ns) {
+    RtThread *t = cur(0x0B);
+    lock();
+    core_put(t);
+    acct(t, S_SLEEP);
+    t->wobj = ask_ns;
+    t->nblk++;
+    unlock();
+    uint64_t t0 = kern_now_ns();
+    int ok = plat_addr_wait(w, expect, timeout_ns);
+    uint64_t took = kern_now_ns() - t0;
+    lock();
+    t->sl_n++;
+    t->sl_req += ask_ns;
+    t->sl_act += took;
+    core_take(t);
+    unlock();
+    if (kern_wait_meas && t->tid == kern_fs_main_tid) t->wt_end = kern_now_ns(), t->wt_ns += t->wt_end - t0;
+    return ok;
+}
+
 // ---- synchronization objects
 static int sig_obj(uint32_t h, int *bad) {   // 1 = signaled (holding G)
     unsigned i = h - 0x1000;
@@ -2448,6 +2779,100 @@ int kern_thread_state(uint32_t h) {
     lock();
     RtThread *t = h_peek(h, O_THREAD);
     int r = !t ? -1 : t->exited ? KERN_THREAD_EXITED : t->wkind;
+    unlock();
+    return r;
+}
+
+// The addresses (SignalToAddress) and condition variable keys (SignalProcessWideKey) a thread signalled lately: its
+// last 32 distinct words, kept on the thread itself and written only by it (a reader holding G may see one entry
+// change under it, which only makes kern_thread_waits_for miss once). OoT's main thread waits for its job threads on
+// an address (WaitForAddress) while one of them is in a drain of the asynchronous replay (2026-12-05, ev5: always the
+// same word, a different job thread each time); the waiting thread's word names who would wake it. Per thread, not a
+// shared table by the word's hash: such a table's entry started again whenever another word took its place, and with
+// it went the job threads that had signalled the word (a 1024-word table kept 4 and then 16 threads a word: ev7 and
+// ev8, 2026-12-05, 10 and 4 of the give-ups still ran to the drain's 20 ms).
+static void sigr_note(uint64_t word) {
+    RtThread *t = tcur_now();
+    if (!t) return;
+    for (int k = 0; k < 32; k++)
+        if (t->sigw[k] == word) return;
+    __atomic_store_n(&t->sigw[t->sigw_next++ & 31], word, __ATOMIC_RELAXED);
+}
+// Holding G.
+static int sigr_has(uint64_t word, uint64_t thr) {
+    RtThread *o = g_all;
+    while (o && (uint64_t)(uintptr_t)o->tlr != thr) o = o->all;
+    if (!thr || !o) return 0;
+    for (int k = 0; k < 32; k++)
+        if (__atomic_load_n(&o->sigw[k], __ATOMIC_RELAXED) == word) return 1;
+    return 0;
+}
+
+// The owner of the guest mutex a lock waiter waits for: read from the mutex word now, as eff_prio does (it follows
+// hand-offs), else the owner the wait began with (ArbitrateLock, lock_acquire_for: wobj). Holding G.
+static uint32_t lock_owner_handle(const RtThread *t) {
+    uint32_t h = t->waddr ? __atomic_load_n((const uint32_t *)(uintptr_t)t->waddr, __ATOMIC_RELAXED) & ~WAITERS_BIT : 0;
+    return h ? h : (uint32_t)t->wobj;
+}
+
+// The thread a lock word names: the word holds its owner's tag (ArbitrateLock's w2, which lock_handoff stores), a
+// handle as Horizon's SDK passes, else the owner's thread id: some of OoT's locks carry ids (the main thread waited
+// for a lock "held by handle 0x6d", ev8 2026-12-05, a value no handle has: our ids start at 0x51), which
+// the event-wait rules must follow. A handle first. Holding G.
+static RtThread *lock_owner_thread(uint32_t tag) {
+    RtThread *o = g_all;
+    while (o && o->handle != tag) o = o->all;
+    if (!o && tag && tag < 0x1000)
+        for (o = g_all; o && o->id != tag; o = o->all) {}
+    return o;
+}
+
+// What the guest thread with this TPIDRRO (kern_guest_tlr) does now, for the log of a long event wait
+// (vk_exec_xfer.c ev_tell): its kernel wait and what it is on, or whether it runs guest code or a host call. 0 if there
+// is no such thread.
+int kern_thread_describe(uint64_t tlr, char *buf, size_t n) {
+    lock();
+    RtThread *t = g_all;
+    while (t && (uint64_t)(uintptr_t)t->tlr != tlr) t = t->all;
+    if (t) {
+        const char *w = t->exited ? "exited" : t->wkind == W_LOCK ? "waits for a lock" : t->wkind == W_CONDVAR ?
+                        "waits on a condition variable" : t->wkind == W_ADDRESS ? "waits on an address" :
+                        t->wkind == W_SYNC ? "waits for sync objects" : t->host_depth > 0 ? "is in a host call" :
+                        t->cur_core >= 0 ? "runs" : "waits for a core";
+        if (t->wkind == W_CONDVAR) snprintf(buf, n, "%s (handle %#x, key %#llx)", w, t->handle, (unsigned long long)t->wkey);
+        else if (t->wkind == W_LOCK) {
+            uint32_t oh = lock_owner_handle(t);   // the lock word names its owner by its tag
+            RtThread *o = lock_owner_thread(oh);
+            snprintf(buf, n, "%s (handle %#x, id %#llx, tag %#x, %#llx, held by %#x, %#llx; begun with %#x)", w,
+                     t->handle, (unsigned long long)t->id, t->wtag, (unsigned long long)t->waddr, oh,
+                     o ? (unsigned long long)(uintptr_t)o->tlr : 0ull, (unsigned)(uint32_t)t->wobj);
+        } else if (t->wkind == W_ADDRESS)
+            snprintf(buf, n, "%s (handle %#x, %#llx)", w, t->handle, (unsigned long long)t->waddr);
+        else snprintf(buf, n, "%s (handle %#x)", w, t->handle);
+    }
+    unlock();
+    return t != NULL;
+}
+
+// 1 when the guest thread with TPIDRRO tlr waits for the thread with TPIDRRO owner: for a guest mutex it holds, directly
+// or through up to three more threads each waiting for a mutex the next one holds (the lock word names its owner by
+// handle: lock_owner_handle), or on an address or a condition variable that owner signalled lately
+// (sigr_note) at the end of such a chain. For the asynchronous replay's event waits (vk_exec_xfer.c ev_blocked): a
+// signalling thread that waits so for a thread blocked on the replay cannot signal until the replay goes on.
+int kern_thread_waits_for(uint64_t tlr, uint64_t owner) {
+    int r = 0;
+    lock();
+    RtThread *t = g_all;
+    while (t && (uint64_t)(uintptr_t)t->tlr != tlr) t = t->all;
+    for (int hop = 0; t && !r && hop < 4; hop++) {
+        if (!t->exited && t->wkind == W_ADDRESS) { r = sigr_has(t->waddr, owner); break; }
+        if (!t->exited && t->wkind == W_CONDVAR) { r = sigr_has(t->wkey, owner); break; }
+        if (t->exited || t->wkind != W_LOCK) break;
+        RtThread *o = lock_owner_thread(lock_owner_handle(t));
+        if (!o || o == t) break;
+        r = (uint64_t)(uintptr_t)o->tlr == owner;
+        t = o;
+    }
     unlock();
     return r;
 }
@@ -2537,11 +2962,32 @@ static void __attribute__((noinline, cold)) pause_wait(void) {
 static int kern_svc_(Cpu *c, uint32_t imm);
 int kern_svc(Cpu *c, uint32_t imm) {
     if (__builtin_expect(pause_bits != 0, 0)) pause_wait();
-    if (__builtin_expect(!ftrace_on, 1)) return kern_svc_(c, imm);
+    if (__builtin_expect(!(ftrace_on | (slowcall_ns != 0) | g_watch), 1)) return kern_svc_(c, imm);
     uint64_t lr = c->x[30], t0 = plat_now_ns();
+    uint32_t gn0 = g_tn, gw0 = g_tw;
     uint64_t tmo = imm == 0x34 || imm == 0x1c || imm == 0x18 ? c->x[3] : imm == 0x0b ? c->x[0] : 0, key = c->x[0];
     int r = kern_svc_(c, imm);
     uint64_t dt = plat_now_ns() - t0;
+    if (g_watch) {   // DEBUG-GWATCH: a fiber that moved to another host thread inside the call counts nothing
+        uint32_t gn = g_tn - gn0, gw = g_tw - gw0;
+        if (gn < 100000 && gw <= gn) {
+            __atomic_fetch_add(&svc_st[imm & 127].n, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&svc_st[imm & 127].ns, dt, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&svc_st[imm & 127].gn, gn, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&svc_st[imm & 127].gw, gw, __ATOMIC_RELAXED);
+        }
+    }
+    // DEBUG-SLOWCALL (ftrace.h): not the waits (SleepThread, WaitSynchronization, ArbitrateLock,
+    // WaitProcessWideKeyAtomic, WaitForAddress)
+    if (slowcall_ns && (int64_t)dt >= slowcall_ns && imm != 0x0b && imm != 0x18 && imm != 0x1a && imm != 0x1c &&
+        imm != 0x34) {
+        static volatile int32_t said;
+        if (plat_inc32(&said) <= 4000)
+            rt_log("SLOWCALL svc %#x %.2f ms at %.1f ms, present %llu, thread %u, lr %#llx", imm, dt / 1e6,
+                   plat_process_uptime_ns() / 1e6, (unsigned long long)rt_present_count(), plat_thread_id(),
+                   (unsigned long long)lr);
+    }
+    if (!ftrace_on) return r;
     // NOTE 61: a wait of 100 us or longer: b = its timeout in microseconds (ffffffff: none), c = the address or key
     if (dt >= 100000 && (imm == 0x34 || imm == 0x1c || imm == 0x18 || imm == 0x0b))
         FT(FT_NOTE, 61 + ((uint64_t)imm << 8), (int64_t)tmo < 0 ? 0xffffffffu : tmo / 1000 > 0xfffffffeu ? 0xfffffffeu : tmo / 1000, key);
@@ -2629,6 +3075,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
         if (ns > 0 && ns <= (int64_t)SLEEP_SPIN_NS && g_fold_sleep && t->cur_core >= 0) {
             uint64_t t0 = kern_now_ns();
             sleep_short(t, ns);
+            if (__builtin_expect(g_sls_on > 0, 0)) sls_note(x[30], ns, kern_now_ns() - t0);
             if (kern_wait_meas && t->tid == kern_fs_main_tid) t->wt_end = kern_now_ns(), t->wt_ns += t->wt_end - t0;
             return 1;
         }
@@ -2642,6 +3089,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
             uint64_t t0 = kern_now_ns();
             sleep_ns(t, ns);
             uint64_t took = kern_now_ns() - t0;
+            if (__builtin_expect(g_sls_on > 0, 0)) sls_note(x[30], ns, took);
             lock();
             t->sl_n++;
             t->sl_req += (uint64_t)ns;
@@ -2658,7 +3106,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
         // core (g_cw_cores).
         int yc = t->cur_core;
         if (yc < 0 || !(__atomic_load_n(&g_cw_cores, __ATOMIC_RELAXED) >> yc & 1)) {
-            plat_yield();
+            if (guest_yield_os_on()) plat_yield();
             return 1;
         }
         lock();
@@ -2680,7 +3128,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
             core_take(t);
         }
         unlock();
-        if (!give) plat_yield();
+        if (!give && guest_yield_os_on()) plat_yield();
         return 1;
     }
     case 0x0C: {   // GetThreadPriority(w1 handle -> w1)
@@ -2809,6 +3257,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
     case 0x1D: {   // SignalProcessWideKey(x0 key, w1 count; <= 0 all)
         uint64_t key = x[0];
         int cnt = (int)x[1], n = 0;
+        sigr_note(key);
         lock();
         for (RtThread *w; (cnt <= 0 || n < cnt) && (w = pick(W_CONDVAR, key)); n++) lock_acquire_for(w, w->waddr, w->wtag);
         int left = 0;
@@ -2881,6 +3330,7 @@ static int kern_svc_(Cpu *c, uint32_t imm) {
             x[0] = R_INVALID_ENUM;
             return 1;
         }
+        sigr_note(addr);
         if (ksig_on()) {
             int *aw = aw_bucket(addr);
             if (!__atomic_load_n(aw, __ATOMIC_SEQ_CST)) {

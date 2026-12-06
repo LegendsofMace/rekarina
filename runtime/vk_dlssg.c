@@ -8,7 +8,7 @@
 // frame's constants and tags first (vk_dlssg_frame). Generation pauses while the menu is open and in the game's frames
 // without a camera (its pause screens).
 //
-// DLSS-G needs Reflex, whose low-latency mode paces the game (REKARINA_REFLEX, default 1; 0 off, 2 on with boost): the
+// DLSS-G needs Reflex, whose low-latency mode paces the game (always on with it; REKARINA_REFLEX=2 adds boost): the
 // game's frame sleeps in Reflex where it starts (its acquire of a window image), and each frame carries the latency
 // markers from that start to the host present, all with the frame's number, the count of the game's presents up to it.
 // The mode is the swapchain's, so it is set again after each one (vk_dlssg_create_swapchain).
@@ -18,6 +18,7 @@
 #include <dxgi.h>
 #else
 #include <dirent.h>
+#include <math.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,7 +90,7 @@ static int reflex_mode(void) {
     if (m < 0) {
         const char *s = cfg_get("REKARINA_REFLEX");
         m = s && *s ? atoi(s) : 1;
-        if (m < 0 || m > 2) m = 1;
+        if (m < 1 || m > 2) m = 1;   // the Reflex row's Off is the native path's (vk_reflex.c): generation needs Reflex
     }
     return m;
 }
@@ -458,11 +459,48 @@ VkResult vk_dlssg_acquire(VkDevice d, VkSwapchainKHR sc, uint64_t t, VkSemaphore
     return S.acquire(d, sc, t, sem, VK_NULL_HANDLE, idx);
 }
 
+// What each frame handed generation (vk_dlssg_frame), by its frame number, for the presents that showed fewer frames
+// than the multiplier asked while generation was on (vk_dlssg_present): a player's RTX 5090 hitched with DLSS-G 2x at
+// the same spots every time the camera crossed them, never without generation, while every game frame took 16.7 ms,
+// and the log had nothing for a generated frame the library did not show. The jump is the camera's move since the
+// frame before in the game's units, the turn the angle between the two frames' forward vectors.
+#define GS_RING 8
+static struct { uint32_t frame; int have, reset, on; float jump, turn; } GS[GS_RING];
+static struct { uint64_t shown, skipped, presents; float pos[3], fwd[3]; int cam_ok; } GSK;
+
+static void gs_note(uint32_t frame, int have, int reset, int on, const float pos[3], const float fwd[3]) {
+    float jump = -1.0f, turn = -1.0f;
+    if (have && GSK.cam_ok) {
+        float dx = pos[0] - GSK.pos[0], dy = pos[1] - GSK.pos[1], dz = pos[2] - GSK.pos[2];
+        float dot = fwd[0] * GSK.fwd[0] + fwd[1] * GSK.fwd[1] + fwd[2] * GSK.fwd[2];
+        jump = sqrtf(dx * dx + dy * dy + dz * dz);
+        turn = acosf(dot > 1.0f ? 1.0f : dot < -1.0f ? -1.0f : dot) * 57.29578f;
+    }
+    if (have) memcpy(GSK.pos, pos, 12), memcpy(GSK.fwd, fwd, 12), GSK.cam_ok = 1;
+    GS[frame % GS_RING] = (typeof(GS[0])){frame, have, reset, on, jump, turn};
+}
+
+static void gs_check(uint32_t frame) {
+    uint64_t shown = S.shown ? S.shown() : 0, d = shown - GSK.shown;
+    GSK.shown = shown, GSK.presents++;
+    int m = __atomic_load_n(&S.mult, __ATOMIC_RELAXED);
+    const typeof(GS[0]) *g = &GS[frame % GS_RING];
+    if (g->frame != frame || !g->on || m < 2 || GSK.presents < 4 || d >= (uint64_t)m) return;
+    GSK.skipped++;
+    if (GSK.skipped <= 24 || GSK.skipped % 500 == 0)
+        rt_log("dlssg: frame %u showed %llu of %d frames with generation on (%llu such presents in %llu): depth and motion "
+               "%s, reset %d, camera jump %.2f, turn %.2f degrees (-1: no camera before)", frame, (unsigned long long)d, m,
+               (unsigned long long)GSK.skipped, (unsigned long long)GSK.presents, g->have ? "yes" : "no", g->reset,
+               (double)g->jump, (double)g->turn);
+}
+
 VkResult vk_dlssg_present(VkQueue q, const VkPresentInfoKHR *pi) {
-    S.marker(0, S.cur);
+    uint32_t f = S.cur;
+    S.marker(0, f);
     VkResult r = S.present(q, pi);
-    S.marker(1, S.cur);
+    S.marker(1, f);
     __atomic_store_n(&S.hosted_ns, kern_now_ns(), __ATOMIC_RELAXED);
+    gs_check(f);
     return r;
 }
 
@@ -472,6 +510,7 @@ VkResult vk_dlssg_present(VkQueue q, const VkPresentInfoKHR *pi) {
 // gfx_present.c skips the host presents while the game runs on): the driver then has no present to time the frame by,
 // and the sleep would wait out Streamline's half-second timeout each frame.
 #define HOLD_IDLE_NS 200000000ull
+#define FG_CAM_BRIDGE 8   // play frames in a row without a camera that generation stays on through (vk_dlssg_frame)
 void vk_dlssg_frame_start(void) {
     if (!S.active) return;
     uint32_t f = __atomic_load_n(&S.game, __ATOMIC_RELAXED) + 1;
@@ -496,11 +535,27 @@ void vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImage
     static int asked;
     if (!asked) asked = 1, vk_dlaa_hudless_wanted = 1;   // the upscaling pass keeps a copy of the picture before the HUD
     VkFfxImage d, m;
-    VkImageView dv, mvv;
+    VkImageView dv = VK_NULL_HANDLE, mvv = VK_NULL_HANDLE;
     VkDlaaCamera c;
     float jx = 0, jy = 0;
     int reset = 0;
-    int have = vk_dlaa_fg_inputs(&d, &m, &jx, &jy, &reset) && vk_dlaa_fg_views(&dv, &mvv) && vk_dlaa_fg_camera(&c);
+    int fresh = vk_dlaa_fg_inputs(&d, &m, &jx, &jy, &reset) && vk_dlaa_fg_views(&dv, &mvv);
+    int have = fresh && vk_dlaa_fg_camera(&c);
+    // A play frame with its depth and motion but no camera (none found, a camera cut, or the frame after either, which
+    // has no camera before it) keeps generation on with the last camera and a new history (reset), up to FG_CAM_BRIDGE
+    // frames in a row. Off for one frame and on again cost a present each time: the library skipped one at the switch
+    // ("Couldn't lock the mutex on sync present - will skip the present"), a hitch every 10-20 s on a player's RTX 5090
+    // (2.0.9, DLSS-G 2x). The pause screens give no depth and motion (vk_dlaa_fg_inputs) and still turn it off.
+    static VkDlaaCamera last_cam;
+    static int last_cam_ok, bridged;
+    static uint64_t bridges;
+    if (have) last_cam = c, last_cam_ok = 1, bridged = 0;
+    else if (fresh && last_cam_ok && bridged < FG_CAM_BRIDGE && !menu_is_open()) {
+        c = last_cam, reset = 1, have = 1, bridged++;
+        if (++bridges <= 4 || bridges % 1000 == 0)
+            rt_log("dlssg: frame generation kept on through a frame without a camera (the last one, a new history; %llu "
+                   "such frames)", (unsigned long long)bridges);
+    }
     // Off in every frame without the inputs: the game's pause screens have no camera, and generation kept on there
     // blended whole frames of them (a tab switch of a pause screen blinked through the frames between, our overlay's
     // numbers showed twice; owner's report 2026-11-20). The library keeps the resources while it is off (nx2_sl.h
@@ -543,6 +598,7 @@ void vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImage
     Nx2SlImage zh = {hudless, hudless_view, hudless_fmt, ext.width, ext.height, VK_IMAGE_LAYOUT_GENERAL,
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                          VK_IMAGE_USAGE_STORAGE_BIT};
+    gs_note(S.cur, have, reset, on, k.pos, k.fwd);
     S.frame(cb, have ? &zd : NULL, have ? &zm : NULL, have && hudless && hudless_view ? &zh : NULL, have ? &k : NULL,
             ext.width, ext.height, on, S.cur);
 }

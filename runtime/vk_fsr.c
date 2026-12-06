@@ -252,6 +252,7 @@ int vk_fsr_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat fmt, 
 // caller then blits into the game's target. Its own layout and pipelines: this runs on the replay thread, the present's
 // FSR above on the present thread.
 #include "fsr_scene_spv.h"
+#include "fxaa_spv.h"
 
 static struct {
     int tried, ok;
@@ -511,8 +512,89 @@ int vk_fsr_plain(VkCommandBuffer cb, VkImageView src, uint32_t sw, uint32_t sh, 
     return 1;
 }
 
+// Edge smoothing (runtime/shaders/fxaa.comp) over the game's scaler's input, before the scaler or the plain scaling reads
+// it: one compute pass at the input's size into an R32UI work image of RGB9E5 words, then a copy back over the input
+// (the formats are both 32-bit, which vkCmdCopyImage allows). The scene FSR's layout and sampler (a linear one: the
+// walk along an edge samples between texels). On the replay thread.
+static struct {
+    int tried;
+    VkPipeline p;
+    VkImage img;
+    VmaAllocation alloc;
+    VkImageView view;
+    uint32_t w, h;
+} FX;
+
+static void fxaa_free(VkCtx *c) {
+    if (FX.view) vkDestroyImageView(c->device, FX.view, NULL);
+    if (FX.img) vmaDestroyImage(c->vma, FX.img, FX.alloc);
+    FX.view = VK_NULL_HANDLE, FX.img = VK_NULL_HANDLE, FX.w = FX.h = 0;
+}
+
+int vk_fsr_fxaa(VkCommandBuffer cb, VkImageView src, VkImage img, uint32_t w, uint32_t h) {
+    VkCtx *c = vk_ctx();
+    if (!S.tried) scene_init(c);
+    if (!S.ok || !src || !img || !w || !h) return 0;
+    if (!FX.tried) {
+        FX.tried = 1;
+        FX.p = scene_pipeline(c, fxaa_spv, sizeof fxaa_spv);
+        if (!FX.p) rt_log("vk: edge smoothing (FXAA) off: its pipeline could not be created");
+    }
+    if (!FX.p) return 0;
+    if (!FX.img || FX.w != w || FX.h != h) {   // another size: earlier frames may still read the old one
+        if (FX.img) {
+            vk_queue_lock();
+            vkDeviceWaitIdle(c->device);
+            vk_queue_unlock();
+            fxaa_free(c);
+        }
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+                                .format = VK_FORMAT_R32_UINT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+                                .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+                                .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
+        if (vmaCreateImage(c->vma, &ci, &ai, &FX.img, &FX.alloc, NULL) != VK_SUCCESS) {
+            FX.img = VK_NULL_HANDLE;
+            return 0;
+        }
+        VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = FX.img,
+                                    .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R32_UINT,
+                                    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        if (vkCreateImageView(c->device, &vi, NULL, &FX.view) != VK_SUCCESS) {
+            FX.view = VK_NULL_HANDLE;
+            fxaa_free(c);
+            return 0;
+        }
+        barrier(cb, FX.img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        FX.w = w, FX.h = h;
+    }
+    // the previous frame's copy out of the work image is done before this frame's pass writes it (one queue)
+    barrier(cb, FX.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+            VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+    float pc[8] = {(float)w, (float)h, 0, 0, 0, 0, 0, 0};
+    scene_pass(cb, FX.p, src, FX.view, pc);
+    vkCmdDispatch(cb, (w + 7) / 8, (h + 7) / 8, 1);
+    barrier(cb, FX.img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    // the input was read by the pass above: the copy over it waits for those reads
+    barrier(cb, img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkImageCopy whole = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {w, h, 1}};
+    vkCmdCopyImage(cb, FX.img, VK_IMAGE_LAYOUT_GENERAL, img, VK_IMAGE_LAYOUT_GENERAL, 1, &whole);
+    static int told;
+    if (!told++) rt_log("vk: edge smoothing (FXAA) on the game's scaler's input, %ux%u", w, h);
+    return 1;
+}
+
 void vk_fsr_release(void) {
     VkCtx *c = vk_ctx();
+    if (c && FX.tried) {
+        fxaa_free(c);
+        if (FX.p) vkDestroyPipeline(c->device, FX.p, NULL);
+        memset(&FX, 0, sizeof FX);
+    }
     if (c && S.tried) {
         for (int i = 0; i < 2; i++) scene_free(c, i);
         VkPipeline ps[5] = {S.enc, S.easu, S.rcas, S.dec, S.sq};

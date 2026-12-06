@@ -20,6 +20,7 @@
 #include "hw_policy.h"
 #include "nvn_api.h"
 #include "vk.h"
+#include "vk_reflex.h"
 #include "platform/platform.h"
 #include "cfg.h"
 #include "prep.h"
@@ -903,6 +904,20 @@ static VkResult queue_submit(VkQueue q, uint32_t n, const VkSubmitInfo2 *si, VkF
         on = rt_knob("SUBMIT_RETRY", "1");
         const char *e = cfg_get("REKARINA_SUBMIT_REFUSE");
         every = e && atoi(e) > 0 ? atoi(e) : 0;
+    }
+    // NVIDIA Reflex (vk_reflex.c): each batch carries the present id of the frame it belongs to, so the driver times the
+    // frame's GPU work
+    VkSubmitInfo2 rx_si[4];
+    VkLatencySubmissionPresentIdNV rx[4];
+    uint64_t rx_id = n <= 4 && q == vk_ctx()->gfx_queue ? vk_reflex_submit_id() : 0;   // the graphics queue's
+    if (rx_id) {
+        for (uint32_t i = 0; i < n; i++) {
+            rx[i] = (VkLatencySubmissionPresentIdNV){.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
+                                                     .pNext = si[i].pNext, .presentID = rx_id};
+            rx_si[i] = si[i];
+            rx_si[i].pNext = &rx[i];
+        }
+        si = rx_si;
     }
     VkResult r = every && !(plat_inc64(&count) % every) ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkQueueSubmit2(q, n, si, f);
     for (int tried = 1; tried < 3 && on && (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY); tried++) {

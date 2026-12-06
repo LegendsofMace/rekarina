@@ -64,7 +64,9 @@ GAME_EXE = 'Rekarina' + EXE
 INI = 'rekarina.ini'      # the settings file beside the game
 OLD_INI = 'totk.ini'      # its name in a folder made before 1.0.0: the game and package_oot.py rename it
 SHIM = 'rekarina_dlssg.dll'   # our library between the game and Streamline, as the game folder and a release name it
-RENHDRUM = 'renhdrum.dll'     # RenHDrum's controller haptics library (tools/build_renhdrum.py, runtime/rumble_rh.c)
+RENHDRUM = 'renhdrum.dll' if WIN else 'renhdrum.so'   # RenHDrum's controller haptics library (tools/build_renhdrum.py, runtime/rumble_rh.c)
+# AMD FSR 3.1 frame generation for Linux (tools/build_ffx_linux.py, runtime/vk_ffx.cpp vk_ffx_fg_load); Windows takes AMD's own
+FFX_FG = 'libamd_fidelityfx_vk.so'
 STYLES = (('switch', 'switch'), ('xbox', 'xbox'), ('xbox-label', 'xbox-label'))   # shared-fonts-<folder>, --style
 # Libraries the game loads when they lie beside it (DLSS, FSR 3.1, frame generation). They are not ours to ship: the
 # components step downloads them from their vendors; --dlls names a folder with the player's own copies, which then
@@ -322,9 +324,14 @@ def run_tool(ctx, step, script, args, parse=None, env=None):
     command = [str(ctx.layout.python), '-X', 'faulthandler', '-c', RUN_SCRIPT, str(script), *map(str, args)]
     ctx.reporter.log('run ' + ' '.join(command[5:]))
     env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONIOENCODING='utf-8', **extra_python_path(ctx), **(env or {}))
+    # Below-normal priority, inherited by everything the tool starts (ninja, clang, the translator): an update that
+    # compiles the game code again keeps every core busy for about 15 minutes, and at normal priority whatever else the
+    # player runs meanwhile waits behind it (a report of 100 % CPU while updating, 2.0.10-rc.12). With nothing else
+    # running the steps take as long as before.
+    low = dict(creationflags=0x00004000) if WIN else dict(preexec_fn=lambda: os.nice(5))   # BELOW_NORMAL_PRIORITY_CLASS
     with open(log, 'w', encoding='utf-8', newline='\n') as out:
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ctx.layout.root, env=env,
-                                text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=not WIN)
+                                text=True, encoding='utf-8', errors='replace', bufsize=1, start_new_session=not WIN, **low)
         try:
             for line in proc.stdout:
                 out.write(line)
@@ -478,6 +485,12 @@ class OotLayout:
         """RenHDrum's library (tools/build_renhdrum.py), which the game's Vibration setting plays controllers through:
         a release carries it in bin/, a checkout has it where that build put it."""
         return self.root / 'build' / 'oot' / RENHDRUM if self.dev else self.root / 'bin' / RENHDRUM
+
+    @property
+    def ffx_fg(self):
+        """AMD FSR 3.1 frame generation for Linux (tools/build_ffx_linux.py): a Linux release carries it in bin/, a
+        checkout has it where that build put it."""
+        return self.root / 'build' / 'oot' / FFX_FG if self.dev else self.root / 'bin' / FFX_FG
 
     @property
     def patches(self):
@@ -925,12 +938,28 @@ def vendor_groups(ctx):
     return {g for name in asked for g in VENDOR_GROUPS.get(name, ())}
 
 
+# fsr4up-vk's sources (MIT), which the Linux setup builds FSR 4 from (components.build_linux_fsr)
+FSR4UP = ('vendor', 'fsr4up-vk')
+
+
 class Components(Step):
     """The upscaler libraries for this machine's graphics card, beside the game (components.py: which, from where,
-    under which license). Never fails the setup: without them the game runs in its base mode, the record says what
-    is missing, and the next run (or the launcher's Retry) downloads only that."""
+    under which license); on Linux FSR 4 is built here instead (components.build_linux_fsr). Never fails the setup:
+    without them the game runs in its base mode, the record says what is missing, and the next run (or the launcher's
+    Retry) downloads only that."""
 
     id = 'oot_components'
+
+    def linux_ffx_fg(self, ctx):
+        """Linux, when the release carries AMD frame generation and the launcher's setup did not leave AMD's group out
+        (--vendor-library)."""
+        allowed, lib = vendor_groups(ctx), getattr(ctx.layout, 'ffx_fg', None)
+        return not WIN and (allowed is None or 'fsr' in allowed) and lib is not None and lib.is_file()
+
+    def linux_fsr(self, ctx):
+        """Linux, unless the launcher's setup left AMD's library out (--vendor-library): FSR 4 built beside the game."""
+        allowed = vendor_groups(ctx)
+        return not WIN and (allowed is None or 'fsr' in allowed) and (ctx.layout.tools.joinpath(*FSR4UP) / 'src').is_dir()
 
     def key(self, ctx):
         # (our DLSS Frame Generation library, when the release carries it and the card runs DLSS Frame Generation:
@@ -940,8 +969,14 @@ class Components(Step):
         # (RenHDrum's library for any card, when the release carries it: 1.2.9 and older carried none, and a folder
         # they set up gets it at its next update)
         ours += [(RENHDRUM, ctx.layout.renhdrum)] if ctx.layout.renhdrum.is_file() else []
+        # (Linux: AMD frame generation, when the release carries it: 2.0.10-rc.24 and older carried none)
+        ours += [(FFX_FG, ctx.layout.ffx_fg)] if self.linux_ffx_fg(ctx) else []
+        # (Linux: FSR 4 built from fsr4up-vk's sources, so a folder set up before 2.0.10-rc.23 builds it at its update,
+        # and again when the sources change)
+        linux_fsr = ['linux-fsr4-1', code_stamp(ctx.layout.tools.joinpath(*FSR4UP))] if self.linux_fsr(ctx) else []
         return fingerprint('oot-components-1', components.pins_digest(), components.gpu_key(gpu), *ours,
-                           *(['vendors', *sorted(vendor_groups(ctx))] if vendor_groups(ctx) is not None else []))
+                           *(['vendors', *sorted(vendor_groups(ctx))] if vendor_groups(ctx) is not None else []),
+                           *linux_fsr)
 
     def current(self, ctx, record):
         return not record.get('failed') and all((ctx.dest / n).is_file() for n in record.get('files') or [])
@@ -960,6 +995,9 @@ class Components(Step):
             if ctx.layout.renhdrum.is_file():   # ours too, bundled: the Vibration setting plays pads through it
                 shutil.copy2(ctx.layout.renhdrum, ctx.dest / RENHDRUM)
                 ours.append(RENHDRUM)
+            if self.linux_ffx_fg(ctx):   # bundled on Linux: AMD frame generation (Windows downloads AMD's own)
+                shutil.copy2(ctx.layout.ffx_fg, ctx.dest / FFX_FG)
+                ours.append(FFX_FG)
             allowed = vendor_groups(ctx)
             files = components.FILES if allowed is None else [f for f in components.FILES if f.group in allowed]
             if allowed is not None:
@@ -970,6 +1008,17 @@ class Components(Step):
             files = result['installed'] + result['present'] + result['kept'] + ours
             for name in result['kept']:
                 rep.log(f'components: {name} in the game folder is not the pinned version: kept as it is')
+            if self.linux_fsr(ctx):
+                layout = ctx.layout
+                why = components.build_linux_fsr(
+                    ctx.dest, ctx.temp / 'components', layout.tools.joinpath(*FSR4UP), layout.llvm, layout.deps / 'include',
+                    layout.python, sysroot=layout.sysroot, log=rep.log, cancel=getattr(ctx, 'cancel', None),
+                    progress=lambda group, done, total: rep.progress(self.id, group, done, total, 'bytes'))
+                if why:
+                    rep.log(f'components: no FSR 4 for Linux: {why}')
+                    failed[components.LINUX_FSR] = why
+                elif (ctx.dest / components.LINUX_FSR).is_file():
+                    files.append(components.LINUX_FSR)
         except net.Cancelled:
             raise KeyboardInterrupt from None
         except Exception as e:   # anything else is ours to survive: the libraries are optional

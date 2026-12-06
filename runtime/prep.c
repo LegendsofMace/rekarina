@@ -108,6 +108,7 @@ const char *prep_map_now(void) { return L.map[L.cur].name; }
 
 void prep_report(void) {
     vk_pipeline_prewarm_quit();   // an exit during the entry step is not a driver crash
+    vk_pipeline_draw_wait_report();
     plat_mutex_lock(&L.lock);
     Cell tot[PREP_KINDS];
     memset(tot, 0, sizeof tot);

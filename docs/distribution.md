@@ -177,9 +177,10 @@ signature check with a local server.
 RecompLauncher (recomplauncher.com) lists Rekarina and installs it from the releases on git.rekarina.dev. The
 repository's `recomplauncher.json` tells it how (its schema: recomplauncher.com/schema/recomplauncher.json; its guide:
 github.com/elripalda/RecompLauncher, `docs/DEVELOPERS.md`), and the release tool puts the file at the root of the
-setup folder (`tools/make_rekarina_release.py` ROOT_FILES), so it is at the top of the zip and the tarball, whose one
-top folder RecompLauncher unwraps, and at the AppImage's root, where it reads it. A file only in the repository is
-never read.
+setup folder (`tools/make_rekarina_release.py` ROOT_FILES). The Windows zip holds that folder's files at its top, with
+no folder around them (`write_zip`), and the AppImage has the file at its root: the two places RecompLauncher's catalog
+reads it. A file only in the repository is never read, and one inside the zip's folder was not either (releases up to
+2.0.10-rc.25 had it there, and the catalog's health check said it was only in the repository).
 
 - **The copy:** the player's `.nup` (or its folder), checked by the main build id `e0f3ccfa`.
 - **The setup step** (`prepare`): the setup folder's Python runs `installer.oot` without a window into

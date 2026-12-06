@@ -8,7 +8,9 @@
 // turns the code cheats of every mod into patch sets cheat_<hash> when the game is built and writes
 // build-cache\cheats.status next to rekarina.exe, one line per cheat: name hash, content hash, kind, buttons, note
 // (tools/cheats.py has the format). A cheat whose status line is missing or has another content hash was added or
-// edited after the build: a data cheat runs anyway, a code cheat waits for the setup to run again.
+// edited after the build: a data cheat runs anyway, a code cheat waits for the setup to run again. A mixed cheat (code
+// writes beside data opcodes, as one that writes a code cave and the flags the cave reads) is a code cheat whose data
+// opcodes also run in the VM while it is on, its writes into main's code skipped (the patch set holds them).
 //
 // Data cheats run in a VM after Atmosphere's dmnt cheat VM (opcodes 0-A; the 0xC.. and 0xF.. extensions are not
 // supported), every presented frame while their switch is on, with registers cleared before each cheat. Memory is the
@@ -44,6 +46,7 @@ typedef struct {
     int dup;              // 1 for the first cheat of its name in its file, 2 for the next ...
     uint32_t content;     // FNV-1a 32 of its words as tools/cheats.py writes them
     int set;              // patch set, -1 none
+    int vm;               // a mixed cheat: CHEAT_CODE whose data opcodes run in the VM too
     volatile int32_t on;
     char note[STATUS_MAX];
 } Cheat;
@@ -245,6 +248,8 @@ static int skip(const uint32_t *w, int n, int i, int else_ok) {
 
 static uint64_t imm64(const uint32_t *w) { return (uint64_t)w[0] << 32 | w[1]; }
 
+static int code_write(uint64_t a) { return a >= g_main && a < g_code_end; }
+
 static void run(const Cheat *c, uint64_t keys) {
     uint64_t r[16] = {0};
     int loop[16] = {0};
@@ -258,7 +263,8 @@ static void run(const Cheat *c, uint64_t keys) {
         uint64_t rel = ((uint64_t)(f & 0xFF) << 32) | (len > 1 ? w[i + 1] : 0), v;
         switch (t) {
         case 0:   // 0TMR00AA AAAAAAAA V..: store a value at region M + A + register R
-            wr(region(x) + rel + r[y], width, width == 8 ? imm64(w + i + 2) : w[i + 2]);
+            if (!(c->vm && code_write(region(x) + rel + r[y])))   // a mixed cheat's code writes are its patch set
+                wr(region(x) + rel + r[y], width, width == 8 ? imm64(w + i + 2) : w[i + 2]);
             break;
         case 1:   // 1TMC00AA AAAAAAAA V..: if (region M + A) <cond C> V
             if (!rd(region(x) + rel, width, &v) || !compare(y, v, width == 8 ? imm64(w + i + 2) : w[i + 2])) {
@@ -560,7 +566,8 @@ void cheats_init(void) {
         CheatKind kind;
         if (status && status_of(status, key, f) && !strcmp(f[1], content)) {
             const char *k = f[2];
-            kind = !strcmp(k, "code") ? CHEAT_CODE : !strcmp(k, "key") ? CHEAT_KEY : !strcmp(k, "master") ? CHEAT_MASTER
+            c->vm = !strcmp(k, "mixed");
+            kind = !strcmp(k, "code") || c->vm ? CHEAT_CODE : !strcmp(k, "key") ? CHEAT_KEY : !strcmp(k, "master") ? CHEAT_MASTER
                  : !strcmp(k, "restore") ? CHEAT_RESTORE : !strcmp(k, "heading") ? CHEAT_HEADING
                  : !strcmp(k, "data") ? CHEAT_DATA : CHEAT_UNSUPPORTED;
             c->info.buttons = (uint32_t)strtoul(f[3], NULL, 16);
@@ -580,7 +587,8 @@ void cheats_init(void) {
         const char *v = cfg_get(c->info.key);
         c->on = kind == CHEAT_MASTER || (v && *v && strcmp(v, "0") != 0);
         if (kind == CHEAT_KEY && c->set >= 0) rt_patch_switch(c->set, 0);   // on while the buttons are held
-        if (kind == CHEAT_KEY || kind == CHEAT_DATA || (kind == CHEAT_MASTER && c->set < 0)) g_vm = 1;
+        if (kind == CHEAT_KEY || kind == CHEAT_DATA || (kind == CHEAT_MASTER && c->set < 0) || (kind == CHEAT_CODE && c->vm))
+            g_vm = 1;
         counts[kind]++;
     }
     free(status);
@@ -644,6 +652,9 @@ void cheats_frame(uint64_t frame) {
             break;
         case CHEAT_DATA:
             if (c->on) run(c, keys);
+            break;
+        case CHEAT_CODE:
+            if (c->vm && c->on && c->set >= 0) run(c, keys);
             break;
         case CHEAT_MASTER:
             if (c->set < 0) run(c, keys);

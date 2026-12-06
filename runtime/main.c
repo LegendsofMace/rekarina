@@ -32,6 +32,7 @@
 #include "host.h"
 #include "platform/platform.h"
 #include "sha256.h"
+#include "sysinfo.h"
 #include "update_note.h"
 #include "oot_achievements.h"
 
@@ -101,28 +102,55 @@ const char *rt_log_path(void) {
     return __atomic_load_n(&g_log_state, __ATOMIC_ACQUIRE) == LOG_FILE ? g_log_path : NULL;
 }
 
+// The per-user folder a run's logs go to when the game folder's logs folder cannot be written (a read-only mount, a
+// logs folder that a run under sudo made): %LOCALAPPDATA%\Rekarina\logs on Windows, $XDG_STATE_HOME/rekarina/logs or
+// ~/.local/state/rekarina/logs elsewhere. report.c packs it too. 0 when the system names no such folder.
+int rt_log_user_folder(char *out, size_t n) {
+    char base[PLAT_PATH_MAX * 3];
+    int k = -1;
+#ifdef _WIN32
+    if (plat_getenv("LOCALAPPDATA", base, sizeof base)) k = snprintf(out, n, "%s/Rekarina/logs", base);
+#else
+    if (plat_getenv("XDG_STATE_HOME", base, sizeof base)) k = snprintf(out, n, "%s/rekarina/logs", base);
+    else if (plat_getenv("HOME", base, sizeof base)) k = snprintf(out, n, "%s/.local/state/rekarina/logs", base);
+#endif
+    return k > 0 && (size_t)k < n;
+}
+
+// Moves <dir>/<stem>.log on to <stem>.1.log ... <stem>.4.log and opens a new one there; 1 when it is open.
+static int log_open_in(const char *dir, const char *stem) {
+    char from[PLAT_PATH_MAX * 3 + 16], to[PLAT_PATH_MAX * 3 + 16];
+    plat_file_mkdir_p(dir);
+    for (int i = LOG_KEEP - 1; i > 0; i--) {   // <stem>.3.log -> <stem>.4.log, ..., <stem>.log -> <stem>.1.log
+        if (i > 1) snprintf(from, sizeof from, "%s/%s.%d.log", dir, stem, i - 1);
+        else snprintf(from, sizeof from, "%s/%s.log", dir, stem);
+        snprintf(to, sizeof to, "%s/%s.%d.log", dir, stem, i);
+        if (plat_file_exists(from)) plat_file_replace(from, to);
+    }
+    snprintf(g_log_path, sizeof g_log_path, "%s/%s.log", dir, stem);
+    g_log_file = plat_append_open(g_log_path);
+    return g_log_file != NULL;
+}
+
 // Opens the log file <stem>.log for a game run (RT_FILE_STEM) or the preparation's other modes (their own stems) and
 // writes the buffered lines to it; stem NULL drops them. Runs on the main thread before the boot starts other threads.
-static void log_open(const char *stem) {
-    int game = stem != NULL;
-    char dir[PLAT_PATH_MAX * 3], from[PLAT_PATH_MAX * 3 + 16], to[PLAT_PATH_MAX * 3 + 16];
+// A timed run (--seconds) whose output goes to a file of its own is a test harness's (`> run.log 2>&1`): that file is
+// its log, and it writes no logs/<stem>.log. Every other run writes logs/ beside the executable, its output sent to a
+// file or not: when what started a player's game sent the output to a file, his rekarina.log stayed the one from an
+// older run, and the problem report packed that one (2026-12-05). When that folder cannot be written, the logs go to
+// rt_log_user_folder instead of nowhere.
+static void log_open(const char *stem, int timed) {
+    int game = stem != NULL, moved = 0;
+    char dir[PLAT_PATH_MAX * 3];
     char *cut = NULL;
-    if (game && !plat_stderr_path(dir, sizeof dir) && plat_exe_path(dir, sizeof dir)) {
+    if (game && !(timed && plat_stderr_path(dir, sizeof dir)) && plat_exe_path(dir, sizeof dir)) {
         cut = plat_last_sep(dir);
         char *f = strrchr(dir, '/');
         if (f > cut) cut = f;
     }
     if (cut && (size_t)(cut - dir) + sizeof "/logs" <= sizeof dir) {
         strcpy(cut, "/logs");
-        plat_file_mkdir_p(dir);
-        for (int i = LOG_KEEP - 1; i > 0; i--) {   // <stem>.3.log -> <stem>.4.log, ..., <stem>.log -> <stem>.1.log
-            if (i > 1) snprintf(from, sizeof from, "%s/%s.%d.log", dir, stem, i - 1);
-            else snprintf(from, sizeof from, "%s/%s.log", dir, stem);
-            snprintf(to, sizeof to, "%s/%s.%d.log", dir, stem, i);
-            if (plat_file_exists(from)) plat_file_replace(from, to);
-        }
-        snprintf(g_log_path, sizeof g_log_path, "%s/%s.log", dir, stem);
-        g_log_file = plat_append_open(g_log_path);
+        if (!log_open_in(dir, stem) && rt_log_user_folder(dir, sizeof dir)) moved = log_open_in(dir, stem);
     }
     if (!g_log_file) {
         __atomic_store_n(&g_log_state, LOG_OFF, __ATOMIC_RELEASE);
@@ -133,7 +161,7 @@ static void log_open(const char *stem) {
     plat_append_write(g_log_file, g_log_early, n);
     g_log_bytes = n;
     __atomic_store_n(&g_log_state, LOG_FILE, __ATOMIC_RELEASE);
-    rt_log("log: %s", g_log_path);
+    rt_log("log: %s%s", g_log_path, moved ? " (the game folder's logs folder cannot be written)" : "");
 }
 
 static void parse_trace(void) {
@@ -236,6 +264,30 @@ static uint64_t lifted_function(uintptr_t rip) {
 }
 
 static int readable(uint64_t a, uint64_t n) { return plat_mem_readable(a, n); }
+
+// The game's code kept in memory (Linux; platform.h plat_code_touch): a host thread at the lowest priority, holding no
+// virtual core, reads a byte of each resident page of the executable every 2 s, so the kernel takes other memory first
+// when it runs short. Without it the game's own reads (gigabytes of the game's archive in a session) pushed its code out
+// of the page cache on a 16 GB PC, and each fault on that code read it back from the disk, an SD card or the AppImage's
+// compressed image while the faulting guest thread kept its virtual core, the threads behind it waiting too: frames of
+// 100-500 ms in Longshot's measurements on such a PC (HOS_CODE_WARM, host/code_warm.c, read for its behaviour). A pass
+// reads only pages already cached, so a PC with memory to spare sees no change. REKARINA_CODE_WARM=0: no thread.
+static void code_warm_main(void *arg) {
+    (void)arg;
+    plat_thread_priority(PLAT_PRIO_IDLE);
+    for (uint64_t pass = 1;; pass++) {
+        uint64_t kept, mapped, t0 = plat_now_ns();
+        if (!plat_code_touch(&kept, &mapped)) {
+            rt_log("main: the executable's mappings were not found: its code is not kept in memory");
+            return;
+        }
+        if (pass == 1 || pass == 30 || pass % 900 == 0)
+            rt_log("main: code kept in memory: %.0f of %.0f MiB of the executable resident, read in %.2f ms (pass %llu, "
+                   "every 2 s; REKARINA_CODE_WARM)", kept * 4096.0 / 1048576.0, mapped / 1048576.0,
+                   (plat_now_ns() - t0) / 1e6, (unsigned long long)pass);
+        plat_sleep_ms(2000);
+    }
+}
 
 static void crash_handler(const PlatCrash *x) {
     static volatile int32_t busy;
@@ -634,19 +686,38 @@ int main(int argc, char **argv) {
         uint64_t ram = total > 0 ? (uint64_t)total : 0, mb = ram / 4 > 4096 ? 4096 : ram / 4;
         const char *e = cfg_get("REKARINA_WS_FLOOR_MB");
         if (e && *e) mb = strtoull(e, NULL, 10), mb = mb > ram / 2 ? ram / 2 : mb;
-        unsigned long err = 0;
-        if (mb && plat_ws_floor(mb, &err))
+        // REKARINA_WS_HARD=1 (off until measured): a hard minimum, the soft one where it is refused. A soft one did not
+        // hold on 16 GB PCs: Windows took a player's working set from 8.0 to 0.49 GB in one go with 11.8 GB of the
+        // game's memory committed, and every frame of 80 to 360 ms in that session came after it, the game's pages
+        // read back from the page file (rc.15 log, 2026-12-04).
+        unsigned long err = 0, herr = 0;
+        int hard = mb && rt_knob("WS_HARD", "0") && plat_ws_floor(mb, 1, &herr);
+        if (herr) rt_log("main: the working set's hard minimum of %llu MiB was refused (error %lu)", (unsigned long long)mb, herr);
+        if (hard)
+            rt_log("main: the working set's hard minimum is %llu MiB of the PC's %llu MiB (REKARINA_WS_HARD, "
+                   "REKARINA_WS_FLOOR_MB)", (unsigned long long)mb, (unsigned long long)ram);
+        else if (mb && plat_ws_floor(mb, 0, &err))
             rt_log("main: the working set's minimum is %llu MiB of the PC's %llu MiB (REKARINA_WS_FLOOR_MB)",
                    (unsigned long long)mb, (unsigned long long)ram);
         else if (mb && err)
             rt_log("main: the working set's minimum of %llu MiB was refused (error %lu)", (unsigned long long)mb, err);
     }
-    {   // the system, and Windows' GPU scheduling (a tester's stutter went with it turned off, 2026-11-27)
+    {
+        uint64_t k, m;
+        if (rt_knob("CODE_WARM", "1") && plat_code_touch(&k, &m) && !plat_thread_spawn(code_warm_main, NULL, "code warm", 0))
+            rt_log("main: the thread keeping the code in memory could not start");
+    }
+    {   // the system, and Windows' GPU scheduling (testers' stutter came with it turned off: platform/win32.c)
         char os[128];
-        int hs = plat_gpu_scheduling();
         if (plat_os_version(os, sizeof os))
-            rt_log("main: %s%s%s", os, plat_is_wine() ? " (Wine)" : "",
-                   hs > 0 ? ", hardware-accelerated GPU scheduling on" : hs == 0 ? ", hardware-accelerated GPU scheduling OFF" : "");
+            rt_log("main: %s%s%s", os, plat_is_wine() ? " (Wine)" : "", plat_gpu_scheduling_words());
+        // the processor by name: a report of frames the CPU side holds back said only "16 usable logical processors"
+        char cpu[128];
+        sysinfo_cpu_name(cpu, sizeof cpu);
+        uint32_t slow = 0, fast = plat_cpu_fast(&slow);
+        if (slow) rt_log("main: CPU %s, %u logical processors (%u on fast cores, %u on slower ones)", cpu[0] ? cpu : "unknown",
+                         plat_cpu_count(), fast, slow);
+        else rt_log("main: CPU %s, %u logical processors", cpu[0] ? cpu : "unknown", plat_cpu_count());
     }
     mem_cold_start();
     cfg = (RtConfig){.exefs = rt_default_exefs, .romfs = rt_default_romfs, .profile = rt_default_profile,
@@ -688,7 +759,8 @@ int main(int argc, char **argv) {
     // logs beside the game's: the walk's stderr goes nowhere
     log_open(!mode ? RT_FILE_STEM
              : !strcmp(mode, "--warm-libraries") ? RT_FILE_STEM "-warm-libraries"
-             : !strcmp(mode, "--scan-textures") ? RT_FILE_STEM "-scan-textures" : NULL);
+             : !strcmp(mode, "--scan-textures") ? RT_FILE_STEM "-scan-textures" : NULL,
+             cfg.seconds > 0);
     if (mode && !strcmp(mode, "--make-report")) return report_main();   // the launcher's "Problem report" (report.c)
     if (mode && !strcmp(mode, "--memory-test")) {   // Linux: can the GPU share the game's memory? (memtest.c)
         int memtest_main(void);

@@ -102,6 +102,14 @@ static inline uint32_t nvn2_ctl_shared(const uint8_t *c) { return nvn2_ctl(c) ? 
 static inline int nvn2_ctl_mesh_points(const uint8_t *c, const uint8_t *code, uint64_t code_size) {
     return nvn2_ctl(c) && code_size > 0x35 && (c[0x5f] != 3 || (code[0x35] & 0x0f));
 }
+// An NVN2 fragment program that asks to run after its depth and stencil tests (GLSL's layout(early_fragment_tests), the
+// driver's early-Z-force): control +0x5b non-zero, the NVN2 place of NVN's +0x718 bit 0 (as Longshot reads it,
+// gpu/vk/vk_shader.cpp, its issue 1463). Callers check the stage: in a task or mesh section +0x5b is part of the payload
+// size. Left out for a program that writes depth (the SPH's word 19 bit 1, Ryujinx ShaderHeader OmapDepth; an SPH v4's
+// first 0x50 bytes are laid out as v3's), which cannot be tested first.
+static inline int nvn2_ctl_early_tests(const uint8_t *c, const uint8_t *code, uint64_t code_size) {
+    return nvn2_ctl(c) && c[0x5b] && code_size >= 0x50 && !(nvn_ctl_u32(code, 76) & 2);
+}
 // An NVN2 program with a VOTEU whose vote goes to a uniform predicate other than UPT (bits 81..83 of the 16-byte
 // instruction): what translator patch 0042 translates otherwise than before (gfx_shader.c build_code_hash). A word of
 // the program header that reads as one only gives that program a key of its own.

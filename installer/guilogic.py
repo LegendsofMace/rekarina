@@ -24,18 +24,19 @@ from . import state as statefile
 from .events import render
 
 TEXT = Path(__file__).resolve().parent / 'text'
-UI_LANGUAGES = ('en', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'pt-BR', 'ru', 'ja', 'ko', 'zh-Hans', 'zh-Hant')
+UI_LANGUAGES = ('en', 'de', 'es', 'fr', 'it', 'nl', 'pt', 'pt-BR', 'ru', 'uk', 'ja', 'ko', 'zh-Hans', 'zh-Hant')
 # what the language switch in the window's corner shows for each
 UI_LANGUAGE_LABELS = {'en': 'English', 'de': 'Deutsch', 'es': 'Español', 'fr': 'Français', 'it': 'Italiano',
                       'nl': 'Nederlands', 'pt': 'Português (Portugal)', 'pt-BR': 'Português (Brasil)',
-                      'ru': 'Русский', 'ja': '日本語', 'ko': '한국어', 'zh-Hans': '简体中文', 'zh-Hant': '繁體中文'}
+                      'ru': 'Русский', 'uk': 'Українська', 'ja': '日本語', 'ko': '한국어', 'zh-Hans': '简体中文',
+                      'zh-Hant': '繁體中文'}
 STEP_ORDER = ('check', 'fonts', 'extract', 'lift', 'compile', 'prepare', 'dlss', 'cleanup')
 # message parameter -> catalog id prefix of the names that replace its raw values
 PARAM_NAMES = {'lang': 'lang.', 'known': 'lang.', 'step': 'step.', 'input': 'param.input.'}
 # Windows LANGIDs: the primary language (the low ten bits) picks the window language, except where a region writes
 # another one: Brazil's Portuguese, and the Chinese of zh-CN and zh-SG (Simplified) against zh-TW, zh-HK and zh-MO.
-PRIMARY_LANGS = {0x07: 'de', 0x0a: 'es', 0x0c: 'fr', 0x10: 'it', 0x13: 'nl', 0x16: 'pt', 0x19: 'ru', 0x11: 'ja',
-                 0x12: 'ko'}
+PRIMARY_LANGS = {0x07: 'de', 0x0a: 'es', 0x0c: 'fr', 0x10: 'it', 0x13: 'nl', 0x16: 'pt', 0x19: 'ru', 0x22: 'uk',
+                 0x11: 'ja', 0x12: 'ko'}
 LANG_PT_BR = 0x0416
 LANGIDS_ZH_HANS = (0x0804, 0x1004)
 LANGIDS_ZH_HANT = (0x0404, 0x0c04, 0x1404)
@@ -43,7 +44,7 @@ LANGIDS_ZH_HANT = (0x0404, 0x0c04, 0x1404)
 LOCALE_PREFIXES = (('pt-br', 'pt-BR'), ('zh-cn', 'zh-Hans'), ('zh-sg', 'zh-Hans'), ('zh-hans', 'zh-Hans'),
                    ('zh-tw', 'zh-Hant'), ('zh-hk', 'zh-Hant'), ('zh-mo', 'zh-Hant'), ('zh-hant', 'zh-Hant'),
                    ('de', 'de'), ('es', 'es'), ('fr', 'fr'), ('it', 'it'), ('nl', 'nl'), ('pt', 'pt'), ('ru', 'ru'),
-                   ('ja', 'ja'), ('ko', 'ko'))
+                   ('uk', 'uk'), ('ja', 'ja'), ('ko', 'ko'))
 
 
 def load_texts(lang):

@@ -12,6 +12,7 @@ typedef struct { uint64_t t, a, b, c; uint32_t tid; uint32_t tag; } FtEv;
 #define FT_CAP (1u << 19)
 
 int ftrace_on;
+int64_t slowcall_ns;   // DEBUG-SLOWCALL (ftrace.h)
 static FtEv *ev;
 static volatile uint32_t nev;
 static uint64_t f_first, f_count, t_open;

@@ -33,6 +33,8 @@ void plat_thread_detach(PlatThread *t);   // frees t; the thread runs on
 uint64_t plat_thread_affinity(PlatThread *t, uint64_t mask);
 uint32_t plat_cpu_count(void);            // logical processors of the machine (system info)
 uint32_t plat_cpu_usable(void);           // the ones this process may run on (its affinity mask): size thread pools by it
+int plat_cpu_cycles(uint64_t *idle, uint64_t *proc, uint64_t *tsc, int *ncpu);   // DEBUG-STALLWATCH (win32.c)
+int plat_cpu_dpc(uint64_t *dpc, uint64_t *intr, int max);   // DEBUG-CPUWATCH: per processor, ns so far (win32.c)
 uint64_t plat_thread_cpu_ns(uint32_t tid);  // CPU time of the thread with id tid (plat_thread_id) so far; 0 unknown
 // The logical processors the process may use (bit n = processor n, the first 64), into *all, and the lowest of each
 // physical core among them into *first; returns the number of physical cores, 0 when unknown.
@@ -66,6 +68,14 @@ int plat_thread_on_slow_core(void);
 // The calling thread keeps to the fastest cores from now on (Windows: its selected CPU sets; the process's other
 // threads go on as before). 1 when placed, 0 where there is nothing to do or no way.
 int plat_thread_fast_cores(void);
+// The logical processors (of group 0, inside the process's affinity) under the largest level 3 cache, where that cache
+// is at least two and a half times the smallest and serves 8 or more of them: a Ryzen X3D with two CCDs, the 3D V-Cache
+// on one (96 MB against 32 MB). Not a laptop chip whose compact cores have half the cache of the others (16 MB against
+// 8 MB, 4 cores under the larger), nor two CCDs of one size. 0 everywhere else. Read once.
+uint64_t plat_cpu_cache_cores(void);
+// The calling thread keeps to those processors from now on (Windows: its selected CPU sets; Linux: its affinity).
+// 1 when placed, 0 where there is no such cache or no way.
+int plat_thread_cache_cores(void);
 int plat_process_affinity(uint64_t mask);   // every thread of the process to the processors in mask; 1 on success
 
 // Interrupting a thread (kernel.c's asynchronous preemption). A thread makes its own handle; another thread stops it
@@ -129,9 +139,10 @@ uint64_t plat_now_ns(void);               // monotonic, high resolution, arbitra
 uint64_t plat_counter(void);              // the OS's raw monotonic counter (QPC on Windows), plat_counter_hz per second
 uint64_t plat_counter_hz(void);
 int plat_power_full(void);                // opts out of power throttling; 0 when the OS has no such control
-// A soft minimum for the process's working set of mb MiB (Windows: trimmed below it only when memory is critically
-// short); 1 when set, 0 when refused or the OS has no such control (*err: the system's error code, 0 if none).
-int plat_ws_floor(uint64_t mb, unsigned long *err);
+// A minimum for the process's working set of mb MiB; 1 when set, 0 when refused or the OS has no such control (*err: the
+// system's error code, 0 if none). Soft (hard 0; Windows: trimmed below it when memory runs short) or hard (never
+// trimmed below it: the system takes other pages first).
+int plat_ws_floor(uint64_t mb, int hard, unsigned long *err);
 // Cold memory (memory.c "Cold memory given back"). plat_mem_resident: for each of n page addresses whether the page is
 // in the process's working set (out[i] 1 or 0); 0 when that cannot be asked (Linux). plat_mem_trim: the committed
 // pages of [addr, addr + n) leave the working set: they keep their contents and come back at their next use, from
@@ -139,6 +150,11 @@ int plat_ws_floor(uint64_t mb, unsigned long *err);
 // a page that is not committed (nothing is taken then) or the platform has no such call.
 int plat_mem_resident(const uint64_t *pages, uint32_t n, uint8_t *out);
 int plat_mem_trim(uint64_t addr, uint64_t n);
+// One pass over the executable's file pages (its code and constants: its mappings that are not writable): each page the
+// page cache holds is read once, so the system counts it as in use and takes other memory first when it runs short.
+// *kept: the pages read, *mapped: the bytes looked at. 0 where the platform has no such pass (Windows: the working
+// set's minimum, plat_ws_floor, keeps the game's pages).
+int plat_code_touch(uint64_t *kept, uint64_t *mapped);
 void plat_timer_1ms(void);                // asks the OS for timed waits accurate to 1 ms or better (call before threads)
 // t * num / den for a fixed num / den without a 128-bit division per call (__udivti3 took 5% of the game's running
 // samples through plat_now_ns and rt_ticks): t * q + (t * f >> 64) with q = num / den and f = (num % den) * 2^64 / den.
@@ -183,6 +199,14 @@ static inline int plat_cond_wait_ms(PlatCond *c, PlatMutex *m, uint32_t ms) {
 }
 void plat_cond_signal(PlatCond *c);
 void plat_cond_broadcast(PlatCond *c);
+// A wait on a 32-bit word: returns at once when *w differs from expect, else sleeps until plat_addr_wake_all(w), the
+// timeout (Windows counts whole milliseconds, rounded up) or a spurious wake; the caller looks at the word again.
+// 0 when the system has no such wait (the caller then waits its own way).
+int plat_addr_wait(uint32_t *w, uint32_t expect, uint64_t timeout_ns);
+void plat_addr_wake_all(uint32_t *w);
+// A loaded module's import of fn from dll (names; dll's case ignored) pointed at hook; *orig gets what it called before.
+// 1 when the module is loaded and imports fn by name, else 0 (always 0 on Linux). For a test's diagnostics.
+int plat_hook_import(const char *module, const char *dll, const char *fn, void *hook, void **orig);
 
 // A mutex the thread that holds it may take again; unlocked as many times as locked. Zero-initialised is unlocked.
 typedef struct { PlatMutex m; uint32_t owner, depth; } PlatRMutex;
@@ -372,6 +396,9 @@ int plat_random(void *out, size_t n);     // cryptographically random bytes; 1 o
 // ---- files. Paths are UTF-8 with either separator; each implementation converts to what the OS wants.
 int plat_file_exists(const char *path);                   // 1 for a file (not a directory)
 int plat_dir_exists(const char *path);                    // 1 for a directory
+// Calls fn for each entry of dir but "." and "..", with its UTF-8 name and whether it is a directory, until fn returns
+// nonzero; the count of entries passed to fn, -1 when dir cannot be read.
+int plat_dir_each(const char *dir, int (*fn)(const char *name, int is_dir, void *ctx), void *ctx);
 // path made absolute against the working directory (not resolved further); 0 when it does not fit cap.
 int plat_full_path(const char *path, char *out, size_t cap);
 void plat_file_mkdir_p(const char *path);                 // creates every missing directory of path, itself included
@@ -503,7 +530,8 @@ uint32_t plat_thread_id(void);                            // id of the calling t
 int plat_font_path(const char *lang, char *out, size_t cap);
 // The operating system and its build ("Windows 10.0.28000") into out; 0 when unknown.
 int plat_os_version(char *out, size_t cap);
-int plat_gpu_scheduling(void);   // Windows' hardware-accelerated GPU scheduling: 1 on, 0 off, -1 not set or not Windows
+int plat_gpu_scheduling(void);   // Windows' hardware-accelerated GPU scheduling: 1 on, 0 off, -2 the driver cannot, -1 unknown
+const char *plat_gpu_scheduling_words(void);   // that answer for the log (", hardware-accelerated GPU scheduling on"), or ""
 int plat_machine_name(char *out, size_t cap);            // the firmware's product name (SMBIOS, DMI); 0: unknown
 int plat_is_wine(void);                                   // 1 when the Windows build runs under Wine; 0 elsewhere
 // The file the process's stderr (the log) goes to, as a UTF-8 path; 0 when stderr is not a file (a console, a pipe).

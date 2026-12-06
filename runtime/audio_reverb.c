@@ -57,6 +57,9 @@ void audio_reverb_update(Reverb3d *s, const Reverb3dParam *p) {
         float a=-60*n/(p->decay_time*p->sample_rate),b=a/p->hf_decay_ratio;
         float angle=radians(128*.5f*p->hf_reference/p->sample_rate),c=cosf(angle)/sinf(angle),d=gain10((b-a)/40),e=gain10((b+a)/40)*.7071f;
         s->direct[i]=e*(d*c+1)/(c+d); s->current[i]=e*(1-d*c)/(c+d); s->output[i]=(c-d)/(c+d);
+        /* A high-frequency reference of 0 makes c infinite and these 0/0: their limits as c grows, not NaN, which the
+           feedback network would keep for good. */
+        if (!isfinite(s->direct[i]) || !isfinite(s->current[i]) || !isfinite(s->output[i])) { s->direct[i]=e*d; s->current[i]=-e*d; s->output[i]=1; }
     }
     for (int i=0;i<20;i++) { unsigned n=samples(khz,p->reflection_delay*1000+early_times[i]*1000*(p->reverb_delay*.9998f+.02f)); s->early_time[i]=n<s->pre.cap?n:s->pre.cap; }
 }

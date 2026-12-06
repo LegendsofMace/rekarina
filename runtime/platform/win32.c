@@ -154,7 +154,37 @@ int plat_thread_own_core(void) {
 
 int plat_process_affinity(uint64_t mask) { return SetProcessAffinityMask(GetCurrentProcess(), (DWORD_PTR)mask) != 0; }
 
-// The CPU sets by speed, read once: the ids of the fastest efficiency class's sets, and which logical processors of group 0
+// Which CPU sets are on slower cores. Normally those below the highest efficiency class. Some hybrid Intel parts report
+// every core in one class (a laptop part with 8 cores of two logical processors and 4 of one). That happens on some
+// Windows versions and firmware. There a processor with cores of one logical processor beside cores of two is hybrid
+// and the one-processor cores are the slower ones: plain processors have the same count on every core, whether SMT is
+// on or off. The fallback is SavageWindRecomp's (runtime/platform/windows.c cores_mixed, MIT; written anew here). Only
+// group 0 is looked at for it: machines with more than 64 logical processors are not hybrid.
+typedef struct { int top, split; uint8_t lps[256]; } CpuRule;
+static void cpu_rule(const uint8_t *buf, ULONG len, CpuRule *r) {
+    int low = 256, minl = 256, maxl = 0, other_group = 0;
+    memset(r, 0, sizeof *r);
+    r->top = -1;
+    for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
+        const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
+        if (!e->size) break;
+        if (e->type == 0) {
+            if (e->eff > r->top) r->top = e->eff;
+            if (e->eff < low) low = e->eff;
+            if (e->group) other_group = 1;
+            else if (r->lps[e->core] < 255) r->lps[e->core]++;
+        }
+        at += e->size;
+    }
+    for (int c = 0; c < 256; c++)
+        if (r->lps[c]) minl = r->lps[c] < minl ? r->lps[c] : minl, maxl = r->lps[c] > maxl ? r->lps[c] : maxl;
+    r->split = !other_group && low == r->top && minl == 1 && maxl >= 2;
+}
+static int cpu_set_slow(const CpuSetInfo *e, const CpuRule *r) {
+    return r->split ? e->group == 0 && r->lps[e->core] == 1 : e->eff != r->top;
+}
+
+// The CPU sets by speed, read once: the ids of the fast cores' sets (cpu_set_slow), and which logical processors of group 0
 // are on slower cores. REKARINA_CPU_SLOW=<n> (plat_cpu_fast) calls group 0's last n logical processors slow instead, so
 // the paths below run on a machine with one kind of core.
 static struct { volatile int known; uint64_t slow_lp; ULONG fast[256]; ULONG nfast; } CS;
@@ -171,18 +201,14 @@ static void cpu_sets_read(void) {
         if (buf && info(buf, len, &len, GetCurrentProcess(), 0)) {
             uint32_t slow = 0, fast = plat_cpu_fast(&slow), n = fast + slow;
             const char *fake = cfg_env("REKARINA_CPU_SLOW");
-            int faked = fake && atoi(fake) > 0, top = -1;
-            for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
-                const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
-                if (!e->size) break;
-                if (e->type == 0 && e->eff > top) top = e->eff;
-                at += e->size;
-            }
+            int faked = fake && atoi(fake) > 0;
+            CpuRule rule;
+            cpu_rule(buf, len, &rule);
             for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
                 const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
                 if (!e->size) break;
                 if (e->type == 0) {
-                    int is_slow = faked ? e->group == 0 && e->lp >= n - slow : e->eff != top;
+                    int is_slow = faked ? e->group == 0 && e->lp >= n - slow : cpu_set_slow(e, &rule);
                     if (is_slow && e->group == 0 && e->lp < 64) CS.slow_lp |= 1ull << e->lp;
                     else if (!is_slow && CS.nfast < 256) CS.fast[CS.nfast++] = e->id;
                 }
@@ -212,6 +238,62 @@ int plat_thread_fast_cores(void) {
     return thread_sets && thread_sets(GetCurrentThread(), CS.fast, CS.nfast) ? 1 : 0;
 }
 
+uint64_t plat_cpu_cache_cores(void) {
+    static volatile int known;
+    static uint64_t mask;
+    if (__atomic_load_n(&known, __ATOMIC_ACQUIRE)) return mask;
+    DWORD_PTR proc = 0, sys = 0;
+    GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys);
+    DWORD len = 0;
+    GetLogicalProcessorInformationEx(RelationCache, NULL, &len);
+    uint8_t *buf = len ? malloc(len) : NULL;
+    uint64_t m = 0;
+    if (buf && GetLogicalProcessorInformationEx(RelationCache, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)buf, &len)) {
+        DWORD big = 0, small = ~0u;
+        for (DWORD off = 0; off < len;) {
+            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *e = (const void *)(buf + off);
+            if (!e->Size) break;
+            if (e->Relationship == RelationCache && e->Cache.Level == 3 && e->Cache.GroupMask.Group == 0) {
+                DWORD sz = e->Cache.CacheSize;
+                if (sz < small) small = sz;
+                if (sz > big) big = sz, m = (uint64_t)(e->Cache.GroupMask.Mask & proc);
+            }
+            off += e->Size;
+        }
+        if (!(small != ~0u && (uint64_t)big * 2 >= (uint64_t)small * 5 && __builtin_popcountll(m) >= 8)) m = 0;
+    }
+    free(buf);
+    // DEBUG-CACHEFAKE: REKARINA_CACHE_CORES_FAKE=<mask> stands for that cache's processors, to run the placement
+    // (perf.c rt_cache_cores) on a processor with one level 3 cache
+    const char *fake = cfg_env("REKARINA_CACHE_CORES_FAKE");
+    if (fake && *fake) m = strtoull(fake, NULL, 0) & proc;
+    mask = m;
+    __atomic_store_n(&known, 1, __ATOMIC_RELEASE);
+    return mask;
+}
+
+int plat_thread_cache_cores(void) {
+    uint64_t m = plat_cpu_cache_cores();
+    if (!m) return 0;
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    BOOL (WINAPI *info)(void *, ULONG, PULONG, HANDLE, ULONG) = (void *)GetProcAddress(k, "GetSystemCpuSetInformation");
+    BOOL (WINAPI *thread_sets)(HANDLE, const ULONG *, ULONG) = (void *)GetProcAddress(k, "SetThreadSelectedCpuSets");
+    if (!info || !thread_sets) return 0;
+    ULONG len = 0;
+    info(NULL, 0, &len, GetCurrentProcess(), 0);
+    uint8_t *buf = len ? malloc(len) : NULL;
+    ULONG ids[64], n = 0;
+    if (buf && info(buf, len, &len, GetCurrentProcess(), 0))
+        for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
+            const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
+            if (!e->size) break;
+            if (e->type == 0 && e->group == 0 && e->lp < 64 && (m >> e->lp & 1) && n < 64) ids[n++] = e->id;
+            at += e->size;
+        }
+    free(buf);
+    return n && thread_sets(GetCurrentThread(), ids, n) ? 1 : 0;
+}
+
 uint32_t plat_cpu_fast(uint32_t *slow) {
     static uint32_t fast, rest, known;
     if (!known) {
@@ -222,17 +304,12 @@ uint32_t plat_cpu_fast(uint32_t *slow) {
         if (info) info(NULL, 0, &len, GetCurrentProcess(), 0);
         uint8_t *buf = len ? malloc(len) : NULL;
         if (buf && info(buf, len, &len, GetCurrentProcess(), 0)) {
-            int top = -1;
-            for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {   // the highest efficiency class is the fastest core's
-                const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
-                if (!e->size) break;
-                if (e->type == 0 && e->eff > top) top = e->eff;
-                at += e->size;
-            }
+            CpuRule rule;   // the highest efficiency class is the fastest core's, or the split by logical processors
+            cpu_rule(buf, len, &rule);
             for (ULONG at = 0; at + sizeof(CpuSetInfo) <= len;) {
                 const CpuSetInfo *e = (const CpuSetInfo *)(buf + at);
                 if (!e->size) break;
-                if (e->type == 0) e->eff == top ? f++ : r++;
+                if (e->type == 0) cpu_set_slow(e, &rule) ? r++ : f++;
                 at += e->size;
             }
         }
@@ -254,6 +331,42 @@ void plat_thread_background(void) {
     // information class ThreadPowerThrottling is 3. Spelled out: older import headers do not have them.
     struct { ULONG version, control, state; } st = {1, 0x1, 0x1};
     SetThreadInformation(GetCurrentThread(), (THREAD_INFORMATION_CLASS)3, &st, sizeof st);
+}
+
+// DEBUG-STALLWATCH (kernel.c stall_watch): the processors' idle cycles summed, this process's cycles and the time
+// stamp counter, for the share of the machine busy and ours between two calls; *ncpu the processors. 0 when unknown.
+int plat_cpu_cycles(uint64_t *idle, uint64_t *proc, uint64_t *tsc, int *ncpu) {
+    static ULONG64 buf[256];
+    ULONG size = sizeof buf;
+    *idle = *proc = *tsc = 0;
+    *ncpu = 0;
+    if (!QueryIdleProcessorCycleTime(&size, buf)) return 0;
+    int n = (int)(size / sizeof buf[0]);
+    for (int i = 0; i < n; i++) *idle += buf[i];
+    ULONG64 pc = 0;
+    if (!QueryProcessCycleTime(GetCurrentProcess(), &pc)) return 0;
+    *proc = pc;
+    *tsc = __rdtsc();
+    *ncpu = n;
+    return 1;
+}
+
+// DEBUG-CPUWATCH (kernel.c cpu_watch): each logical processor's time in DPCs and in interrupts so far, in ns
+// (NtQuerySystemInformation's SystemProcessorPerformanceInformation, class 8: idle, kernel, user, DPC, interrupt time in
+// 100 ns units and an interrupt count; the time is charged a clock tick at a time). Returns the processors filled.
+int plat_cpu_dpc(uint64_t *dpc, uint64_t *intr, int max) {
+    typedef LONG(NTAPI * QuerySys)(ULONG, PVOID, ULONG, PULONG);
+    static QuerySys q;
+    static int tried;
+    struct Ppi { LARGE_INTEGER idle, kernel, user, dpc, intr; ULONG count; };
+    static struct Ppi buf[64];
+    if (!tried) tried = 1, q = (QuerySys)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation");
+    ULONG got = 0;
+    if (!q || q(8, buf, sizeof buf, &got) < 0) return 0;
+    int n = (int)(got / sizeof buf[0]);
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) dpc[i] = (uint64_t)buf[i].dpc.QuadPart * 100, intr[i] = (uint64_t)buf[i].intr.QuadPart * 100;
+    return n;
 }
 
 uint64_t plat_thread_cpu_ns(uint32_t tid) {
@@ -542,7 +655,12 @@ int plat_mem_trim(uint64_t addr, uint64_t n) {
     return VirtualUnlock((void *)(uintptr_t)addr, (SIZE_T)n) || GetLastError() == ERROR_NOT_LOCKED;
 }
 
-int plat_ws_floor(uint64_t mb, unsigned long *err) {
+int plat_code_touch(uint64_t *kept, uint64_t *mapped) {   // the working set's minimum does it here (plat_ws_floor)
+    *kept = *mapped = 0;
+    return 0;
+}
+
+int plat_ws_floor(uint64_t mb, int hard, unsigned long *err) {
     *err = 0;
     if (!mb) return 0;
     HANDLE tok;
@@ -560,7 +678,8 @@ int plat_ws_floor(uint64_t mb, unsigned long *err) {
     SIZE_T want = (SIZE_T)mb << 20;
     if (hi < want + ((SIZE_T)64 << 20)) hi = want + ((SIZE_T)64 << 20);   // the maximum stays soft, above the minimum
     if (SetProcessWorkingSetSizeEx(GetCurrentProcess(), want, hi,
-                                   QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE))
+                                   (hard ? QUOTA_LIMITS_HARDWS_MIN_ENABLE : QUOTA_LIMITS_HARDWS_MIN_DISABLE) |
+                                       QUOTA_LIMITS_HARDWS_MAX_DISABLE))
         return 1;
     *err = GetLastError();
     return 0;
@@ -627,6 +746,64 @@ int plat_cond_wait_ns(PlatCond *c, PlatMutex *m, uint64_t ns) {
 void plat_cond_signal(PlatCond *c) { WakeConditionVariable((PCONDITION_VARIABLE)c); }
 void plat_cond_broadcast(PlatCond *c) { WakeAllConditionVariable((PCONDITION_VARIABLE)c); }
 
+// WaitOnAddress and WakeByAddressAll (Windows 8 and later, kernelbase.dll), looked up once: the import library that
+// names them (Synchronization.lib) is not linked.
+typedef BOOL(WINAPI *WaitAddrFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
+typedef VOID(WINAPI *WakeAddrFn)(PVOID);
+static WaitAddrFn addr_wait_fn;
+static WakeAddrFn addr_wake_fn;
+static int addr_fns(void) {
+    static int state;   // 0 not looked up, 1 present, -1 absent
+    int s = __atomic_load_n(&state, __ATOMIC_ACQUIRE);
+    if (!s) {
+        HMODULE k = GetModuleHandleA("kernelbase.dll");
+        WaitAddrFn wf = k ? (WaitAddrFn)(void *)GetProcAddress(k, "WaitOnAddress") : NULL;
+        WakeAddrFn kf = k ? (WakeAddrFn)(void *)GetProcAddress(k, "WakeByAddressAll") : NULL;
+        if (wf && kf) addr_wait_fn = wf, addr_wake_fn = kf;
+        s = wf && kf ? 1 : -1;
+        __atomic_store_n(&state, s, __ATOMIC_RELEASE);
+    }
+    return s > 0;
+}
+
+int plat_addr_wait(uint32_t *w, uint32_t expect, uint64_t timeout_ns) {
+    if (!addr_fns()) return 0;
+    uint64_t ms = (timeout_ns + 999999) / 1000000;
+    addr_wait_fn(w, &expect, sizeof expect, ms >= INFINITE ? INFINITE - 1 : (DWORD)ms);
+    return 1;
+}
+
+void plat_addr_wake_all(uint32_t *w) {
+    if (addr_fns()) addr_wake_fn(w);
+}
+
+int plat_hook_import(const char *module, const char *dll, const char *fn, void *hook, void **orig) {
+    HMODULE m = GetModuleHandleA(module);
+    if (!m) return 0;
+    uint8_t *base = (uint8_t *)m;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) return 0;
+    for (const IMAGE_IMPORT_DESCRIPTOR *d = (const IMAGE_IMPORT_DESCRIPTOR *)(base + dir.VirtualAddress); d->Name; d++) {
+        // the names are read from the original thunks; without them the bound slots hold addresses, not names
+        if (_stricmp((const char *)(base + d->Name), dll) || !d->OriginalFirstThunk) continue;
+        const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)(base + d->OriginalFirstThunk);
+        IMAGE_THUNK_DATA *slots = (IMAGE_THUNK_DATA *)(base + d->FirstThunk);
+        for (; names->u1.AddressOfData; names++, slots++) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            const IMAGE_IMPORT_BY_NAME *by = (const IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData);
+            if (strcmp((const char *)by->Name, fn)) continue;
+            DWORD old;
+            if (!VirtualProtect(&slots->u1.Function, sizeof slots->u1.Function, PAGE_READWRITE, &old)) return 0;
+            *orig = (void *)slots->u1.Function;
+            __atomic_store_n(&slots->u1.Function, (ULONG_PTR)hook, __ATOMIC_SEQ_CST);
+            VirtualProtect(&slots->u1.Function, sizeof slots->u1.Function, old, &old);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // ---- files
 
 static int widen(const char *s, wchar_t *w, int cap) {
@@ -649,6 +826,25 @@ int plat_dir_exists(const char *path) {
     if (!widen(path, w, WPATH)) return 0;
     DWORD a = GetFileAttributesW(w);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+int plat_dir_each(const char *dir, int (*fn)(const char *name, int is_dir, void *ctx), void *ctx) {
+    char pat[PLAT_PATH_MAX * 3];
+    wchar_t w[WPATH];
+    if (snprintf(pat, sizeof pat, "%s/*", dir) >= (int)sizeof pat || !widen(pat, w, WPATH)) return -1;
+    WIN32_FIND_DATAW d;
+    HANDLE h = FindFirstFileW(w, &d);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    int n = 0;
+    do {
+        if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue;
+        char name[MAX_PATH * 3];
+        if (!WideCharToMultiByte(CP_UTF8, 0, d.cFileName, -1, name, sizeof name, NULL, NULL)) continue;
+        n++;
+        if (fn(name, (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, ctx)) break;
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+    return n;
 }
 
 int plat_full_path(const char *path, char *out, size_t cap) {
@@ -1999,15 +2195,60 @@ int plat_os_version(char *out, size_t cap) {
     return 1;
 }
 
-// Windows' "Hardware-accelerated GPU scheduling" (Settings > Display > Graphics): HwSchMode 2 on, 1 off, absent: the
-// system's own choice. A tester's stutter and high GPU use went away when he turned it on (2026-11-27), and the log had
-// no word of it. 1 on, 0 off, -1 not set (or not Windows).
+// Windows' "Hardware-accelerated GPU scheduling" (Settings > Display > Graphics). Two testers' stutter went away when
+// they turned it on (2026-11-27, and a GTX 1660 Ti on Windows 10 on 2026-12-05), and DLSS frame generation needs it.
+// The state in force comes from the display driver: D3DKMTQueryAdapterInfo's WDDM 2.7 caps (KMTQAITYPE_WDDM_2_7_CAPS,
+// 70: bit 0 the driver can schedule, bit 1 it does), from gdi32 by name, as the SDK's d3dkmthk.h is not in the
+// toolchain. The setting is the system's, so the first adapter that can schedule answers for all. The registry's
+// HwSchMode (2 on, 1 off) is read only where the query is missing (Windows 10 before 2004): absent, it is the system's
+// own default, which the log used to leave unsaid (a Windows 10 PC with it off, the dev PC with it on). 1 on, 0 off,
+// -2 no adapter's driver can (a GPU or a driver before WDDM 2.7), -1 unknown (or not Windows).
+typedef struct { UINT adapter; LUID luid; ULONG sources; BOOL precise; } KmtAdapterInfo;   // D3DKMT_ADAPTERINFO
+typedef struct { ULONG n; KmtAdapterInfo *a; } KmtEnumAdapters2;                         // D3DKMT_ENUMADAPTERS2
+typedef struct { UINT adapter; UINT type; void *data; UINT size; } KmtQueryAdapterInfo;   // D3DKMT_QUERYADAPTERINFO
+typedef LONG(APIENTRY *KmtEnumFn)(KmtEnumAdapters2 *);
+typedef LONG(APIENTRY *KmtQueryFn)(const KmtQueryAdapterInfo *);
+typedef LONG(APIENTRY *KmtCloseFn)(const UINT *);   // D3DKMT_CLOSEADAPTER holds the adapter's handle alone
 int plat_gpu_scheduling(void) {
+    static int known = -3;
+    if (known != -3) return known;
+    HMODULE g = GetModuleHandleW(L"gdi32.dll");
+    if (!g) g = LoadLibraryW(L"gdi32.dll");
+    KmtEnumFn en = g ? (KmtEnumFn)(void (*)(void))GetProcAddress(g, "D3DKMTEnumAdapters2") : NULL;
+    KmtQueryFn q = g ? (KmtQueryFn)(void (*)(void))GetProcAddress(g, "D3DKMTQueryAdapterInfo") : NULL;
+    KmtCloseFn cl = g ? (KmtCloseFn)(void (*)(void))GetProcAddress(g, "D3DKMTCloseAdapter") : NULL;
+    if (en && q && cl) {
+        KmtAdapterInfo a[16];
+        KmtEnumAdapters2 e = {16, a};
+        if (en(&e) == 0) {
+            int answered = 0, r = -2;
+            for (ULONG i = 0; i < e.n && i < 16; i++) {
+                UINT caps = 0;
+                KmtQueryAdapterInfo qi = {a[i].adapter, 70, &caps, sizeof caps};
+                if (q(&qi) == 0) {
+                    answered = 1;
+                    if (r == -2 && (caps & 1)) r = caps >> 1 & 1;
+                }
+                cl(&a[i].adapter);
+            }
+            if (answered) return known = r;
+        }
+    }
     DWORD v = 0, size = sizeof v;
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers", L"HwSchMode",
                      RRF_RT_REG_DWORD, NULL, &v, &size) != ERROR_SUCCESS)
-        return -1;
-    return v == 2 ? 1 : v == 1 ? 0 : -1;
+        return known = -1;
+    return known = v == 2 ? 1 : v == 1 ? 0 : -1;
+}
+
+// The words the log and the system info give plat_gpu_scheduling's answer.
+const char *plat_gpu_scheduling_words(void) {
+    int hs = plat_gpu_scheduling();
+    return hs > 0    ? ", hardware-accelerated GPU scheduling on"
+           : hs == 0 ? ", hardware-accelerated GPU scheduling OFF (Settings > System > Display > Graphics; stutter "
+                       "went away with it on for testers, and DLSS frame generation needs it)"
+           : hs == -2 ? ", hardware-accelerated GPU scheduling not offered by the graphics driver"
+                      : "";
 }
 
 // The BIOS's product name ("ROG Ally RC71L_RC71L", "Jupiter"); Wine fills the key from the host's DMI.

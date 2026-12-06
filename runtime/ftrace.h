@@ -27,6 +27,10 @@ enum {
 };
 
 extern int ftrace_on;
+// DEBUG-SLOWCALL: REKARINA_SLOWCALL_US=<us> (test runs): every host function call and every kernel call other than a
+// wait that took that long or longer is logged with its name, the time, the present and the thread (hostfn.c
+// hostfn_entry, kernel.c kern_svc); 0 off. Read when the guest's main thread starts (kernel.c stall_watch_start).
+extern int64_t slowcall_ns;
 void ftrace_ev(int tag, uint64_t a, uint64_t b, uint64_t c);
 void ftrace_ev_at(int tag, uint64_t t_ns, uint64_t a, uint64_t b, uint64_t c);
 void ftrace_frame(uint64_t frame);

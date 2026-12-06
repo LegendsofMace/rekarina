@@ -317,7 +317,16 @@ void ach_page_fonts(ImFontAtlas *fa, float scale, const char *lang) {
 
 // stale: the game's art came after the atlas was made; once made with it, a missing face never asks again (a dump
 // without the face archive would otherwise remake the atlas at every frame outside play)
-bool ach_page_fonts_stale(void) { return g_faces_wanted && !g_faces_in && !g_faces_tried && game_art_state() != 0; }
+int g_words_in = -1;   // the atlas was made with the foes' words (1) or before they were read (0)
+bool ach_page_fonts_stale(void) {
+    return (g_faces_wanted && !g_faces_in && !g_faces_tried && game_art_state() != 0) || (g_words_in == 0 && ach_foe_words());
+}
+
+const char *ach_page_foe_words(void) {
+    const char *w = ach_foe_words();
+    g_words_in = w != nullptr;
+    return w;
+}
 
 void ach_page_vk_release(void) {
     if (!g_dev) return;
@@ -347,7 +356,27 @@ const UiTextId TIER_NAME[ACH_STEPS] = {UI_ACH_BRONZE, UI_ACH_SILVER, UI_ACH_GOLD
 
 ImFont *face(bool title) { return title ? (g_ftitle ? g_ftitle : menu_title_font()) : (g_ftext ? g_ftext : ImGui::GetFont()); }
 
-float tw(ImFont *f, float size, const char *s) { return f->CalcTextSizeA(size, FLT_MAX, 0, s).x; }
+// The game's faces hold Latin and Cyrillic alone: text with a letter one lacks (a foe's name in Japanese, Korean or
+// Chinese while the menu is in another language) is drawn with the menu's text font, whose system font of the game's
+// language holds the foes' words (menu.cpp fonts_up).
+ImFont *pick(ImFont *f, const char *s) {
+    ImFont *m = ImGui::GetFont();
+    if (!f || f == m || !s) return f;
+    for (const unsigned char *p = (const unsigned char *)s; *p;) {
+        unsigned c = *p, n = c < 0x80 ? 1 : c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+        c = n == 1 ? c : c & (0x7f >> n);
+        for (unsigned k = 1; k < n; k++) {
+            if ((p[k] & 0xc0) != 0x80) return f;
+            c = c << 6 | (p[k] & 0x3f);
+        }
+        p += n;
+        if (c < 0x80 || c > 0xffff) continue;
+        if (!f->FindGlyphNoFallback((ImWchar)c)) return m->FindGlyphNoFallback((ImWchar)c) ? m : f;
+    }
+    return f;
+}
+
+float tw(ImFont *f, float size, const char *s) { return pick(f, s)->CalcTextSizeA(size, FLT_MAX, 0, s).x; }
 
 // The size at which s fits room: size, or smaller down to floor_ratio of it.
 float fit(ImFont *f, float size, const char *s, float room, float floor_ratio = 0.75f) {
@@ -369,6 +398,7 @@ float line_top(ImFont *f, float size, float mid) {
 // Text with the game's soft dark shadow, its middle at mid; align 0 left of x, 1 centred on x, 2 right of x.
 void text(ImDrawList *dl, ImFont *f, float size, float x, float mid, ImU32 col, const char *s, int align = 0,
           bool shadow = true) {
+    f = pick(f, s);
     float w = align ? tw(f, size, s) : 0;
     ImVec2 p(floorf(align == 1 ? x - w / 2 : align == 2 ? x - w : x), line_top(f, size, mid));
     int a = (int)((col >> IM_COL32_A_SHIFT) & 0xff);
@@ -710,7 +740,7 @@ float IN0() { return X0 + U(BOX_X0 + PAD); }
 float IN1() { return X0 + U(BOX_X1 - PAD); }
 
 float paragraph(ImDrawList *dl, bool draw, float y, const char *s, float size, ImU32 col, float lh = 0) {
-    ImFont *f = face(false);
+    ImFont *f = pick(face(false), s);
     float width = IN1() - IN0();
     lh = lh > 0 ? lh : floorf(size * 1.42f);
     if (strchr(s, '\n')) {   // the game's own line breaks, kept; the size lowered until the widest line fits
@@ -1249,5 +1279,6 @@ bool ach_toast_frame(const MenuTarget *, float, bool) { return false; }
 bool ach_toast_waiting(void) { return false; }
 void ach_page_fonts(ImFontAtlas *, float, const char *) {}
 bool ach_page_fonts_stale(void) { return false; }
+const char *ach_page_foe_words(void) { return nullptr; }
 void ach_page_vk_release(void) {}
 #endif

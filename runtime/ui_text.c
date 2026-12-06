@@ -77,8 +77,15 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_RENDER_SCALE_GAME] = "Game (83 %)",
     [UI_MENU_UPSCALER] = "Scaling to the window",
     [UI_MENU_UPSCALER_DESC] = "How the picture is scaled when the window is larger than the game resolution. FSR keeps "
-                              "edges and detail sharper than bilinear.",
+                              "edges and detail sharper than bilinear. Nearest neighbour keeps every pixel square: sharp "
+                              "when the window is a whole multiple of the picture (720 on 1440, 1080 on 2160).",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilinear",
+    [UI_MENU_UPSCALER_NEAREST] = "Nearest neighbour",
+    [UI_MENU_EDGE_AA] = "Edge smoothing", [UI_MENU_EDGE_AA_FXAA] = "FXAA",
+    [UI_MENU_EDGE_AA_DESC] = "FXAA over the game's own anti-aliasing, for play without DLSS, DLAA or FSR: smoother edges on "
+                             "fences, roofs and distant objects for a fraction of a millisecond, at the cost of a little fine "
+                             "detail.",
+    [UI_MENU_EDGE_AA_BASE_ONLY] = "Only with DLSS / DLAA and FSR off",
     [UI_MENU_ASPECT] = "Fit to window",
     [UI_MENU_ASPECT_DESC] = "When the window's shape differs from the game resolution's (a 16:9 picture on a 21:9 "
                             "screen): keep the picture's shape with black bars, or stretch it over the window.",
@@ -200,6 +207,34 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_NEEDS_FSR_ON] = "Needs AMD FSR / Native AA on",
     [UI_MENU_FSR1_NATIVE] = "No effect with AMD FSR 1",
     [UI_MENU_ONLY_DLSS] = "NVIDIA DLSS only",
+    [UI_MENU_DLSS5] = "NVIDIA DLSS 5",
+    [UI_MENU_DLSS5_DESC] = "NVIDIA's neural rendering model after DLSS: more detail on faces, skin and surfaces. It costs a lot of GPU time. Shown only with NVIDIA's nvngx_dlssnr.dll next to " EXE_FILE ", which Rekarina does not include. Applies at once.",
+    [UI_MENU_DLSS5_SCALE] = "DLSS 5 model resolution",
+    [UI_MENU_DLSS5_SCALE_DESC] = "The size the model works at, as a share of the picture. Lower is much faster: the model sees a smaller copy and only its changes are laid back over the full picture.",
+    [UI_MENU_DLSS5_DETAIL] = "DLSS 5 detail strength",
+    [UI_MENU_DLSS5_DETAIL_DESC] = "How far the picture moves toward the model's: 0 % is DLSS's picture alone, 100 % the model's, more goes further still.",
+    [UI_MENU_DLSS5_COLOR] = "DLSS 5 colour strength",
+    [UI_MENU_DLSS5_COLOR_DESC] = "0 % keeps the game's own colours with the model's light, 100 % takes the model's colours too, more is more saturated.",
+    [UI_MENU_DLSS5_STYLE] = "DLSS 5 style",
+    [UI_MENU_DLSS5_STYLE_DESC] = "The model's look: Standard is the strongest, Natural has gentler skin tones, Cinematic less shine and a film-like look. The model is made again, which takes a moment.",
+    [UI_MENU_DLSS5_STANDARD] = "Standard", [UI_MENU_DLSS5_NATURAL] = "Natural", [UI_MENU_DLSS5_CINEMATIC] = "Cinematic",
+    [UI_MENU_NO_CAMERA_CENTERING] = "Disable camera centering",
+    [UI_MENU_NO_CAMERA_CENTERING_DESC] = "The camera no longer turns by itself toward where the hero walks: it stays where the mouse or the stick left it. Recentering and the stick work as before.",
+    [UI_MENU_COLOR_VISION] = "Colour vision",
+    [UI_MENU_COLOR_VISION_DESC] = "For players who see some colours alike. Red-green (protan, deutan) or blue-yellow (tritan): the colours you cannot tell apart are moved toward ones you can, and the brightness of the picture stays.",
+    [UI_MENU_COLOR_VISION_PROTAN] = "Red-green (protan)", [UI_MENU_COLOR_VISION_DEUTAN] = "Red-green (deutan)",
+    [UI_MENU_COLOR_VISION_TRITAN] = "Blue-yellow (tritan)", [UI_MENU_COLOR_VISION_STRENGTH] = "Correction strength",
+    [UI_MENU_COLOR_VISION_STRENGTH_DESC] = "How far the colours are moved. Lower it if the picture looks too changed.",
+    [UI_MENU_GROUP_PAD_SPEAKER] = "Controller speaker", [UI_MENU_PAD_SPEAKER] = "Controller speaker",
+    [UI_MENU_PAD_SPEAKER_DESC] = "A DualSense plays some of the game's sounds on its own speaker, each kind where its row below says: on a USB cable, and over Bluetooth with DualSense extras on. It needs Vibration on Auto. On other controllers every sound stays on the TV.",
+    [UI_MENU_PAD_SPEAKER_IDLE] = "No DualSense is playing these sounds now: they stay on the TV.",
+    [UI_MENU_PAD_SPEAKER_VOLUME] = "Speaker volume",
+    [UI_MENU_PAD_SPEAKER_VOLUME_DESC] = "How loud the controller's speaker plays. 100 % is twice the game's own level; the system's volume for the controller applies on top.",
+    [UI_MENU_PAD_ROUTE_DESC] = "Where these sounds play: the TV alone (Off), the controller's speaker alone, or both.",
+    [UI_MENU_PAD_ROUTE_PAD] = "Controller only", [UI_MENU_PAD_ROUTE_BOTH] = "Controller + TV",
+    [UI_MENU_PAD_VOICE] = "Companion's voice", [UI_MENU_PAD_TARGET] = "Targeting", [UI_MENU_PAD_COMPANION] = "Companion's flight",
+    [UI_MENU_PAD_MUSIC] = "Instrument", [UI_MENU_PAD_PICKUP] = "Pick-ups", [UI_MENU_PAD_HEALTH] = "Low health alarm",
+    [UI_MENU_PAD_ITEMS] = "Items and fishing", [UI_MENU_PAD_CUES] = "Fairies and the hint stone", [UI_MENU_PAD_MENU] = "Menu sounds",
     [UI_MENU_FG_MULT] = "Multiplier",
     [UI_MENU_FG_MULT_DESC] = "How many frames you see for each one the game draws with DLSS frame generation: 3x and 4x on RTX 50 cards. The limit counts the frames you see. AMD FSR frame generation always shows two.",
     [UI_MENU_FG_MULT_ONLY_DLSS] = "With DLSS frame generation running",
@@ -212,11 +247,13 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT] = "Frame rate limit",
     [UI_MENU_FPS_LIMIT_DESC] = "The most frames per second the game draws. Above 60 is experimental and needs Game speed "
                                "follows the clock. "
-                               "With AMD frame generation it counts the frames you see, so the game itself draws half as many; with DLSS frame generation it counts them too, so the game draws a half, a third or a quarter as many at 2x, 3x or 4x.",
+                               "With AMD frame generation it counts the frames you see, so the game itself draws half as many; with DLSS frame generation it counts them too, so the game draws a half, a third or a quarter as many at 2x, 3x or 4x. Half the monitor rate with V-Sync keeps every frame on screen for exactly two refreshes: smooth on a 144 or 165 Hz monitor the PC can't keep up with.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     // the monitor's refresh rate; printf format with the rate in Hz when it is known
     [UI_MENU_FPS_DISPLAY] = "Monitor rate", [UI_MENU_FPS_DISPLAY_HZ] = "Monitor rate (%.0f Hz)",
+    // half the monitor's rate: with V-Sync every frame stays up for two refreshes
+    [UI_MENU_FPS_HALF] = "Half the monitor rate", [UI_MENU_FPS_HALF_HZ] = "Half the monitor rate (%.0f FPS)",
     [UI_MENU_REALTIME] = "Game speed follows the clock",
     [UI_MENU_REALTIME_DESC] = "Steps the game by real time, so a slow frame does not slow the game down.",
     [UI_MENU_CLOTH_REALTIME] = "Cloth on the clock",
@@ -378,12 +415,33 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_DASH_KEY] = "Dash key",
     [UI_MENU_DASH_KEY_DESC] = "Held while a direction is held, the hero dashes. Works while dash on the left stick's "
                               "press is on.",
+    [UI_MENU_NOTE_KEYS] = "Instrument notes", [UI_MENU_NOTE_KEYS_GAME] = "Game buttons",
+    [UI_MENU_NOTE_KEYS_ROW] = "Z X C V B", [UI_MENU_NOTE_KEYS_ARROWS] = "Right Ctrl and arrows",
+    [UI_MENU_NOTE_KEYS_DESC] = "Keys of their own for the five notes while the instrument waits for them, from the "
+                               "lowest note to the highest. The game's own keys still play. The note_keys line in "
+                               "rekarina.ini takes any five keys.",
+    [UI_MENU_NOTE_BENDS] = "Instrument bends", [UI_MENU_NOTE_BENDS_ARROWS] = "Arrows",
+    [UI_MENU_NOTE_BENDS_DESC] = "Keys of their own for the four bends while the instrument waits for notes, from the "
+                                "lowest to the highest: the stick down, the d-pad down, the d-pad up, the stick up. "
+                                "The note_bends line in rekarina.ini takes any four keys.",
     [UI_MENU_TEXT_SPEED] = "Text speed",
     [UI_MENU_TEXT_SPEED_DESC] = "How fast the letters of the dialogue, signs and the companion's lines appear: the game's "
                                 "own pace, twice or four times as fast, or each page at once. Faster dialogue leaves out "
                                 "the pauses between phrases as well.",
     [UI_MENU_TEXT_SPEED_NORMAL] = "Normal",
     [UI_MENU_TEXT_SPEED_INSTANT] = "Instant",
+    [UI_MENU_TEXT_SIZE] = "Text size",
+    [UI_MENU_TEXT_SIZE_DESC] = "Draws the letters of the dialogue, signs and the companion's lines larger than the game "
+                               "does. A change shows from the next line on.",
+    [UI_MENU_TEXT_SIZE_ORIGINAL] = "Original",
+    [UI_MENU_DAMAGE_TAKEN] = "Damage taken",
+    [UI_MENU_DAMAGE_TAKEN_DESC] = "How much of a heart the hero loses from a hit: none, half the game's, the game's, "
+                                  "twice or four times as much. Healing stays as it is. Applies at once.",
+    [UI_MENU_DAMAGE_HALF] = "Half",
+    [UI_MENU_DAMAGE_NORMAL] = "Normal",
+    [UI_MENU_DAMAGE_DOUBLE] = "Double",
+    [UI_MENU_DAMAGE_QUAD] = "Quadruple",
+    [UI_MENU_DAMAGE_NONE] = "None",
     [UI_MENU_STICK_SENS_DESC_OOT] = "Multiplies the game's own right-stick camera speed, at each of the game's camera "
                                     "speed settings. The mouse keeps its own setting.",
     [UI_MENU_VOICE_LANG] = "Voice language",
@@ -524,6 +582,23 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  "Automatic picks by the video memory other programs leave free when the game starts.",
     [UI_MENU_TEX_QUALITY_AUTO] = "Automatic", [UI_MENU_TEX_QUALITY_FULL] = "Full", [UI_MENU_TEX_QUALITY_HALF] = "Half",
     [UI_MENU_TEX_QUALITY_QUARTER] = "Quarter",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex",
+    [UI_MENU_REFLEX_DESC] = "Lowers the delay from your buttons to the picture: each frame starts as late as the GPU lets it, so it "
+                            "does not wait in a queue behind the one before. It helps where frames pile up (vsync with the GPU at its "
+                            "limit) and costs a few percent of fps where nothing limits them, so it is off by default. Boost "
+                            "also keeps the GPU's clock up, which takes more power. DLSS Frame Generation always runs with "
+                            "Reflex. Turn it off if you use NVIDIA Smooth Motion: the driver's frame generation stays at 1x "
+                            "beside it. Takes effect at the next start.",
+    [UI_MENU_REFLEX_BOOST] = "On + Boost",
+    [UI_MENU_ANTILAG] = "AMD Anti-Lag 2",
+    [UI_MENU_ANTILAG_DESC] = "Lowers the delay from your buttons to the picture: the driver starts each frame as late as the GPU lets "
+                             "it, so it does not wait in a queue behind the one before. Not with AMD frame generation. Takes effect at "
+                             "the next start.",
+    [UI_MENU_GRASS_DISTANCE] = "Grass distance",
+    [UI_MENU_GRASS_DISTANCE_DESC] = "How far around the hero the short grass blades are drawn, as a multiple of the game's own "
+                                    "22 m; they also fade out that much farther away. Farther draws more grass and costs GPU time. Takes effect at the "
+                                    "next start.",
+    [UI_MENU_GRASS_DISTANCE_GAME] = "Game's",
     [UI_MENU_SUN_SHADOW] = "Shadow resolution",
     [UI_MENU_SUN_SHADOW_DESC] = "The size of the sun's shadow map for trees, bushes and grass: larger draws their shadows finer and "
                                 "calmer while the camera moves, for a little video memory. At 3072 the shadows nearest the hero "
@@ -580,6 +655,13 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_LOG_PLACE] = "Log where I am",
     [UI_MENU_LOG_PLACE_DESC] = "Writes the map and your position into the log and copies them, so a bug report can say where it happened.",
     [UI_MENU_LOG_PLACE_DONE] = "Logged and copied",
+    [UI_MENU_BENCH] = "Run the benchmark",
+    [UI_MENU_BENCH_DESC] = "The game restarts, skips the title and visits four places at noon, 20 seconds each, then starts again as usual. The results (average fps and the 1 % and 0.1 % lows of each place, with this computer's hardware and your settings) go to rekarina-benchmark.txt in the log folder, and a problem report takes them along. Your saves aren't touched.",
+    [UI_MENU_BENCH_CONFIRM] = "Restart the game into the benchmark? It takes about three minutes, then the game starts again. Progress since your last save is lost.",
+    [UI_MENU_BENCH_YES] = "Run",
+    [UI_MENU_BENCH_LAST] = "last run: %.0f fps",
+    [UI_MENU_BENCH_STOP] = "Stop the benchmark",
+    [UI_MENU_BENCH_STOP_DESC] = "Ends the tour now, without results, and starts the game again as usual.",
     [UI_MENU_RESET] = "Reset all settings to defaults", [UI_MENU_RESET_DESC] = "Applies to every tab.",
     [UI_MENU_RESET_CONFIRM] = "Reset every setting to its default?", [UI_MENU_RESET_YES] = "Reset",
     [UI_MENU_RESET_NO] = "Cancel",
@@ -601,7 +683,7 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALING] = "Scaling", [UI_MENU_OV_LIMIT] = "Frame limit", [UI_MENU_OV_PRESENT] = "Presentation",
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, sharpness %d%%", [UI_MENU_OV_SCALE_NONE] = "none (1:1)",
-    [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
+    [UI_MENU_OV_SCALE_BILINEAR] = "bilinear", [UI_MENU_OV_SCALE_NEAREST] = "nearest neighbour",
     [UI_MENU_OV_SCALE_DOWN] = "bilinear (FSR only enlarges)",
     [UI_MENU_TAB_CHEATS] = "Cheats",
     [UI_MENU_CHEATS_NONE] = "No cheats for this game version. A mod's cheats are an Atmosphere cheat file in its "
@@ -632,6 +714,15 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_MIC_DEFAULT] = "System default",
     [UI_MENU_BG_PAUSE] = "Pause in the background",
     [UI_MENU_BG_PAUSE_DESC] = "The whole game stops while another window is in front (after Alt+Tab, for example), cutscenes too, and goes on when the game window is in front again. Saves power.",
+    [UI_MENU_FAST_FORWARD] = "Fast forward",
+    [UI_MENU_FAST_FORWARD_DESC] = "Hold it and the whole game runs faster: walks, rides, waits, cutscenes. Let go and it "
+                                  "runs at its own speed again. F2 and F3 count while the game window is in front; Both "
+                                  "triggers means the gamepad's two triggers held together. The music keeps its pace.",
+    [UI_MENU_FAST_FORWARD_TRIGGERS] = "Both triggers",
+    [UI_MENU_FAST_FORWARD_SPEED] = "Fast forward speed",
+    [UI_MENU_FAST_FORWARD_SPEED_DESC] = "How much faster the game runs while fast forward is held. The higher speeds "
+                                        "need a high frame rate: a frame steps the game 1/15 s at most, so at 30 fps it "
+                                        "runs twice as fast at most, and 400 % takes 60 fps or more.",
     [UI_MENU_PAUSE_KEY] = "Pause key",
     [UI_MENU_PAUSE_KEY_DESC] = "Stops the whole game, cutscenes too, and starts it again: the picture stands still and the window's title says Paused. Pause is the Pause/Break key; F5 to F7 for keyboards without one.",
     [UI_MENU_AMIIBO_KEY_HINT] = "%s taps the last amiibo during play, without this menu (amiibo_key in rekarina.ini; none turns it off).",
@@ -683,6 +774,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_SHOT_KEY_DESC] = "Saves the picture as a PNG into the screenshots folder beside the game. Steam and the graphics driver's overlays have their own keys.",
     [UI_MENU_SHOT_OVERLAY] = "Screenshots with the menu and overlays",
     [UI_MENU_SHOT_OVERLAY_DESC] = "Off: the screenshot shows the game alone. On: also this menu and the performance overlay when they are open.",
+    [UI_MENU_SKIP_CINEMATICS] = "Skip cutscenes",
+    [UI_MENU_SKIP_CINEMATICS_DESC] = "Story cutscenes end about a second after they start, through the game's own skip. Conversations and the walks through doors and gates play as usual.",
+    [UI_MENU_SKIP_TITLE] = "Skip title screen",
+    [UI_MENU_SKIP_TITLE_DESC] = "The game starts straight in your newest save, with no title screen or file list. Without a save the title shows as usual. After a restart.",
     [UI_MENU_SAVE_BACKUPS] = "Save backups",
     [UI_MENU_SAVE_BACKUPS_DESC] = "How many of its last saves the game keeps as backups beside your save (the save-backup folder). Each save moves the one it replaces there; the oldest beyond this count is deleted, after a lower count at the next save. The Saves page of Rekarina Launcher brings a backup back.",
     // the achievements (oot_achievements.c, ui/achievements_page.cpp)
@@ -806,6 +901,13 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER_DESC] = "Как картинка растягивается, когда окно больше разрешения игры. FSR сохраняет края и "
                               "детали чётче билинейного.",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Билинейное",
+    [UI_MENU_UPSCALER_NEAREST] = "Ближайший сосед",
+    [UI_MENU_EDGE_AA] = "Сглаживание краёв", [UI_MENU_EDGE_AA_FXAA] = "FXAA",
+    [UI_MENU_EDGE_AA_DESC] = "FXAA поверх сглаживания самой игры, для игры без DLSS, DLAA "
+                             "и FSR: ровнее края заборов, крыш и дальних объектов за "
+                             "доли миллисекунды, ценой небольшой части мелких "
+                             "деталей.",
+    [UI_MENU_EDGE_AA_BASE_ONLY] = "Только с выключенными DLSS / DLAA и FSR",
     [UI_MENU_ASPECT] = "Картинка в окне",
     [UI_MENU_ASPECT_DESC] = "Когда форма окна отличается от разрешения игры (картинка 16:9 на экране 21:9): сохранить "
                             "форму картинки с чёрными полосами или растянуть её на всё окно.",
@@ -928,6 +1030,34 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_NEEDS_FSR_ON] = "Нужен включённый AMD FSR / Native AA",
     [UI_MENU_FSR1_NATIVE] = "С AMD FSR 1 не действует",
     [UI_MENU_ONLY_DLSS] = "Только для NVIDIA DLSS",
+    [UI_MENU_DLSS5] = "NVIDIA DLSS 5",
+    [UI_MENU_DLSS5_DESC] = "Нейросетевая модель NVIDIA после DLSS: больше деталей на лицах, коже и поверхностях. Сильно нагружает видеокарту. Видна, только если файл NVIDIA nvngx_dlssnr.dll лежит рядом с " EXE_FILE "; Rekarina его не содержит. Действует сразу.",
+    [UI_MENU_DLSS5_SCALE] = "Разрешение модели DLSS 5",
+    [UI_MENU_DLSS5_SCALE_DESC] = "Размер, в котором работает модель, в доле от картинки. Меньше — намного быстрее: модель видит уменьшенную копию, а на полную картинку ложатся только её изменения.",
+    [UI_MENU_DLSS5_DETAIL] = "Сила деталей DLSS 5",
+    [UI_MENU_DLSS5_DETAIL_DESC] = "Насколько картинка сдвигается к варианту модели: 0 % — картинка DLSS, 100 % — модели, больше — ещё дальше.",
+    [UI_MENU_DLSS5_COLOR] = "Сила цвета DLSS 5",
+    [UI_MENU_DLSS5_COLOR_DESC] = "0 % оставляет цвета игры при свете модели, 100 % берёт и цвета модели, больше — насыщеннее.",
+    [UI_MENU_DLSS5_STYLE] = "Стиль DLSS 5",
+    [UI_MENU_DLSS5_STYLE_DESC] = "Вид модели: «Стандарт» — самый сильный, «Естественный» — мягче тон кожи, «Кино» — меньше блеска, как на плёнке. Модель создаётся заново, это занимает мгновение.",
+    [UI_MENU_DLSS5_STANDARD] = "Стандарт", [UI_MENU_DLSS5_NATURAL] = "Естественный", [UI_MENU_DLSS5_CINEMATIC] = "Кино",
+    [UI_MENU_NO_CAMERA_CENTERING] = "Без автоцентрирования камеры",
+    [UI_MENU_NO_CAMERA_CENTERING_DESC] = "Камера больше не поворачивается сама туда, куда идёт герой: она остаётся там, где её оставили мышь или стик. Центрирование кнопкой и стик работают как раньше.",
+    [UI_MENU_COLOR_VISION] = "Цветовое зрение",
+    [UI_MENU_COLOR_VISION_DESC] = "Для тех, кто видит некоторые цвета одинаково. Красный-зелёный (протан, дейтан) или синий-жёлтый (тритан): цвета, которые вы не различаете, сдвигаются к тем, что различаете, а яркость картинки остаётся.",
+    [UI_MENU_COLOR_VISION_PROTAN] = "Красный-зелёный (протан)", [UI_MENU_COLOR_VISION_DEUTAN] = "Красный-зелёный (дейтан)",
+    [UI_MENU_COLOR_VISION_TRITAN] = "Синий-жёлтый (тритан)", [UI_MENU_COLOR_VISION_STRENGTH] = "Сила коррекции",
+    [UI_MENU_COLOR_VISION_STRENGTH_DESC] = "Насколько сильно сдвигаются цвета. Уменьшите, если картинка кажется слишком изменённой.",
+    [UI_MENU_GROUP_PAD_SPEAKER] = "Динамик геймпада", [UI_MENU_PAD_SPEAKER] = "Динамик геймпада",
+    [UI_MENU_PAD_SPEAKER_DESC] = "DualSense играет часть звуков игры своим динамиком, каждый вид там, где говорит его строка ниже: на USB-кабеле, а по Bluetooth при включённых «Эффектах DualSense». Нужна вибрация «Авто». На других геймпадах все звуки остаются на телевизоре.",
+    [UI_MENU_PAD_SPEAKER_IDLE] = "Сейчас эти звуки не играет ни один DualSense: они остаются на телевизоре.",
+    [UI_MENU_PAD_SPEAKER_VOLUME] = "Громкость динамика",
+    [UI_MENU_PAD_SPEAKER_VOLUME_DESC] = "Насколько громко играет динамик геймпада. 100 % — вдвое громче собственного уровня игры; системная громкость геймпада действует поверх.",
+    [UI_MENU_PAD_ROUTE_DESC] = "Где играют эти звуки: только телевизор («Выкл.»), только динамик геймпада или оба.",
+    [UI_MENU_PAD_ROUTE_PAD] = "Только геймпад", [UI_MENU_PAD_ROUTE_BOTH] = "Геймпад и телевизор",
+    [UI_MENU_PAD_VOICE] = "Голос спутницы", [UI_MENU_PAD_TARGET] = "Захват цели", [UI_MENU_PAD_COMPANION] = "Полёт спутницы",
+    [UI_MENU_PAD_MUSIC] = "Инструмент", [UI_MENU_PAD_PICKUP] = "Подбор предметов", [UI_MENU_PAD_HEALTH] = "Сигнал малого здоровья",
+    [UI_MENU_PAD_ITEMS] = "Предметы и рыбалка", [UI_MENU_PAD_CUES] = "Феи и камень-подсказка", [UI_MENU_PAD_MENU] = "Звуки меню",
     [UI_MENU_FG_MULT] = "Множитель",
     [UI_MENU_FG_MULT_DESC] = "Сколько кадров вы видите на каждый кадр игры при генерации DLSS: 3× и 4× на видеокартах RTX 50. Ограничение считает кадры на экране. Генерация AMD FSR всегда даёт два.",
     [UI_MENU_FG_MULT_ONLY_DLSS] = "Только при работающей генерации DLSS",
@@ -940,10 +1070,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FPS_LIMIT] = "Ограничение частоты кадров",
     [UI_MENU_FPS_LIMIT_DESC] = "Наибольшее число кадров в секунду. Выше 60 — экспериментальный режим, нужна «Скорость "
                                "игры по часам». "
-                               "С генерацией кадров AMD считаются кадры на экране, и сама игра рисует вдвое меньше; с генерацией кадров DLSS тоже считаются кадры на экране, и игра рисует в 2, 3 или 4 раза меньше по множителю.",
+                               "С генерацией кадров AMD считаются кадры на экране, и сама игра рисует вдвое меньше; с генерацией кадров DLSS тоже считаются кадры на экране, и игра рисует в 2, 3 или 4 раза меньше по множителю. Половина частоты монитора с вертикальной синхронизацией держит каждый кадр на экране ровно два обновления: плавно на мониторе 144 или 165 Гц, за которым компьютер не успевает.",
     [UI_MENU_FPS_30] = "30 FPS", [UI_MENU_FPS_40] = "40 FPS", [UI_MENU_FPS_45] = "45 FPS",
     [UI_MENU_FPS_60] = "60 FPS", [UI_MENU_FPS_90] = "90 FPS", [UI_MENU_FPS_120] = "120 FPS", [UI_MENU_FPS_144] = "144 FPS",
     [UI_MENU_FPS_DISPLAY] = "Как у монитора", [UI_MENU_FPS_DISPLAY_HZ] = "Как у монитора (%.0f Гц)",
+    [UI_MENU_FPS_HALF] = "Половина частоты монитора", [UI_MENU_FPS_HALF_HZ] = "Половина частоты монитора (%.0f FPS)",
     [UI_MENU_REALTIME] = "Скорость игры по часам",
     [UI_MENU_REALTIME_DESC] = "Игра идёт по реальному времени, медленный кадр её не замедляет.",
     [UI_MENU_CLOTH_REALTIME] = "Ткань по часам",
@@ -1105,12 +1236,33 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_DASH_KEY] = "Клавиша рывка",
     [UI_MENU_DASH_KEY_DESC] = "Удерживайте вместе с направлением: персонаж делает рывок. Работает, когда включён "
                               "рывок нажатием левого стика.",
+    [UI_MENU_NOTE_KEYS] = "Ноты инструмента", [UI_MENU_NOTE_KEYS_GAME] = "Кнопки игры",
+    [UI_MENU_NOTE_KEYS_ROW] = "Z X C V B", [UI_MENU_NOTE_KEYS_ARROWS] = "Правый Ctrl и стрелки",
+    [UI_MENU_NOTE_KEYS_DESC] = "Свои клавиши для пяти нот, пока инструмент их ждёт, от низкой ноты к высокой. "
+                               "Клавиши игры тоже играют. Строка note_keys в rekarina.ini принимает "
+                               "любые пять клавиш.",
+    [UI_MENU_NOTE_BENDS] = "Изгибы нот", [UI_MENU_NOTE_BENDS_ARROWS] = "Стрелки",
+    [UI_MENU_NOTE_BENDS_DESC] = "Свои клавиши для четырёх изгибов, пока инструмент ждёт ноты, от нижнего к верхнему: "
+                                "стик вниз, крестовина вниз, крестовина вверх, стик вверх. Строка note_bends в "
+                                "rekarina.ini принимает любые четыре клавиши.",
     [UI_MENU_TEXT_SPEED] = "Скорость текста",
     [UI_MENU_TEXT_SPEED_DESC] = "Как быстро появляются буквы диалогов, табличек и реплик спутницы: в темпе игры, вдвое "
                                 "или вчетверо быстрее или сразу всей страницей. «Быстрые диалоги» вдобавок убирают паузы "
                                 "между фразами.",
     [UI_MENU_TEXT_SPEED_NORMAL] = "Обычная",
     [UI_MENU_TEXT_SPEED_INSTANT] = "Мгновенно",
+    [UI_MENU_TEXT_SIZE] = "Размер текста",
+    [UI_MENU_TEXT_SIZE_DESC] = "Буквы диалогов, табличек и реплик спутницы крупнее, чем в игре. Изменение видно со "
+                               "следующей строки.",
+    [UI_MENU_TEXT_SIZE_ORIGINAL] = "Как в игре",
+    [UI_MENU_DAMAGE_TAKEN] = "Получаемый урон",
+    [UI_MENU_DAMAGE_TAKEN_DESC] = "Сколько сердец герой теряет от удара: нисколько, вдвое меньше, чем в игре, как в игре, "
+                                  "вдвое или вчетверо больше. Лечение не меняется. Действует сразу.",
+    [UI_MENU_DAMAGE_HALF] = "Половина",
+    [UI_MENU_DAMAGE_NORMAL] = "Обычный",
+    [UI_MENU_DAMAGE_DOUBLE] = "Двойной",
+    [UI_MENU_DAMAGE_QUAD] = "Четверной",
+    [UI_MENU_DAMAGE_NONE] = "Без урона",
     [UI_MENU_STICK_SENS_DESC_OOT] = "Умножает скорость поворота камеры правым стиком при любой настройке скорости камеры "
                                     "в игре. У мыши своя настройка.",
     [UI_MENU_VOICE_LANG] = "Язык озвучки",
@@ -1255,6 +1407,23 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
                                  "видеопамяти меньше. «Автоматически» выбирает по видеопамяти, свободной от других программ при запуске игры.",
     [UI_MENU_TEX_QUALITY_AUTO] = "Автоматически", [UI_MENU_TEX_QUALITY_FULL] = "Полное", [UI_MENU_TEX_QUALITY_HALF] = "Половина",
     [UI_MENU_TEX_QUALITY_QUARTER] = "Четверть",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex",
+    [UI_MENU_REFLEX_DESC] = "Уменьшает задержку от кнопок до картинки: каждый кадр начинается так поздно, как позволяет видеокарта, "
+                            "и не ждёт в очереди за предыдущим. Помогает, где кадры копятся (вертикальная синхронизация при "
+                            "видеокарте на пределе), и стоит нескольких процентов fps, где их ничего не ограничивает, поэтому "
+                            "по умолчанию выключено. Boost ещё держит частоту видеокарты высокой, а это больше потребления. "
+                            "Генерация кадров DLSS всегда работает с Reflex. Выключите его, если пользуетесь NVIDIA Smooth "
+                            "Motion: генерация кадров драйвера рядом с ним остаётся на 1x. Действует со следующего запуска.",
+    [UI_MENU_REFLEX_BOOST] = "Вкл. + Boost",
+    [UI_MENU_ANTILAG] = "AMD Anti-Lag 2",
+    [UI_MENU_ANTILAG_DESC] = "Уменьшает задержку от кнопок до картинки: драйвер начинает каждый кадр так поздно, как позволяет "
+                             "видеокарта, и кадр не ждёт в очереди за предыдущим. Не вместе с генерацией кадров AMD. Действует со "
+                             "следующего запуска.",
+    [UI_MENU_GRASS_DISTANCE] = "Дальность травы",
+    [UI_MENU_GRASS_DISTANCE_DESC] = "Насколько далеко вокруг героя рисуются короткие травинки, во сколько раз дальше игровых "
+                                    "22 м; и исчезают они во столько же раз дальше. Чем дальше, тем больше травы рисует видеокарта и тем дольше "
+                                    "кадр. Действует со следующего запуска.",
+    [UI_MENU_GRASS_DISTANCE_GAME] = "Как в игре",
     [UI_MENU_SUN_SHADOW] = "Разрешение теней",
     [UI_MENU_SUN_SHADOW_DESC] = "Размер карты теней от солнца для деревьев, кустов и травы: чем больше, тем тоньше их тени и тем "
                                 "спокойнее они, пока камера движется, ценой небольшой доли видеопамяти. При 3072 ближайшие к "
@@ -1313,6 +1482,13 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_LOG_PLACE] = "Записать, где я",
     [UI_MENU_LOG_PLACE_DESC] = "Пишет в журнал карту и ваше место на ней и копирует их, чтобы в отчёте об ошибке было видно, где она случилась.",
     [UI_MENU_LOG_PLACE_DONE] = "Записано и скопировано",
+    [UI_MENU_BENCH] = "Запустить бенчмарк",
+    [UI_MENU_BENCH_DESC] = "Игра перезапускается, пропускает заставку и проходит четыре места в полдень, по 20 секунд в каждом, а потом запускается снова как обычно. Результаты (средний fps, 1 % и 0.1 % low каждого места, железо этого компьютера и ваши настройки) пишутся в rekarina-benchmark.txt в папке журналов, и отчёт о проблеме берёт их с собой. Сохранения не трогаются.",
+    [UI_MENU_BENCH_CONFIRM] = "Перезапустить игру в бенчмарк? Это займёт около трёх минут, потом игра запустится снова. Прогресс после последнего сохранения будет потерян.",
+    [UI_MENU_BENCH_YES] = "Запустить",
+    [UI_MENU_BENCH_LAST] = "в прошлый раз: %.0f fps",
+    [UI_MENU_BENCH_STOP] = "Остановить бенчмарк",
+    [UI_MENU_BENCH_STOP_DESC] = "Прерывает тур сейчас, без результатов, и запускает игру снова как обычно.",
     [UI_MENU_RESET] = "Сбросить все настройки", [UI_MENU_RESET_DESC] = "Действует на все вкладки.",
     [UI_MENU_RESET_CONFIRM] = "Сбросить все настройки к значениям по умолчанию?", [UI_MENU_RESET_YES] = "Сбросить",
     [UI_MENU_RESET_NO] = "Отмена",
@@ -1334,7 +1510,7 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALING] = "Масштабирование", [UI_MENU_OV_LIMIT] = "Лимит кадров", [UI_MENU_OV_PRESENT] = "Вывод кадров",
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, резкость %d%%", [UI_MENU_OV_SCALE_NONE] = "нет (1:1)",
-    [UI_MENU_OV_SCALE_BILINEAR] = "билинейное",
+    [UI_MENU_OV_SCALE_BILINEAR] = "билинейное", [UI_MENU_OV_SCALE_NEAREST] = "ближайший сосед",
     [UI_MENU_OV_SCALE_DOWN] = "билинейное (FSR только увеличивает)",
     [UI_MENU_TAB_CHEATS] = "Читы",
     [UI_MENU_CHEATS_NONE] = "Для этой версии игры читов нет. Читы мода — это файл читов Atmosphere в его папке cheats "
@@ -1364,6 +1540,15 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_MIC_DEFAULT] = "Системный по умолчанию",
     [UI_MENU_BG_PAUSE] = "Пауза в фоне",
     [UI_MENU_BG_PAUSE_DESC] = "Вся игра, включая заставки, стоит, пока впереди другое окно (например, после Alt+Tab), и идёт дальше, когда окно игры снова впереди. Экономит энергию.",
+    [UI_MENU_FAST_FORWARD] = "Ускорение",
+    [UI_MENU_FAST_FORWARD_DESC] = "Пока держите, вся игра идёт быстрее: ходьба, поездки, ожидание, заставки. Отпустите, и "
+                                  "она снова идёт со своей скоростью. F2 и F3 работают, когда окно игры впереди; «Оба "
+                                  "курка» — оба курка геймпада, зажатые вместе. Музыка играет в своём темпе.",
+    [UI_MENU_FAST_FORWARD_TRIGGERS] = "Оба курка",
+    [UI_MENU_FAST_FORWARD_SPEED] = "Скорость ускорения",
+    [UI_MENU_FAST_FORWARD_SPEED_DESC] = "Во сколько раз быстрее идёт игра, пока ускорение зажато. Высоким скоростям "
+                                        "нужен высокий fps: кадр двигает игру самое большее на 1/15 с, поэтому при 30 "
+                                        "fps игра идёт быстрее самое большее вдвое, а 400 % требует 60 fps и выше.",
     [UI_MENU_PAUSE_KEY] = "Клавиша паузы",
     [UI_MENU_PAUSE_KEY_DESC] = "Останавливает всю игру, включая заставки, и запускает снова: картинка замирает, а в заголовке окна написано Paused. Pause — клавиша Pause/Break; F5–F7 — для клавиатур без неё.",
     [UI_MENU_AMIIBO_KEY_HINT] = "%s прикладывает последний amiibo прямо в игре, без этого меню (amiibo_key в rekarina.ini; none отключает).",
@@ -1414,6 +1599,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SHOT_KEY_DESC] = "Сохраняет картинку в PNG в папку screenshots рядом с игрой. У Steam и оверлеев драйвера видеокарты свои клавиши.",
     [UI_MENU_SHOT_OVERLAY] = "Снимки с меню и оверлеями",
     [UI_MENU_SHOT_OVERLAY_DESC] = "Выкл.: на снимке только игра. Вкл.: также это меню и оверлей производительности, если они открыты.",
+    [UI_MENU_SKIP_CINEMATICS] = "Пропускать заставки",
+    [UI_MENU_SKIP_CINEMATICS_DESC] = "Сюжетные заставки заканчиваются примерно через секунду после начала, через собственный пропуск игры. Разговоры и проходы через двери и ворота идут как обычно.",
+    [UI_MENU_SKIP_TITLE] = "Пропускать титульный экран",
+    [UI_MENU_SKIP_TITLE_DESC] = "Игра сразу загружает ваше последнее сохранение, без титульного экрана и списка сохранений. Без сохранения титульный экран показывается как обычно. После перезапуска.",
     [UI_MENU_SAVE_BACKUPS] = "Резервные копии сохранений",
     [UI_MENU_SAVE_BACKUPS_DESC] = "Сколько своих последних сохранений игра хранит как резервные копии рядом с вашим сохранением (папка save-backup). Каждое сохранение переносит туда то, которое заменяет; самое старое сверх этого числа удаляется, а после уменьшения числа — при следующем сохранении. Вернуть копию можно на странице «Сохранения» в Rekarina Launcher.",
     // the achievements (oot_achievements.c, ui/achievements_page.cpp)
@@ -1568,6 +1757,12 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_UPSCALER_DESC] = "Como a imagem é ampliada quando a janela é maior que a resolução do jogo. O FSR mantém "
                               "bordas e detalhes mais nítidos que o bilinear.",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1", [UI_MENU_UPSCALER_BILINEAR] = "Bilinear",
+    [UI_MENU_UPSCALER_NEAREST] = "Vizinho mais próximo",
+    [UI_MENU_EDGE_AA] = "Suavização de bordas", [UI_MENU_EDGE_AA_FXAA] = "FXAA",
+    [UI_MENU_EDGE_AA_DESC] = "FXAA sobre o anti-aliasing do próprio jogo, para jogar sem DLSS, DLAA ou FSR: bordas mais "
+                             "suaves em cercas, telhados e objetos distantes por uma fração de milissegundo, ao custo de um "
+                             "pouco de detalhe fino.",
+    [UI_MENU_EDGE_AA_BASE_ONLY] = "Só com DLSS / DLAA e FSR desligados",
     [UI_MENU_ASPECT] = "Ajuste à janela",
     [UI_MENU_ASPECT_DESC] = "Quando o formato da janela difere do da resolução do jogo (uma imagem 16:9 numa tela "
                             "21:9): manter o formato da imagem com barras pretas ou esticá-la sobre a janela.",
@@ -1641,6 +1836,13 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_LOG_PLACE] = "Registrar onde estou",
     [UI_MENU_LOG_PLACE_DESC] = "Escreve o mapa e a sua posição no log e os copia, para que um relatório de bug possa dizer onde aconteceu.",
     [UI_MENU_LOG_PLACE_DONE] = "Registrado e copiado",
+    [UI_MENU_BENCH] = "Executar o benchmark",
+    [UI_MENU_BENCH_DESC] = "O jogo reinicia, pula a tela de título e visita quatro lugares ao meio-dia, 20 segundos em cada, e depois inicia de novo normalmente. Os resultados (fps médio e os lows de 1 % e 0,1 % de cada lugar, com o hardware deste computador e suas configurações) vão para rekarina-benchmark.txt na pasta de logs, e um relatório do problema os leva junto. Seus saves não são tocados.",
+    [UI_MENU_BENCH_CONFIRM] = "Reiniciar o jogo no benchmark? Leva cerca de três minutos, depois o jogo inicia de novo. O progresso desde o último salvamento é perdido.",
+    [UI_MENU_BENCH_YES] = "Executar",
+    [UI_MENU_BENCH_LAST] = "última vez: %.0f fps",
+    [UI_MENU_BENCH_STOP] = "Parar o benchmark",
+    [UI_MENU_BENCH_STOP_DESC] = "Encerra o percurso agora, sem resultados, e inicia o jogo de novo normalmente.",
     [UI_MENU_MENU_GUIDE] = "O botão Guia ou o touchpad abre este menu",
     [UI_MENU_MENU_GUIDE_DESC] = "O botão Guia do controle (o botão Xbox, o botão PS) abre e fecha este menu, como Menos e Mais juntos. Apertar o touchpad de um controle PlayStation faz o mesmo, para quando um app de streaming fica com o botão Guia. No Windows, a Xbox Game Bar pode pegar o botão Guia antes que o jogo o veja: desative o atalho de controle da Game Bar nas Configurações do Windows ou use Menos e Mais.",
     [UI_MENU_DEFAULT_IS] = "Padrão: %s",
@@ -1909,7 +2111,7 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_OV_SCALING] = "Escala", [UI_MENU_OV_LIMIT] = "Limite de quadros", [UI_MENU_OV_PRESENT] = "Apresentação",
     [UI_MENU_OV_FMT_SIZE] = "%ux%u", [UI_MENU_OV_FMT_SCENE] = "%ux%u, %.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1, nitidez %d%%", [UI_MENU_OV_SCALE_NONE] = "nenhuma (1:1)",
-    [UI_MENU_OV_SCALE_BILINEAR] = "bilinear",
+    [UI_MENU_OV_SCALE_BILINEAR] = "bilinear", [UI_MENU_OV_SCALE_NEAREST] = "vizinho mais próximo",
     [UI_MENU_FOV] = "Campo de visão",
     [UI_MENU_FOV_DESC] = "Quanto do mundo a câmera mostra, em porcentagem do original do jogo. Só na versão 1.4.3 do "
                          "jogo.",
@@ -2021,6 +2223,16 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_DASH_KEY] = "Tecla de disparada",
     [UI_MENU_DASH_KEY_DESC] = "Segurada junto com uma direção, o herói dispara. Funciona com a disparada ao apertar o "
                               "analógico esquerdo ligada.",
+    [UI_MENU_NOTE_KEYS] = "Notas do instrumento", [UI_MENU_NOTE_KEYS_GAME] = "Botões do jogo",
+    [UI_MENU_NOTE_KEYS_ROW] = "Z X C V B", [UI_MENU_NOTE_KEYS_ARROWS] = "Ctrl direito e setas",
+    [UI_MENU_NOTE_KEYS_DESC] = "Teclas próprias para as cinco notas enquanto o instrumento espera por elas, da "
+                               "nota mais grave à mais aguda. As teclas do jogo continuam tocando. A linha "
+                               "note_keys do rekarina.ini aceita quaisquer cinco teclas.",
+    [UI_MENU_NOTE_BENDS] = "Inflexões do instrumento", [UI_MENU_NOTE_BENDS_ARROWS] = "Setas",
+    [UI_MENU_NOTE_BENDS_DESC] = "Teclas próprias para as quatro inflexões enquanto o instrumento espera notas, da "
+                                "mais baixa à mais alta: analógico para baixo, direcional para baixo, direcional "
+                                "para cima, analógico para cima. A linha note_bends do rekarina.ini aceita "
+                                "quaisquer quatro teclas.",
     [UI_MENU_TEXT_SPEED] = "Velocidade do texto",
     [UI_MENU_TEXT_SPEED_DESC] = "A rapidez com que aparecem as letras dos diálogos, placas e falas da companheira: o "
                                 "ritmo do jogo, duas ou quatro vezes mais rápido, ou cada página de uma vez. Diálogos "
@@ -2344,6 +2556,11 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                               "FSR 比双线性更能保留边缘和细节。",
     [UI_MENU_UPSCALER_FSR] = "AMD FSR 1",
     [UI_MENU_UPSCALER_BILINEAR] = "双线性",
+    [UI_MENU_UPSCALER_NEAREST] = "最近邻",
+    [UI_MENU_EDGE_AA] = "边缘平滑", [UI_MENU_EDGE_AA_FXAA] = "FXAA",
+    [UI_MENU_EDGE_AA_DESC] = "在游戏自身的抗锯齿之上再做一次 FXAA，用于不开 DLSS、DLAA 或 FSR "
+                             "的情况：栅栏、屋顶和远处物体的边缘更平滑，开销不到一毫秒，代价是少许细节。",
+    [UI_MENU_EDGE_AA_BASE_ONLY] = "仅在关闭 DLSS / DLAA 和 FSR 时可用",
     [UI_MENU_ASPECT] = "适应窗口",
     [UI_MENU_ASPECT_DESC] = "当窗口宽高比和游戏分辨率不同时（21:9 屏幕上显示 16:9 画面）："
                             "用黑边保持画面比例，或拉伸铺满窗口。",
@@ -2442,6 +2659,13 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_LOG_PLACE] = "记录我的位置",
     [UI_MENU_LOG_PLACE_DESC] = "把地图和你的位置写入日志并复制，便于错误报告说明发生的地点。",
     [UI_MENU_LOG_PLACE_DONE] = "已记录并复制",
+    [UI_MENU_BENCH] = "运行基准测试",
+    [UI_MENU_BENCH_DESC] = "游戏会重新启动，跳过标题画面，在正午依次前往四个地点，每处 20 秒，然后照常重新启动。结果（每个地点的平均帧率、1% 和 0.1% 低帧率，以及这台电脑的硬件和你的设置）写入日志文件夹中的 rekarina-benchmark.txt，问题报告也会带上它。不会动你的存档。",
+    [UI_MENU_BENCH_CONFIRM] = "现在重新启动游戏并运行基准测试吗？大约需要三分钟，之后游戏会重新启动。上次存档之后的进度会丢失。",
+    [UI_MENU_BENCH_YES] = "运行",
+    [UI_MENU_BENCH_LAST] = "上次：%.0f fps",
+    [UI_MENU_BENCH_STOP] = "停止基准测试",
+    [UI_MENU_BENCH_STOP_DESC] = "立即结束巡游，不保存结果，然后照常重新启动游戏。",
     [UI_MENU_MENU_GUIDE] = "指南键或触控板打开此菜单",
     [UI_MENU_MENU_GUIDE_DESC] = "手柄的指南键（Xbox 键、PS 键）可打开和关闭此菜单，与同时按减号和加号相同。按下 PlayStation 手柄的触控板效果相同，适用于串流应用占用指南键的情况。在 Windows 上，Xbox Game Bar 可能在游戏收到之前截走指南键：请在 Windows 设置中关闭 Game Bar 的手柄快捷方式，或改用减号和加号。",
     [UI_MENU_DEFAULT_IS] = "默认：%s",
@@ -2807,7 +3031,7 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_OV_FMT_SCENE] = "%ux%u，%.0f%%",
     [UI_MENU_OV_FMT_FSR] = "AMD FSR 1，锐度 %d%%",
     [UI_MENU_OV_SCALE_NONE] = "无（1:1）",
-    [UI_MENU_OV_SCALE_BILINEAR] = "双线性",
+    [UI_MENU_OV_SCALE_BILINEAR] = "双线性", [UI_MENU_OV_SCALE_NEAREST] = "最近邻",
     [UI_MENU_SHADOW_RES] = "阴影贴图尺寸",
     [UI_MENU_SHADOW_RES_DESC] = "太阳阴影贴图的尺寸。游戏自身的尺寸随视角变化，靠近地面时降到约 400，因此树叶阴影显得块状并且跳动；固定尺寸能让阴影稳定、更清晰。高于 1024 时阴影会占用更多 "
                                 "GPU 时间和显存；256 比游戏自身的尺寸更粗糙，适合显存带宽不足的集成显卡。",
@@ -2875,6 +3099,13 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
                                 "直到摇杆回到中间或再次按下；键盘上按住冲刺键效果相同。游戏原本的按键照常使用，冲刺途中也一样。",
     [UI_MENU_DASH_KEY] = "冲刺键",
     [UI_MENU_DASH_KEY_DESC] = "与方向一同按住时，主角冲刺。需开启“按下左摇杆冲刺”。",
+    [UI_MENU_NOTE_KEYS] = "乐器音符", [UI_MENU_NOTE_KEYS_GAME] = "游戏按键",
+    [UI_MENU_NOTE_KEYS_ROW] = "Z X C V B", [UI_MENU_NOTE_KEYS_ARROWS] = "右 Ctrl 和方向键",
+    [UI_MENU_NOTE_KEYS_DESC] = "乐器等待演奏时，五个音符使用各自的按键，从最低音到最高音。游戏自己的按键仍可演奏。"
+                               "rekarina.ini 的 note_keys 行可设置任意五个键。",
+    [UI_MENU_NOTE_BENDS] = "乐器变调", [UI_MENU_NOTE_BENDS_ARROWS] = "方向键",
+    [UI_MENU_NOTE_BENDS_DESC] = "乐器等待演奏时，四种变调使用各自的按键，从最低到最高：摇杆下、十字键下、"
+                                "十字键上、摇杆上。rekarina.ini 的 note_bends 行可设置任意四个键。",
     [UI_MENU_TEXT_SPEED] = "文字速度",
     [UI_MENU_TEXT_SPEED_DESC] = "对话、告示牌和同伴台词的文字出现速度：游戏原本的节奏、两倍或四倍速，或整页立即显示。"
                                 "“更快的对话”还会去掉句子之间的停顿。",

@@ -417,6 +417,27 @@ void mem_heap_need(uint64_t a, uint64_t n) {
         if (!__atomic_load_n(&hz_made[r], __ATOMIC_ACQUIRE)) hz_commit(r);
 }
 
+// Whether the host may read [a, a+n) without a fault of its own: inside the heap's committed regions (a region not
+// committed yet would be committed by the fault hook: a wish to read is no reason to) or the alias region's mapped
+// pages. Elsewhere 0. Takes no lock (the audio render thread asks it, pad_speaker.c): the game's own buffers do not go
+// away while it plays from them.
+int mem_guest_readable(uint64_t a, uint64_t n) {
+    if (!n || a + n < a) return 0;
+    uint64_t b = L.heap.base, size = __atomic_load_n(&hz_size, __ATOMIC_ACQUIRE);
+    if (a >= b && a + n <= b + size) {
+        if (!hz_on) return 1;
+        for (uint64_t r = (a - b) >> HZ_SHIFT; r <= (a + n - 1 - b) >> HZ_SHIFT; r++)
+            if (!__atomic_load_n(&hz_made[r], __ATOMIC_ACQUIRE)) return 0;
+        return 1;
+    }
+    if (alias_pages && a >= L.alias.base && a + n <= L.alias.base + L.alias.size) {
+        for (uint64_t p = (a - L.alias.base) / PAGE; p <= (a + n - 1 - L.alias.base) / PAGE; p++)
+            if (!__atomic_load_n(&alias_pages[p], __ATOMIC_ACQUIRE)) return 0;
+        return 1;
+    }
+    return 0;
+}
+
 void mem_heap_commit(uint64_t *committed, uint64_t *size) {
     *size = __atomic_load_n(&hz_size, __ATOMIC_ACQUIRE);
     uint64_t c = (uint64_t)__atomic_load_n(&hz_regions, __ATOMIC_RELAXED) << HZ_SHIFT;

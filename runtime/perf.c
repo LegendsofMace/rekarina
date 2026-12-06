@@ -87,6 +87,16 @@ void sec_init(void) {
     lf_on = rt_knob("LONGFRAME", "1");
     const char *e = cfg_get("REKARINA_SECTIONS");
     if (e && *e) {
+        // The previous start's rows move to <name>.1<ext> first: the benchmark starts the game again when it is done,
+        // and that start left a tester's file with its header alone (BigRob, 2026-12-05).
+        char old[1024];
+        const char *dot = strrchr(e, '.'), *sep = strrchr(e, '\\'), *sl = strrchr(e, '/');
+        if (sl > sep) sep = sl;
+        size_t stem = dot && dot > (sep ? sep : e) ? (size_t)(dot - e) : strlen(e);
+        if (snprintf(old, sizeof old, "%.*s.1%s", (int)stem, e, e + stem) < (int)sizeof old) {
+            remove(old);
+            rename(e, old);
+        }
         sec_f = fopen(e, "w");
         if (!sec_f) rt_log("sec: REKARINA_SECTIONS: cannot write %s", e);
         else setvbuf(sec_f, NULL, _IOFBF, 1 << 20);
@@ -131,7 +141,9 @@ void sec_peak(int kind, uint64_t v) {   // v is a count: stored so that the row'
     while (t > o && !__atomic_compare_exchange_n(&sec_peaks[kind], &o, t, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
 }
 
-// VMA's vkAllocateMemory (vk_device.c): every call is summed by the thread class, one of 32 MiB or more gets a log line.
+// VMA's vkAllocateMemory (vk_device.c): every call is summed by the thread class; one of 32 MiB or more gets a log line,
+// and so does one of 4 ms or more (the first 200): in a field walk one call under 32 MiB took 16.5 ms on the game's thread
+// inside the texture pool's update, under the texture lock, and its size said nothing in the log (2026-12-03).
 static volatile int64_t lf_alloc_ticks, lf_alloc_size;   // the frame's slowest vkAllocateMemory (long-frame report)
 void sec_alloc_note(uint64_t size, uint32_t type, uint64_t ticks) {
     uint32_t tid = plat_thread_id();
@@ -141,6 +153,11 @@ void sec_alloc_note(uint64_t size, uint32_t type, uint64_t ticks) {
     if ((int64_t)ticks > o &&
         __atomic_compare_exchange_n(&lf_alloc_ticks, &o, (int64_t)ticks, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
         __atomic_store_n(&lf_alloc_size, (int64_t)size, __ATOMIC_RELAXED);
+    static volatile int32_t slow_lines;
+    if (size < 32ull << 20 && sec_ticks_ms(ticks) >= 4.0 && plat_inc32(&slow_lines) <= 200)
+        rt_log("sec: vkAllocateMemory frame %llu: %s thread %u, %.2f MiB type %u: %.2f ms (a slow one)",
+               (unsigned long long)sec_frame_now, replay ? "the replay" : "another", tid, size / 1048576.0, type,
+               sec_ticks_ms(ticks));
     if (size >= 32ull << 20)
         rt_log("sec: vkAllocateMemory frame %llu: %s thread %u, %.0f MiB type %u: %.2f ms",
                (unsigned long long)sec_frame_now, replay ? "the replay" : "another", tid,
@@ -169,6 +186,7 @@ static void sec_frame(uint64_t frame, uint64_t d, uint64_t rep, const uint64_t *
     }
     if (!sec_f) return;   // the CSV row and the load line below: only with REKARINA_SECTIONS
     fprintf(sec_f, "\n");
+    if (!(frame % 600)) fflush(sec_f);   // a run that ends without the exit path (a crash, a killed process) keeps its rows
     if (frame % 60) return;
     int reg, unres;
     vk_tpool_backlog(&reg, &unres);
@@ -215,7 +233,40 @@ void perf_main_thread(void) { prof_main_tid = plat_thread_id(); }
 // where a desktop of like speed per core makes ~100. REKARINA_FAST_CORES=1 keeps both threads on the fast cores (their
 // CPU sets), a test.
 static struct { volatile uint32_t n[2], slow[2]; int on, placed[2]; } PC = {.on = -1};
+// ---- Ryzen X3D processors with two CCDs (7900X3D, 7950X3D, 9900X3D, 9950X3D) have the 3D V-Cache's large level 3
+// cache on one CCD only. Windows moves a game's threads there only when its Game Bar knows the program as a game, and
+// it does not know this one; Linux's scheduler prefers the faster-clocked CCD. So the game's threads and the replay ran
+// on both, half of them without the cache. With REKARINA_CACHE_CORES (default 1) the game's threads (kernel.c
+// thread_main, kern_main_thread) and the presenting thread, which replays the frame (perf_core_sample), keep to the
+// processors of the largest level 3 cache (platform.h plat_cpu_cache_cores), as on a one-CCD X3D; the replay's chunk
+// threads (vk_exec.c) too where that cache serves 16 or more processors: on the 12-core parts its 12 would be crowded
+// by the game's eight cores, the presenting thread and six chunk threads. The renderer's other workers (pipeline
+// builds, texture readers, the translator's process) stay where the system puts them. The idea and the measurement
+// are the Longshot project's (b3c09823, read for behaviour): a 9950X3D with SMT off at the Market, 57.0 -> 59.7 fps,
+// the replay 12.2 -> 10.7 ms a frame.
+int rt_cache_cores(int who) {
+    static volatile int on = -1;
+    static int n;
+    int v = __atomic_load_n(&on, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        uint64_t m = plat_cpu_cache_cores();
+        int k = __builtin_popcountll(m);
+        v = m && rt_knob("CACHE_CORES", "1");
+        n = k;
+        if (__atomic_exchange_n(&on, v, __ATOMIC_ACQ_REL) < 0 && m)
+            rt_log("cpu: %d logical processors share the largest level 3 cache, a smaller one serves the rest: %s", k,
+                   v ? "the game's threads and the replay keep to them (REKARINA_CACHE_CORES=0 leaves the system's choice)"
+                     : "left to the system (REKARINA_CACHE_CORES=0)");
+    }
+    if (v <= 0 || (who == 2 && n < 16)) return 0;
+    return plat_thread_cache_cores();
+}
+
 void perf_core_sample(int who) {   // who: 0 the game's main thread, 1 the presenting thread
+    {   // the presenting thread once on the X3D cache's CCD (rt_cache_cores; the game's main thread is placed at its start)
+        static volatile int placed;
+        if (who == 1 && !placed && !__atomic_exchange_n(&placed, 1, __ATOMIC_RELAXED)) rt_cache_cores(1);
+    }
     if (PC.on < 0) {
         uint32_t slow = 0;
         plat_cpu_fast(&slow);
@@ -356,6 +407,68 @@ void perf_summary_flush(void) {   // at exit (prof_write)
     pacelog_write();   // DEBUG-PACELOG (frame_rate.c)
 }
 
+// Benchmark windows (oot_warp.c, REKARINA_BENCHMARK): the frames between perf_bench_begin and perf_bench_end on the
+// summary's clock, in a histogram of their own beside the 60 s summary. The tour asks from the game's main thread; the
+// present thread takes each step at its next frame (bw_state: 0 idle, 1 start asked, 2 counting, 3 stop asked, 4 the
+// window is in bw until perf_bench_result takes it).
+static struct { uint64_t t0, t1, frames, sum, over25, over50; uint32_t hist[FT_BINS]; } bw;
+static volatile int32_t bw_state;
+
+void perf_bench_begin(void) { __atomic_store_n(&bw_state, 1, __ATOMIC_RELEASE); }
+void perf_bench_end(void) {
+    int32_t want = 2;
+    if (!__atomic_compare_exchange_n(&bw_state, &want, 3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && want == 1)
+        __atomic_store_n(&bw_state, 0, __ATOMIC_RELEASE);   // stopped before a frame started it: no window
+}
+
+// The frame time at or under which all but share of the window's frames came (the slowest share), from the top of
+// its bin; 0 without frames.
+static uint64_t bw_low(double share) {
+    uint64_t cut = (uint64_t)(bw.frames * share + 0.999999), acc = 0;
+    if (!cut) cut = 1;
+    for (int b = FT_BINS - 1; b >= 0; b--)
+        if ((acc += bw.hist[b]) >= cut) return (uint64_t)(b + 1) * 250000ull;
+    return 0;
+}
+
+int perf_bench_result(PerfBench *out) {
+    if (__atomic_load_n(&bw_state, __ATOMIC_ACQUIRE) != 4) return 0;
+    memset(out, 0, sizeof *out);
+    out->frames = bw.frames, out->over25 = bw.over25, out->over50 = bw.over50;
+    out->secs = (bw.t1 - bw.t0) / 1e9;
+    if (bw.frames && bw.sum) {
+        uint64_t l1 = bw_low(0.01), l01 = bw_low(0.001);
+        out->mean_fps = bw.frames * 1e9 / bw.sum;
+        out->low1_fps = l1 ? 1e9 / l1 : 0;
+        out->low01_fps = l01 ? 1e9 / l01 : 0;
+    }
+    __atomic_store_n(&bw_state, 0, __ATOMIC_RELEASE);
+    return 1;
+}
+
+static void bw_frame(uint64_t now, uint64_t d) {
+    switch (__atomic_load_n(&bw_state, __ATOMIC_ACQUIRE)) {
+    case 1:
+        memset(&bw, 0, sizeof bw);
+        bw.t0 = now;
+        __atomic_store_n(&bw_state, 2, __ATOMIC_RELEASE);
+        return;
+    case 2: {
+        uint64_t b = d / 250000ull;
+        bw.frames++, bw.sum += d;
+        bw.hist[b < FT_BINS ? b : FT_BINS - 1]++;
+        bw.over25 += d > 25000000ull, bw.over50 += d > 50000000ull;
+        return;
+    }
+    case 3:
+        bw.t1 = now;
+        __atomic_store_n(&bw_state, 4, __ATOMIC_RELEASE);
+        return;
+    default:
+        return;
+    }
+}
+
 // One frame of the summaries and the file: d its interval on the frame clock (shown_ns below), d_call between the present
 // calls, rep its replay time and wait its render-thread waits (both of the present call that made the frame).
 static void ft_frame(uint64_t frame, uint64_t now, uint64_t d, uint64_t d_call, uint64_t shown, int64_t rep,
@@ -374,6 +487,7 @@ static void ft_frame(uint64_t frame, uint64_t now, uint64_t d, uint64_t d_call, 
         ft.t0 = now;
         return;
     }
+    if (__builtin_expect(__atomic_load_n(&bw_state, __ATOMIC_RELAXED) != 0, 0)) bw_frame(now, d);
     ft.frames++;
     ft.sum += d;
     uint64_t b = d / 250000ull;

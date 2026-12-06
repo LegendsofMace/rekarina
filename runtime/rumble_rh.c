@@ -1,9 +1,13 @@
-// RenHDrum glue (rumble_rh.h). RenHDrum 0.5.x or 0.6.x (https://github.com/trzz1214/RenHDrum, MIT OR Apache-2.0) is
-// loaded at run time by its full path beside the game; the part of its C ABI used here (its include/renhdrum.h,
-// RENHDRUM_VERSION 0x000500; 0.6.1's 0x000601 keeps every declaration below) is declared below. What each backend does:
-//  - a DualSense on a cable: its USB sound card has four channels, the second its speaker and the third and fourth its
-//    voice coils. RenHDrum's DualSense DSP turns the game's bands into that audio (48 kHz float); an SDL audio stream on
-//    the pad's sound card pulls it (usb_pull). The DSP is made at full volume and the strength scales its samples.
+// RenHDrum glue (rumble_rh.h). RenHDrum 0.5.x, 0.6.x or 0.7.x (https://github.com/trzz1214/RenHDrum, MIT OR Apache-2.0)
+// is loaded at run time by its full path beside the game; the part of its C ABI used here (its include/renhdrum.h,
+// RENHDRUM_VERSION 0x000500; 0.6.1's 0x000601 and 0.7.1's 0x000701 keep every declaration below) is declared below.
+// What each backend does:
+//  - a DualSense on a cable: its USB sound card has four channels, the first two its speaker (or its headphone jack)
+//    and the third and fourth its voice coils. RenHDrum's DualSense DSP turns the game's bands into that audio (48 kHz
+//    float, the speaker's taps on the second channel); an SDL audio stream on the pad's sound card pulls it (usb_pull).
+//    The DSP is made at full volume and the strength scales its samples. The controller speaker's sounds
+//    (pad_speaker.c) are added to the first two channels there, and the speaker is opened while they or the extras
+//    want it (speaker_sync).
 //  - a DualSense over Bluetooth: the DSP builds the pad's haptics report for each 10.67 ms, 0x32 (142 bytes, the voice
 //    coils) or with the extras 0x36 (398 bytes: the same haptics, both triggers' effects and the speaker as Opus); a
 //    thread writes one per period through SDL's hidapi to the pad's HID path, beside SDL's own reports (bt_main). The
@@ -33,6 +37,7 @@
 #include <SDL3/SDL.h>
 #include "cfg.h"
 #include "host.h"
+#include "pad_speaker.h"
 #include "rumble_rh.h"
 #include "platform/platform.h"
 
@@ -43,6 +48,7 @@
 #endif
 #define RH_ABI 0x000500u
 #define RH_ABI_06 0x000600u   // RenHDrum 0.6.x: the same declarations (load)
+#define RH_ABI_07 0x000700u   // RenHDrum 0.7.x: the same again (0.7.1's header only adds: game audio, the trigger director)
 #define RH_STALE_NS 250000000ull
 #define RH_FREQ_LOW 160.0f    // the game's own frequencies when it sends none
 #define RH_FREQ_HIGH 320.0f
@@ -59,6 +65,7 @@ typedef struct RhDsp RhDsp;
 typedef struct RhXbox RhXbox;
 typedef struct RhEngine RhEngine;
 typedef struct RhTrigger RhTrigger;
+typedef struct RhDirector RhDirector;
 
 static struct RhFns {
     uint32_t (*version)(void);
@@ -70,6 +77,18 @@ static struct RhFns {
     int32_t (*ds_bt)(RhDsp *d, uint8_t buffer_length, uint8_t *out142);
     int32_t (*ds_speaker)(RhDsp *d, int32_t percent);
     int32_t (*ds_bt36)(RhDsp *d, const uint8_t *state47, uint8_t seq, uint8_t *out398);
+    // 0.7 and later only (bound apart from the table below, NULL before): PCM for the speaker, mixed into report 0x36
+    int32_t (*ga_push)(RhDsp *d, uint32_t voice_id, int32_t cls, const float *pcm, size_t frames, int32_t channels,
+                       int32_t rate);
+    // 0.7 and later only, all or none: the trigger director (game-aware triggers)
+    RhDirector *(*dir_create)(void);
+    void (*dir_destroy)(RhDirector *d);
+    void (*dir_intent)(RhDirector *d, uint8_t side, uint8_t intent, float level, uint32_t now_ms);
+    void (*dir_item)(RhDirector *d, uint8_t side, uint8_t kind);
+    void (*dir_pull)(RhDirector *d, uint8_t side, float depth01, uint32_t now_ms);
+    void (*dir_ammo)(RhDirector *d, uint8_t side, int32_t n);
+    void (*dir_rumble)(RhDirector *d, float amp01, uint32_t now_ms);
+    int32_t (*dir_tick)(RhDirector *d, uint8_t side, uint32_t now_ms, uint8_t *out11);
     RhTrigger *(*tr_create)(void);
     void (*tr_destroy)(RhTrigger *t);
     int32_t (*tr_update)(RhTrigger *t, uint32_t now_ms, uint8_t depth, float al, float fl, float ah, float fh, bool fresh,
@@ -125,11 +144,32 @@ static int load(void) {
     uint32_t v = fn.version();
     // 0.6.x keeps every function and type this file declares (0.6 added the device table, the trigger presets and the
     // test meter beside them; its header's RENHDRUM_ABI_COMPATIBLE asks for the same minor, which a 0.5 host fails)
-    if ((v & 0xffff00u) != (RH_ABI & 0xffff00u) && (v & 0xffff00u) != (RH_ABI_06 & 0xffff00u)) {
-        rt_log("vibration: RenHDrum: %s is version %u.%u.%u, this build takes %u.%u.x or %u.%u.x: every controller keeps "
-               "its own rumble", RH_FILE, v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff, RH_ABI >> 16 & 0xff, RH_ABI >> 8 & 0xff,
-               RH_ABI_06 >> 16 & 0xff, RH_ABI_06 >> 8 & 0xff);
+    uint32_t mv = v & 0xffff00u;
+    if (mv != (RH_ABI & 0xffff00u) && mv != (RH_ABI_06 & 0xffff00u) && mv != (RH_ABI_07 & 0xffff00u)) {
+        rt_log("vibration: RenHDrum: %s is version %u.%u.%u, this build takes 0.5.x, 0.6.x or 0.7.x: every controller "
+               "keeps its own rumble", RH_FILE, v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff);
         return 0;
+    }
+    if (mv >= (RH_ABI_07 & 0xffff00u)) {   // the game audio of 0.7: the controller speaker over Bluetooth too
+        void *p = plat_lib_sym(lib, "renhdrum_game_audio_push");
+        memcpy(&fn.ga_push, &p, sizeof p);
+        static const struct { size_t at; const char *name; } dsyms[] = {
+            {offsetof(struct RhFns, dir_create), "renhdrum_trigger_director_create"},
+            {offsetof(struct RhFns, dir_destroy), "renhdrum_trigger_director_destroy"},
+            {offsetof(struct RhFns, dir_intent), "renhdrum_trigger_director_intent"},
+            {offsetof(struct RhFns, dir_item), "renhdrum_trigger_director_item"},
+            {offsetof(struct RhFns, dir_pull), "renhdrum_trigger_director_pull"},
+            {offsetof(struct RhFns, dir_ammo), "renhdrum_trigger_director_ammo"},
+            {offsetof(struct RhFns, dir_rumble), "renhdrum_trigger_director_game_rumble"},
+            {offsetof(struct RhFns, dir_tick), "renhdrum_trigger_director_tick"},
+        };
+        int all = 1;
+        for (size_t i = 0; i < sizeof dsyms / sizeof *dsyms; i++) {
+            void *q = plat_lib_sym(lib, dsyms[i].name);
+            all &= q != NULL;
+            memcpy((char *)&fn + dsyms[i].at, &q, sizeof q);
+        }
+        if (!all) fn.dir_create = NULL;   // (a part missing: the director is not used)
     }
     fn.set_nx2_mode(2);   // a Switch 2 game: RenHDrum's Mode 2 curves for every pad it plays
     rt_log("vibration: RenHDrum %u.%u.%u loaded", v >> 16 & 0xff, v >> 8 & 0xff, v & 0xff);
@@ -151,6 +191,8 @@ static volatile int32_t kind;        // RH_*: the backend open
 static RhDsp *dsp;                   // a DualSense's, on either path
 static RhXbox *xbox;
 static RhEngine *engine;
+static RhDirector *dir;              // lk: the trigger director while game-aware triggers are on (rh_extras)
+static int dir_live[2];              // lk: the director's last bytes on a side were a preset, not its Off
 static RhTrigger *trig[2];           // a DualSense's two trigger models while its extras are on (left, right)
 static float last[2][4] = {{0, RH_FREQ_LOW, 0, RH_FREQ_HIGH}, {0, RH_FREQ_LOW, 0, RH_FREQ_HIGH}};
 static uint64_t fed_at[2];           // plat_now_ns of each side's last value, 0 none
@@ -218,6 +260,7 @@ static void usb_fill(float *buf, int frames) {
             buf[i] = v < -1 ? -1 : v > 1 ? 1 : v;
         }
     }
+    pad_speaker_fill(buf, frames);   // the game's sounds for the speaker, on its two channels (none while not carried)
 }
 
 static void SDLCALL usb_pull(void *user, SDL_AudioStream *s, int additional, int total) {
@@ -280,11 +323,16 @@ static SDL_AudioDeviceID usb_card(void) {
     return found;
 }
 
+// REKARINA_DUALSENSE_CRISP (default 1, taken when a DualSense's DSP is made, so at the pad's next start): RenHDrum's
+// crisp notes, an accent on each note's onset in the voice coils' audio, as its integration guide advises and the
+// Longshot project turns on by default; 0 plays the bands as they come.
+static bool crisp_notes(void) { return cfg_bool("REKARINA_DUALSENSE_CRISP") != 0; }
+
 static int usb_open(void) {
     int test = !strcmp(test_path, "usb");
     SDL_AudioDeviceID card = test ? 0 : usb_card();
     if (!card && !test) return RH_NONE;
-    RhDsp *d = fn.ds_create(100, false);   // full volume: the strength scales its samples (usb_fill)
+    RhDsp *d = fn.ds_create(100, crisp_notes());   // full volume: the strength scales its samples (usb_fill)
     if (!d) return RH_NONE;
     plat_mutex_lock(&lk);
     dsp = d;
@@ -360,6 +408,26 @@ static void bt_state_rest(void) {   // lk held: both triggers released, as 0x36 
     }
 }
 
+// The controller speaker's sounds over Bluetooth (speaker_sync sets bt_spk while they go there): before each 0x36 the
+// Bluetooth thread takes one period of them, 512 frames at 48 kHz, from the same ring a cable's sound card pulls
+// (pad_speaker_fill, the first of its channels: the mix is mono), and hands a block that is not silent to RenHDrum's
+// game audio as one steady voice of its DEVICE class (played on the pad alone in its own table, no ducking against a
+// second voice), which mixes it with the taps and sends it in the report's Opus. A silent period is not pushed, so the
+// voice ends between sounds and the radio carries no idle audio.
+#define RH_BT_FRAMES 512
+static volatile int32_t bt_spk;
+static void bt_speaker_push(void) {
+    static float four[4 * RH_BT_FRAMES], mono[RH_BT_FRAMES];
+    memset(four, 0, sizeof four);
+    pad_speaker_fill(four, RH_BT_FRAMES);
+    int loud = 0;
+    for (int i = 0; i < RH_BT_FRAMES; i++) mono[i] = four[4 * i], loud |= fabsf(mono[i]) > 1e-6f;
+    if (!loud) return;
+    plat_mutex_lock(&lk);
+    if (dsp) fn.ga_push(dsp, 1, 1 /* RENHDRUM_SND_DEVICE */, mono, RH_BT_FRAMES, 1, 48000);
+    plat_mutex_unlock(&lk);
+}
+
 static void bt_main(void *arg) {
     (void)arg;
     uint8_t report[RH_BT36];
@@ -368,6 +436,7 @@ static void bt_main(void *arg) {
     while (__atomic_load_n(&bt_run, __ATOMIC_ACQUIRE)) {
         next += RH_BT_PERIOD_NS;
         int r = -1, size = 0;
+        if (__atomic_load_n(&bt_spk, __ATOMIC_ACQUIRE) && fn.ga_push) bt_speaker_push();
         plat_mutex_lock(&lk);
         if (dsp) {
             if (bt36 || bt36_last) {
@@ -424,7 +493,7 @@ static int bt_open(SDL_Gamepad *pad, int percent) {
         return RH_NONE;
     }
     SDL_hid_device *h = test ? NULL : SDL_hid_open_path(path);
-    RhDsp *d = h || test ? fn.ds_create(volume_of(percent), false) : NULL;
+    RhDsp *d = h || test ? fn.ds_create(volume_of(percent), crisp_notes()) : NULL;
     if (!d) {
         rt_log("vibration: the DualSense's HID device would not open for its Bluetooth haptics (%s): its motors",
                h ? "no DSP" : SDL_GetError());
@@ -452,8 +521,36 @@ static int bt_open(SDL_Gamepad *pad, int percent) {
     return RH_NONE;
 }
 
-// ---- a DualSense's extras ----
+// ---- a DualSense's extras, and its speaker ----
 static int extras;   // gamepad thread: the extras as applied to the DualSense played now
+static int spk_open, spk_gain = -1;   // gamepad thread: the speaker as the pad was last told (-1: the block's own gain)
+static int spk_closing;               // rh_detach: the speaker is given back, whatever the settings want
+
+// The cabled DualSense's speaker opened while the extras (their taps) or the controller speaker's sounds want it, by
+// RenHDrum's speaker block with the preamp's gain ours while the game's sounds play there, and given back when neither
+// does; the controller speaker is told whether the stream carries its sounds. Gamepad thread; pad NULL: gone.
+static void speaker_sync(SDL_Gamepad *pad, int k) {
+    int gain = -1, test = !strcmp(test_path, "usb");
+    int want = !spk_closing && k == RH_DUALSENSE_USB && (usb_stream || usb_test) && pad_speaker_wanted(&gain);
+    int open = k == RH_DUALSENSE_USB && !spk_closing && (extras || want), g = want ? gain : -1;
+    // over Bluetooth the speaker rides in each 0x36, which the extras turn on: no block to send, RenHDrum's game audio
+    // (0.7) takes the sounds (bt_speaker_push)
+    int gb = -1, air = !spk_closing && k == RH_DUALSENSE_BT && extras && fn.ga_push && pad_speaker_wanted(&gb);
+    if (air != __atomic_load_n(&bt_spk, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&bt_spk, air, __ATOMIC_RELEASE);
+        rt_log("vibration: the DualSense's speaker %s the game's sounds over Bluetooth", air ? "plays" : "no longer plays");
+    }
+    if (pad && (open != spk_open || g != spk_gain)) {
+        uint8_t block[RH_FX];
+        fn.fx_speaker(open, block);
+        if (g >= 0) block[37] = (uint8_t)((block[37] & ~7) | (g & 7));   // the preamp's gain: its low three bits
+        int sent = SDL_SendGamepadEffect(pad, block, RH_FX) || test;   // (the test pad has no effects: as if taken)
+        if (sent) spk_open = open, spk_gain = g;
+        rt_log("vibration: the DualSense's speaker %s%s%s", open ? "opened" : "given back",
+               g >= 0 ? " for the game's sounds" : open ? " for the extras' taps" : "", sent ? "" : ": the pad did not take it");
+    }
+    pad_speaker_carry((want && spk_open) || air, pad ? SDL_GetGamepadName(pad) : NULL);
+}
 
 static void send_block(SDL_Gamepad *pad, const uint8_t block[RH_FX]) {
     if (pad) SDL_SendGamepadEffect(pad, block, RH_FX);   // a pad that refuses it returns false: nothing more to do
@@ -469,38 +566,113 @@ static void extras_set(SDL_Gamepad *pad, int k, int on) {
         if (!on && trig[s]) fn.tr_destroy(trig[s]), trig[s] = NULL;
         trig_seen[s] = fed_n[s];
     }
+    if (!on && dir) fn.dir_destroy(dir), dir = NULL;   // (the triggers are released just below)
     if (k == RH_DUALSENSE_BT) {
         bt_state_rest();
         bt36_last = bt36 && !on;   // going off: one last 0x36 with both triggers released, then 0x32
         bt36 = on;
     }
     plat_mutex_unlock(&lk);
+    extras = on;
     if (k == RH_DUALSENSE_USB) {
-        fn.fx_speaker(on, block);
-        send_block(pad, block);
+        speaker_sync(pad, k);   // (opened with them, or given back unless the game's sounds still play there)
         if (!on)
             for (int s = 0; s < 2; s++) fn.fx_trigger(s, NULL, block), send_block(pad, block);
     }
-    extras = on;
     rt_log("vibration: the DualSense's extras %s (trigger kickback, the speaker's taps)", on ? "on" : "off");
+}
+
+// Game-aware triggers (REKARINA_DUALSENSE_GAME_TRIGGERS, live, default 1; with the extras on and RenHDrum 0.7): R2
+// follows the item on ZR through RenHDrum's trigger director (game_trigger_state, oot_warp.c: the bow and the slingshot
+// draw and let go at the shot, nothing when their pouch is empty; the chain shooters aim with a notch and fire at the
+// end of the pull; the hammer is heavy and strikes; the fire spell follows the vibration), L2 pulses when the hero is
+// hit, and both are let go in the pause screen, a load or an event. While the director holds a preset on a side its
+// bytes go to the pad; when it lets the side go (its one-shot Off) the vibration's own trigger model (tri_trigger) has
+// the side again. The weak game_trigger_state of a game without that layer says -1: no director.
+#define RH_INTENT_NONE 0
+#define RH_INTENT_IMPACT 9
+#define RH_INTENT_MENU 10
+__attribute__((weak)) int game_trigger_state(int *kind, int *ammo, int *hits) {
+    (void)kind, (void)ammo, (void)hits;
+    return -1;
+}
+static int dir_quiet = -1, dir_kind = -1, dir_ammo_n = -2, dir_hits = -1;   // gamepad thread: as last told
+
+static int game_triggers(void) {
+    static int on = -1;
+    static unsigned seen;
+    unsigned v = cfg_version();
+    if (on < 0 || v != seen) on = cfg_bool("REKARINA_DUALSENSE_GAME_TRIGGERS") != 0, seen = v;
+    return on;
+}
+
+// The director made or let go (gamepad thread, lk held). Letting it go releases both triggers once (blocks for a cable
+// into rel; over Bluetooth the next 0x36 carries them), so no preset stays in the triggers.
+static int dir_switch(int want, int k, uint8_t rel[2][RH_FX]) {
+    int n = 0;
+    if (want && !dir) {
+        dir = fn.dir_create();
+        dir_live[0] = dir_live[1] = 0, dir_quiet = -1, dir_kind = -1, dir_ammo_n = -2, dir_hits = -1;
+        rt_log("vibration: the DualSense's triggers follow the game (RenHDrum's trigger director)%s", dir ? "" : ": not made");
+    } else if (!want && dir) {
+        fn.dir_destroy(dir), dir = NULL;
+        if (k == RH_DUALSENSE_USB) {
+            for (int s = 0; s < 2; s++) fn.fx_trigger(s, NULL, rel[n++]);
+        } else {
+            bt_state_rest();
+        }
+        rt_log("vibration: the DualSense's triggers no longer follow the game");
+    }
+    return n;
 }
 
 void rh_extras(SDL_Gamepad *pad, uint64_t now, int on, const int depth[2], int other) {
     int k = rh_kind();
     if (k != RH_DUALSENSE_USB && k != RH_DUALSENSE_BT) return;
     if (!!on != extras) extras_set(pad, k, !!on);
+    speaker_sync(pad, k);   // (a setting may have changed: one look at its version when nothing did)
     if (!extras) return;
     const uint32_t ms = (uint32_t)(now / 1000000);
-    uint8_t blocks[2][RH_FX], effect[11];
-    int n = 0;
+    uint8_t blocks[4][RH_FX], effect[11];
+    int n = 0, kind = 0, ammo = -1, hits = 0;
+    int play = fn.dir_create && game_triggers() ? game_trigger_state(&kind, &ammo, &hits) : -1;
     plat_mutex_lock(&lk);
+    n = dir_switch(play >= 0, k, blocks);
+    if (dir) {
+        if (!play) {
+            if (dir_quiet != 1) fn.dir_intent(dir, 1, RH_INTENT_MENU, 0, ms), dir_quiet = 1;
+            dir_hits = hits;   // (a hit while let go is not pulsed later)
+        } else {
+            if (dir_quiet != 0) {
+                for (int s = 0; s < 2; s++) fn.dir_intent(dir, (uint8_t)s, RH_INTENT_NONE, 0, ms);
+                dir_quiet = 0, dir_kind = -1, dir_ammo_n = -2;
+            }
+            if (kind != dir_kind) {
+                fn.dir_item(dir, 1, (uint8_t)kind);
+                if (dir_kind >= 0 || kind) rt_log("vibration: R2 follows the item on ZR: RenHDrum's kind %d", kind);
+                dir_kind = kind;
+            }
+            if (ammo != dir_ammo_n) fn.dir_ammo(dir, 1, ammo), dir_ammo_n = ammo;
+            if (dir_hits >= 0 && hits > dir_hits) fn.dir_intent(dir, 0, RH_INTENT_IMPACT, 0, ms);   // L2: the hero hit
+            dir_hits = hits;
+            fn.dir_pull(dir, 1, (float)(depth[1] < 0 ? 0 : depth[1] > 255 ? 255 : depth[1]) / 255.0f, ms);
+        }
+        float amp = fmaxf(fmaxf(last[0][0], last[0][2]), fmaxf(last[1][0], last[1][2]));
+        fn.dir_rumble(dir, amp < 0 ? 0 : amp > 1 ? 1 : amp, ms);
+    }
     for (int s = 0; s < 2; s++) {
         if (!trig[s]) continue;
         if (other) fn.tr_action(trig[s], ms);   // another button held: a posture, or the kick is muted
         bool fresh = fed_n[s] != trig_seen[s];
         trig_seen[s] = fed_n[s];
         int d = depth[s] < 0 ? 0 : depth[s] > 255 ? 255 : depth[s];
-        if (fn.tr_update(trig[s], ms, (uint8_t)d, last[s][0], last[s][1], last[s][2], last[s][3], fresh, effect) != 1)
+        int got = 0;
+        if (dir) {   // the director's bytes first; while its preset holds, nothing new for this side
+            if (fn.dir_tick(dir, (uint8_t)s, ms, effect) == 1) got = 1, dir_live[s] = effect[0] != 0x05;
+            else if (dir_live[s]) continue;
+        }
+        if (!got &&
+            fn.tr_update(trig[s], ms, (uint8_t)d, last[s][0], last[s][1], last[s][2], last[s][3], fresh, effect) != 1)
             continue;
         if (k == RH_DUALSENSE_USB) {
             fn.fx_trigger(s, effect, blocks[n++]);
@@ -548,7 +720,7 @@ int rh_attach(SDL_Gamepad *pad, int percent) {
                type && *type ? type : "unknown type", wireless ? "wireless" : "wired or unknown");
         return RH_NONE;
     }
-    memset(xb_sent, 0, sizeof xb_sent), xb_at = 0, xb_trig = 0, extras = 0;
+    memset(xb_sent, 0, sizeof xb_sent), xb_at = 0, xb_trig = 0, extras = 0, spk_open = 0, spk_gain = -1, spk_closing = 0;
     uint64_t now = plat_now_ns();
     plat_mutex_lock(&lk);
     __atomic_store_n(&kind, k, __ATOMIC_RELEASE);
@@ -560,7 +732,12 @@ int rh_attach(SDL_Gamepad *pad, int percent) {
 
 void rh_detach(SDL_Gamepad *pad) {
     int k = rh_kind();
-    if (extras && k == RH_DUALSENSE_USB) extras_set(pad, k, 0);   // the speaker given back, the triggers released
+    spk_closing = 1;   // the speaker given back (with the extras' triggers released), its sounds back on the TV first
+    if (k == RH_DUALSENSE_USB) {
+        if (extras) extras_set(pad, k, 0);
+        else speaker_sync(pad, k);
+    }
+    pad_speaker_carry(0, NULL);
     __atomic_store_n(&kind, RH_NONE, __ATOMIC_RELEASE);
     if (usb_stream) SDL_DestroyAudioStream(usb_stream);   // waits for usb_pull, which takes lk: not held here
     usb_stream = NULL;
@@ -605,7 +782,7 @@ int rh_tick(SDL_Gamepad *pad, uint64_t now, int percent, int triggers) {
     int was = __atomic_exchange_n(&strength, percent, __ATOMIC_RELAXED);
     if (k == RH_DUALSENSE_BT && __atomic_load_n(&bt_failed, __ATOMIC_ACQUIRE)) return 0;
     if (k == RH_DUALSENSE_BT && volume_of(percent) != bt_volume) {   // the DSP's volume is set when it is made
-        RhDsp *d = fn.ds_create(volume_of(percent), false), *old = NULL;
+        RhDsp *d = fn.ds_create(volume_of(percent), crisp_notes()), *old = NULL;
         if (d) {
             plat_mutex_lock(&lk);
             old = dsp, dsp = d;

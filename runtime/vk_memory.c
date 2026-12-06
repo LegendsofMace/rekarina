@@ -301,6 +301,40 @@ static int import_pool(VkCtx *c, PoolRec *r, uint64_t addr, uint64_t size) {
 // other, where driver memory is the GPU driver's and pinned for it.
 #define IMPORT_RETRY_NS 500000000ull
 static PlatMutex import_lock = PLAT_MUTEX_INIT;
+
+// DEBUG-STALLWATCH: under REKARINA_STALL_WATCH (kernel.c stall_watch), each pool lock wait and each import of 1 ms or
+// more into the log, with the process time, the present and the thread, against the Market's late game frames.
+static int lockwatch_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_STALL_WATCH");
+        on = e && atof(e) > 0;
+    }
+    return on;
+}
+static void lockwatch(const char *what, uint64_t t0) {
+    uint64_t t1 = plat_process_uptime_ns();
+    static volatile int32_t n;
+    if (t1 - t0 >= 1000000 && plat_inc32(&n) <= 1500)
+        rt_log("STALLWATCH lock: %s %.2f ms at %.1f ms, present %llu, thread %u", what, (t1 - t0) / 1e6, t0 / 1e6,
+               (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), plat_thread_id());
+}
+#define LW_LOCK(m, what)                                                                                               \
+    do {                                                                                                               \
+        if (lockwatch_on()) {                                                                                          \
+            uint64_t t0_ = plat_process_uptime_ns();                                                                   \
+            plat_mutex_lock(m);                                                                                        \
+            lockwatch(what, t0_);                                                                                      \
+        } else plat_mutex_lock(m);                                                                                     \
+    } while (0)
+#define LW_LOCK_SHARED(m, what)                                                                                        \
+    do {                                                                                                               \
+        if (lockwatch_on()) {                                                                                          \
+            uint64_t t0_ = plat_process_uptime_ns();                                                                   \
+            plat_mutex_lock_shared(m);                                                                                 \
+            lockwatch(what, t0_);                                                                                      \
+        } else plat_mutex_lock_shared(m);                                                                              \
+    } while (0)
 static int32_t n_lazy_made, n_lazy_imported, n_lazy_refused;
 static int import_lazy_on(void) {
     static int on = -1;
@@ -351,15 +385,20 @@ static void import_on_demand(uint64_t addr, const pool_t *key) {
     if (r && r->kind == POOL_IMPORT && r->lazy && !r->buf) lo = r->lo, size = r->size;
     plat_mutex_unlock_shared(&pool_lock);
     if (!size) return;
+    uint64_t tw0 = lockwatch_on() ? plat_process_uptime_ns() : 0;
     mem_thaw(lo, size);
-    plat_mutex_lock_shared(&pool_lock);
+    if (tw0) lockwatch("import thaw", tw0);
+    LW_LOCK_SHARED(&pool_lock, "import shared");
     r = import_find(addr, key);
     if (r && r->kind == POOL_IMPORT && r->lazy && r->lo == lo && r->size == size) {
-        plat_mutex_lock(&import_lock);
+        LW_LOCK(&import_lock, "import lock");
         uint64_t now = plat_now_ns();
         if (!r->buf && (!r->import_fail_ns || now - r->import_fail_ns >= IMPORT_RETRY_NS)) {
             PoolRec t = *r;   // made aside: another thread reads r->buf under the shared lock
-            if (import_pool(c, &t, lo, size)) {
+            uint64_t ti0 = lockwatch_on() ? plat_process_uptime_ns() : 0;
+            int ok = import_pool(c, &t, lo, size);
+            if (ti0) lockwatch(size >= (16u << 20) ? "import call (16 MiB or more)" : "import call", ti0);
+            if (ok) {
                 r->mem = t.mem, r->import_lo = t.import_lo, r->import_hi = t.import_hi, r->import_fail_ns = 0;
                 r->salloc = t.salloc, r->smap = t.smap, r->sgen = t.sgen;   // shadow storage (shadow_pool), before buf
                 r->drv_backed = t.drv_backed;   // driver memory (backed_pool): vk_pool_fini gives the pages back
@@ -1191,7 +1230,7 @@ int vk_pool_init(pool_t *p) {
         }
     }
     if (!ok) { free(r->pt); free(r); return 0; }
-    plat_mutex_lock(&pool_lock);
+    LW_LOCK(&pool_lock, "pool init");
     index_put(r);
     if (r->kind == POOL_PHYS) {
         if (nphys == cap_phys) {
@@ -1209,7 +1248,7 @@ void vk_pool_fini(pool_t *p) {
     VkCtx *c = vk_ctx();
     if (!c) return;
     pidx_ent e;
-    plat_mutex_lock(&pool_lock);
+    LW_LOCK(&pool_lock, "pool fini");
     int had = pidx_remove(&pool_index, p, &e);
     __atomic_add_fetch(&pool_gen, 1, __ATOMIC_RELEASE);
     PoolRec *r = had ? e.buf : NULL;
@@ -1259,7 +1298,7 @@ void vk_pool_fini(pool_t *p) {
 // Requests were checked by the front end (nvn_api_core.c, MNG totk_vpool.c); apply them in order.
 int vk_pool_map_virtual(pool_t *v, int n, const void *requests) {
     const nvn_mapping_t *rq = requests;
-    plat_mutex_lock(&pool_lock);
+    LW_LOCK(&pool_lock, "map virtual");
     const pidx_ent *e = pidx_find(&pool_index, (uintptr_t)v->mem, 0);
     PoolRec *r = e && e->key == v ? e->buf : NULL;
     int ok = r && r->kind == POOL_VIRT;
@@ -1401,7 +1440,7 @@ static int resolve_locked(uint64_t addr, uint64_t size, VkMemSpan *out) {
 again:
     memset(out, 0, sizeof *out);
     if (!__builtin_expect(sec_on, 0)) {
-        plat_mutex_lock_shared(&pool_lock);
+        LW_LOCK_SHARED(&pool_lock, "resolve shared");
     } else if (!plat_mutex_trylock_shared(&pool_lock)) {   // RL_POOL: a writer held it
         uint64_t t0 = sec_clock();
         plat_mutex_lock_shared(&pool_lock);
@@ -1547,6 +1586,11 @@ void vk_mem_census(uint64_t frame) {
     if (every < 0) { const char *e = cfg_get("REKARINA_VRAM_LOG_EVERY"); every = e && atoi(e) >= 60 ? atoi(e) : 600; }
     if ((rt_trace & RT_TRACE_PERF) && frame % (uint64_t)every == 0) vram_log(frame);
     if (frame % 600 == 0) mem_result_log(frame);   // REKARINA_RESULT_WATCH
+    if (frame && (frame == 600 || frame % 3600 == 0)) {   // the driver's own part as play goes on: pipelines made in play
+        char when[40];                                     // add to it, and on a 3-4 GB card it is what crowds the budget
+        snprintf(when, sizeof when, "at frame %llu", (unsigned long long)frame);
+        vk_mem_footprint_log(when);
+    }
 #ifndef _WIN32
     if (driver_mem && frame % 600 == 0) dirty_log(frame);
 #endif
@@ -1833,12 +1877,20 @@ static void room_main(void *arg) {
         margin_pct = e && *e ? atoi(e) : MARGIN_PCT_DEFAULT;
         if (margin_pct < 0 || margin_pct > 50) margin_pct = MARGIN_PCT_DEFAULT;
     }
+    // DEBUG-STALLWATCH: each pass's two calls timed into the log (kernel.c stall_watch)
+    const char *sw = cfg_get("REKARINA_STALL_WATCH");
+    int timed = sw && atof(sw) > 0, said = 0;
     for (;;) {
         plat_sleep_ms(1000);
         float load = -1, adapter_mb = -1;
+        uint64_t t0 = plat_process_uptime_ns();
         plat_gpu_load(l, &load, &adapter_mb);
+        uint64_t t1 = plat_process_uptime_ns();
         uint64_t used, budget, size;
         heap_budget(c, &used, &budget, &size);
+        if (timed && said++ < 400)
+            rt_log("STALLWATCH room: counters %.2f ms, heap budget %.2f ms, at %.1f ms", (t1 - t0) / 1e6,
+                   (plat_process_uptime_ns() - t1) / 1e6, t0 / 1e6);
         if (adapter_mb < 0 || !budget) {
             if (++misses == 10 && !room) {   // no counter on this machine: heapBudget alone, as before
                 rt_log("mem: the adapter memory counter is not readable; the budget is the driver's alone");
@@ -1956,9 +2008,10 @@ void vk_vma_name(VmaAllocation a, const char *fmt, ...) {
     vmaSetAllocationName(c->vma, a, s);
 }
 
-// One line of what the process holds in video memory at a named moment of the start (the device made, the entry step's
-// builds, the library prebuild): the driver's count for the device-local heaps, VMA's blocks and allocations there,
-// and the difference, the driver's own part (pipelines, shader code, descriptor, query and command memory).
+// One line of what the process holds in video memory at a named moment (the device made, the entry step's builds, the
+// library prebuild, and every minute of play from vk_mem_census): the driver's count for the device-local heaps, VMA's
+// blocks and allocations there, and the difference, the driver's own part (pipelines, shader code, descriptor, query
+// and command memory).
 void vk_mem_footprint_log(const char *when) {
     VkCtx *c = vk_ctx();
     if (!c || !c->vma) return;
@@ -1972,8 +2025,13 @@ void vk_mem_footprint_log(const char *when) {
         if (c->mem_props.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
             blocks += vb[h].statistics.blockBytes, allocs += vb[h].statistics.allocationBytes;
     const double M = 1048576.0;
-    rt_log("mem: footprint %s: driver %.0f MiB%s, vma blocks %.0f MiB (allocations %.0f), outside vma %.0f MiB", when,
-           used / M, exact ? "" : " (estimated)", blocks / M, allocs / M, used > blocks ? (used - blocks) / M : 0.0);
+    void vk_pipe_made_counts(int64_t out[3]);   // vk_device.c
+    int64_t made[3];
+    vk_pipe_made_counts(made);
+    rt_log("mem: footprint %s: driver %.0f MiB%s, vma blocks %.0f MiB (allocations %.0f), outside vma %.0f MiB; pipelines "
+           "made so far: libraries %lld, graphics %lld, compute %lld", when, used / M, exact ? "" : " (estimated)",
+           blocks / M, allocs / M, used > blocks ? (used - blocks) / M : 0.0, (long long)made[0], (long long)made[1],
+           (long long)made[2]);
 }
 
 // ---------------------------------------------------------------- page write generations
@@ -2040,14 +2098,23 @@ static uint64_t ww_calls, ww_bytes, ww_ticks, ww_dirty_calls, ww_dirty_ticks, ww
 static uint64_t wwc_page[WWC_N];
 static uint32_t wwc_n, wwc_frames, wwc_lost;
 static uint64_t wwc_frame = ~0ull;
-static void wwc_note(const uint64_t *pg, uint64_t n) {   // gen_lock held exclusively
+// DEBUG-WWSPAN: every query of the sampled frames (its range, time, and its pages' place in wwc_page), for the share of
+// the queried bytes that pools cover and the queries whose written pages all lie outside pools (wwclass_log)
+#define WWS_N 8192
+static struct { uint64_t a, b, ticks; uint32_t p0, kept, got; } wws[WWS_N];
+static uint32_t wws_n;
+static void wwc_note(uint64_t a, uint64_t size, const uint64_t *pg, uint64_t n, uint64_t ticks) {   // gen_lock held exclusively
     uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
-    if (f % 600 >= 8) return;
+    if (f % 600 >= 8 || n == UINT64_MAX) return;
     if (f != wwc_frame) wwc_frame = f, wwc_frames++;
+    uint32_t p0 = wwc_n;
     for (uint64_t i = 0; i < n; i++) {
         if (wwc_n < WWC_N) wwc_page[wwc_n++] = pg[i];
         else wwc_lost++;
     }
+    if (wws_n < WWS_N)
+        wws[wws_n].a = a, wws[wws_n].b = a + size, wws[wws_n].ticks = ticks, wws[wws_n].p0 = p0,
+        wws[wws_n].kept = wwc_n - p0, wws[wws_n].got = (uint32_t)n, wws_n++;
 }
 
 static uint64_t ww_query(uint64_t addr, uint64_t size) {
@@ -2056,7 +2123,7 @@ static uint64_t ww_query(uint64_t addr, uint64_t size) {
     uint64_t dt = qpc() - t0;
     ww_ticks += dt, ww_calls++, ww_bytes += size;
     if (n && n != UINT64_MAX) ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += n;
-    if (n && n != UINT64_MAX && (rt_trace & RT_TRACE_PERF)) wwc_note(gen_pages, n);   // DEBUG-WWCLASS
+    if (rt_trace & RT_TRACE_PERF) wwc_note(addr, size, gen_pages, n, dt);   // DEBUG-WWCLASS
     return n;
 }
 
@@ -2223,8 +2290,12 @@ static uint64_t snap_regions(uint64_t r0, uint64_t r1, uint32_t epoch) {
 // write-watch time 0.65 -> 0.47 ms, the replay's p50 0.38-0.57 ms lower, 105.2 -> 107.1 fps. The same spans at the
 // submission's begin (before the bindings that sync one pool at a time) cost more than they saved: 31 us a query
 // there against 22, the game's threads still running on most processors, and no fps.
+// The page array a query is handed costs by its size, not by the pages found: the kernel takes the whole of it each
+// call (a 2 MiB query, nothing written: 1.3 us with 256 entries, 2.2 with 4,096, 2.7 with 16,384, 4.8 with 65,536 and
+// 19.5 with 262,144; scratch wwb4 on the dev PC, 2026-12-04). 4,096 pages (16 MiB) take a frame's writes of any span seen
+// so far in one call; a full answer asks again.
 static int snap_gap = -2;
-static uint64_t span_pages[16384];   // gen_lock
+static uint64_t span_pages[4096];   // gen_lock
 static int snap_gap_get(void) {
     if (snap_gap == -2) {
         const char *e = cfg_get("REKARINA_GMEM_SNAP_GAP");
@@ -2255,8 +2326,8 @@ static uint64_t snap_span(uint64_t r0, uint64_t r1, uint32_t epoch) {
             ww_dirty_calls++, ww_dirty_ticks += dt, ww_pages += got;
             if (!g) g = gen_next();
             for (uint64_t j = 0; j < got; j++) stamp_page(span_pages[j], g), cpuw_mark(span_pages[j]);
-            if (rt_trace & RT_TRACE_PERF) wwc_note(span_pages, got);   // DEBUG-WWCLASS
         }
+        if (rt_trace & RT_TRACE_PERF) wwc_note(a, b - a, span_pages, got, dt);   // DEBUG-WWCLASS
         n += got;
         if (got < sizeof span_pages / sizeof *span_pages) break;   // a full answer may have left pages for the next call
     }
@@ -3608,8 +3679,14 @@ int vk_mem_live_covers(uint64_t a, uint64_t b) {
 }
 #endif
 
+// The census of what a mirror would upload before each submit (the "mem: dirty frame" lines), where no mirror runs:
+// Linux with the GPU driver's memory, a Deck, NVIDIA under Linux. It asks the OS about every pool at each submit, which
+// cost a Deck 7-15 ms of its 33 ms frames (830-1,450 queries over 4.5-5.6 GiB a frame, Koe's log, 2.0.10-rc.20); it ran
+// with REKARINA_TRACE=perf, which players set for their reports. Now REKARINA_DIRTY_CENSUS=1 asks for it.
 void vk_mem_dirty_submit(void) {
-    if (!(rt_trace & RT_TRACE_PERF) || vk_mirror_on) return;   // the mirror's own line replaces the census
+    static int census = -1;
+    if (census < 0) census = rt_knob("DIRTY_CENSUS", "0");
+    if (!census || !(rt_trace & RT_TRACE_PERF) || vk_mirror_on) return;   // the mirror's own line replaces the census
     uint64_t t0 = kern_now_ns();
     uint32_t prev = dirty_sub;   // the submit whose replay noted the bindings
     dirty_sub = prev + 1 ? prev + 1 : 1;
@@ -4565,14 +4642,17 @@ static void wwclass_log(uint64_t frame) {
     if (!(rt_trace & RT_TRACE_PERF) || frame / 600 == last) return;
     last = frame / 600;
     plat_mutex_lock(&gen_lock);
-    uint32_t n = wwc_n, fr = wwc_frames, lost = wwc_lost;
+    uint32_t n = wwc_n, fr = wwc_frames, lost = wwc_lost, ns = wws_n;
     uint64_t *pg = n ? malloc((size_t)n * sizeof *pg) : NULL;
     if (pg) memcpy(pg, wwc_page, (size_t)n * sizeof *pg);
-    wwc_n = wwc_frames = wwc_lost = 0;
+    __typeof__(wws[0]) *sp = ns ? malloc((size_t)ns * sizeof *sp) : NULL;   // DEBUG-WWSPAN
+    if (sp) memcpy(sp, wws, (size_t)ns * sizeof *sp);
+    wwc_n = wwc_frames = wwc_lost = wws_n = 0;
     plat_mutex_unlock(&gen_lock);
-    if (!pg || !fr) { free(pg); return; }
+    if (!pg || !fr) { free(pg), free(sp); return; }
     // 0 a pool with a mirror; 1 an imported pool without one; 2 another pool (the runtime's own memory); 3 no pool
     uint64_t c[4] = {0}, small = 0;
+    uint8_t *cl = malloc(n);
     plat_mutex_lock_shared(&pool_lock);
     for (uint32_t i = 0; i < n; i++) {
         uint64_t a = pg[i], e = a + (1ull << GEN_PAGE_SHIFT);
@@ -4585,8 +4665,47 @@ static void wwclass_log(uint64_t frame) {
             break;
         }
         c[cls]++;
+        if (cl) cl[i] = (uint8_t)cls;
+    }
+    // DEBUG-WWSPAN: per query, the bytes of its range that pools cover (the union of their extents), and whether any
+    // page it found lies in a pool
+    double qb = 0, pb = 0, qt = 0, dq = 0, dq_out = 0, dt_out = 0;
+    uint64_t (*iv)[2] = sp && pool_index.n ? malloc((size_t)pool_index.n * sizeof *iv) : NULL;
+    for (uint32_t s = 0; iv && s < ns; s++) {
+        uint64_t a = sp[s].a, e = sp[s].b;
+        int m = 0;
+        for (int k = pidx_upper(&pool_index, e - 1) - 1; k >= 0 && pool_index.maxhi[k] > a; k--) {
+            uint64_t lo = pool_index.e[k].lo, hi = pool_index.e[k].hi;
+            if (hi <= a || lo >= e) continue;
+            iv[m][0] = lo > a ? lo : a, iv[m][1] = hi < e ? hi : e, m++;
+        }
+        // entries come by falling lo: a run of insertion steps puts them in rising order, then they merge
+        for (int i = 1; i < m; i++)
+            for (int j = i; j > 0 && iv[j - 1][0] > iv[j][0]; j--) {
+                uint64_t t0 = iv[j][0], t1 = iv[j][1];
+                iv[j][0] = iv[j - 1][0], iv[j][1] = iv[j - 1][1], iv[j - 1][0] = t0, iv[j - 1][1] = t1;
+            }
+        uint64_t cov = 0, cur0 = 0, cur1 = 0;
+        for (int i = 0; i < m; i++) {
+            if (i && iv[i][0] <= cur1) { if (iv[i][1] > cur1) cur1 = iv[i][1]; continue; }
+            cov += cur1 - cur0, cur0 = iv[i][0], cur1 = iv[i][1];
+        }
+        cov += cur1 - cur0;
+        qb += (double)(e - a), pb += (double)cov, qt += (double)sp[s].ticks;
+        if (sp[s].got) {
+            dq++;
+            int in = 0;
+            for (uint32_t j = 0; cl && j < sp[s].kept; j++) in |= cl[sp[s].p0 + j] != 3;
+            if (!in && sp[s].kept == sp[s].got) dq_out++, dt_out += (double)sp[s].ticks;
+        }
     }
     plat_mutex_unlock_shared(&pool_lock);
+    if (iv && ns)
+        rt_log("mem: WWSPAN frame %llu: per frame over %u frames: %.1f queries over %.1f MiB (%.3f ms), %.1f MiB of it in pools; "
+               "%.1f found written pages, %.1f of them only pages outside pools (%.3f ms)", (unsigned long long)frame, fr,
+               ns / (double)fr, qb / 1048576.0 / fr, qpc_ms((uint64_t)qt) / fr, pb / 1048576.0 / fr, dq / fr, dq_out / fr,
+               qpc_ms((uint64_t)dt_out) / fr);
+    free(iv), free(sp), free(cl);
     free(pg);
     rt_log("mem: WWCLASS frame %llu: written pages the queries found, per frame over %u frames: %.0f in pools with a mirror "
            "(%.0f of them in pools of 2 MiB or less), %.0f in imported pools without one, %.0f in other pools, %.0f in no "
@@ -6133,7 +6252,7 @@ static void gmem_demote_pending(void) {   // replay thread
     ndemote = 0;
     plat_mutex_unlock(&demote_lock);
     int done = 0;
-    plat_mutex_lock(&pool_lock);
+    LW_LOCK(&pool_lock, "demote (replay)");
     for (int i = 0; i < n; i++) {
         const pidx_ent *e = pidx_find(&pool_index, q[i], 1);
         PoolRec *r = e ? e->buf : NULL;
@@ -6329,7 +6448,11 @@ static void freeze_pass(void) {
 // used, and the frame's big submission follows two small ones (vk_exec.c leaves those out), so it found almost none:
 // 0.0 queries a frame in the field and the Market, every query then made by mirror_sync on the replay thread (about
 // 59 a frame, 0.65-0.8 ms there, the global memory table's sync at the first such binding of each submission).
-// REKARINA_PRESNAP_WINDOW=<n> (default 1, as before): the pools any of the last n submissions synced.
+// REKARINA_PRESNAP_WINDOW=<n> (default 3): the pools any of the last n submissions synced. On rc.9 at 1440p with the
+// camera still (RTX 5070, 2026-12-04, scratch/n38/psab3.out, two runs each, ABBA), 3 against 1: the Market 90.0/91.0
+// fps against 87.7/88.5, 1 % low 52.7/51.0 against 47.5/47.6, 0.1 % low 41.9/40.0 against 36.5/36.8; the field
+// 91.1/91.5 against 89.1/91.3, 1 % low 50.7/52.1 against 45.2/50.7. The same queries, made in a few batched calls
+// before the replay reaches each region. 3 with the thread below: the Market 83.4/83.8, a loss.
 // REKARINA_PRESNAP_ASYNC=1: the batched queries run on a thread of their own while the replay records, one run at a
 // time under gen_lock, so a region the replay reaches first is queried there as before and the thread skips it; a
 // newer submission's begin stops the old list (its regions were snapped for an older epoch).
@@ -6412,11 +6535,11 @@ void vk_mem_mirror_begin_ex(int presnap) {
     sec1 = sec_begin();
     if (presnap_window < 0) {
         const char *e = cfg_get("REKARINA_PRESNAP_WINDOW");
-        presnap_window = e && *e ? atoi(e) : 1;
+        presnap_window = e && *e ? atoi(e) : 3;
         if (presnap_window < 1) presnap_window = 1;
         e = cfg_get("REKARINA_PRESNAP_ASYNC");
         presnap_async = e && *e == '1';
-        if (presnap_window != 1 || presnap_async)
+        if (presnap_window != 3 || presnap_async)
             rt_log("mem: pre-snapshot of the pools the last %d submission%s synced%s", presnap_window,
                    presnap_window == 1 ? "" : "s", presnap_async ? ", on a thread of its own" : "");
     }
@@ -7701,6 +7824,7 @@ static Batch *inflight;
 static int ninflight, cap_inflight;
 static Batch *spare;                  // completed batches whose command buffer and fence are reused
 static int nspare, cap_spare;
+static int32_t fence_waiters;   // threads in vk_upload_wait's fence wait: no spare batch's fence is reset meanwhile
 static uint64_t next_seq, done_seq;   // batches handed out / completed (all batches up to done_seq)
 static Dead *dead;
 static int ndead, cap_dead;
@@ -8275,7 +8399,7 @@ VkCommandBuffer vk_upload_begin(void) {
     }
     retire(c, 0);
     memset(&open_b, 0, sizeof open_b);
-    if (nspare) {
+    if (nspare && !__atomic_load_n(&fence_waiters, __ATOMIC_ACQUIRE)) {   // (a fence waited on outside the lock: vk_upload_wait)
         Batch s = spare[--nspare];
         open_b.cb = s.cb, open_b.fence = s.fence, open_b.stg = s.stg, open_b.cap = s.cap;
         vkResetCommandBuffer(open_b.cb, 0);
@@ -8711,6 +8835,40 @@ uint64_t vk_upload_flush(int wait) {
     plat_rmutex_unlock(&cmd_lock);
     sec_end(SEC_UP_FLUSH, sec0);
     return seq;
+}
+
+// Waits until the upload batches up to seq (vk_upload_flush's result, that batch submitted) are done. vk_upload_flush(1)
+// waits for the GPU holding the upload lock, so every thread that records an upload meanwhile waits for that GPU round
+// trip too; here the lock is taken only to look, and the fence is waited for outside it. A batch retired meanwhile goes
+// to the spares, whose fences are not reset while a thread waits here (vk_upload_begin makes a new batch instead).
+// A caller that holds the upload lock further up waits in place, as vk_upload_flush(1) does.
+void vk_upload_wait(uint64_t seq) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    plat_once(&cmd_once, cmd_init, NULL);
+    for (;;) {
+        cmd_take();
+        retire(c, 0);
+        if (done_seq >= seq || !ninflight) {   // (not submitted: nothing to wait for here)
+            collect_locked(c);
+            plat_rmutex_unlock(&cmd_lock);
+            return;
+        }
+        if (cmd_lock.depth > 1) {
+            while (ninflight && done_seq < seq) {
+                vkWaitForFences(c->device, 1, &inflight[0].fence, VK_TRUE, UINT64_MAX);
+                retire(c, 0);
+            }
+            plat_rmutex_unlock(&cmd_lock);
+            return;
+        }
+        VkFence f = inflight[0].fence;
+        __atomic_add_fetch(&fence_waiters, 1, __ATOMIC_ACQ_REL);
+        plat_rmutex_unlock(&cmd_lock);
+        VkResult r = vkWaitForFences(c->device, 1, &f, VK_TRUE, UINT64_MAX);
+        __atomic_sub_fetch(&fence_waiters, 1, __ATOMIC_ACQ_REL);
+        if (r != VK_SUCCESS && r != VK_TIMEOUT) return;   // a lost device: its report comes from the queue's side
+    }
 }
 
 static _Thread_local void *defer_site;   // DEBUG-LIVECHECK: who handed the image or view over

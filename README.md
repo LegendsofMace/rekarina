@@ -79,7 +79,8 @@ Numbers from another machine are welcome: [docs/performance.md](docs/performance
 - **Sharp native picture** at any 16:9 resolution, plus 21:9 and 32:9 with the camera and the interface in that shape
 - **NVIDIA DLSS / DLAA and DLSS Frame Generation**, **AMD FSR 4.1** on the Radeon cards that run it and **FSR 3.1** on any GPU, upscaling and frame generation. The
   launcher fetches each vendor's library from its official repository for the GPU it finds; nothing of theirs is
-  bundled here. DLSS Frame Generation is offered from RTX 20 on: RTX 20 and 30 cards need a community mod for it
+  bundled here. FSR 4.1 also runs on NVIDIA and Intel cards: on Windows its Lite model (version 4 in the menu), on
+  Linux the setup builds [fsr4up-vk](https://github.com/auz466/fsr4up-vk) from AMD's own library, for every card. DLSS Frame Generation is offered from RTX 20 on: RTX 20 and 30 cards need a community mod for it
   (the Vulkan build of dlssg_for_sm86), which a button on the launcher's home screen installs or removes on request
 - **Linux and the Steam Deck**: a Linux AppImage with the same launcher builds the game from your copy (about half an
   hour on a Deck) and runs at full speed; a Steam Deck or a ROG Ally starts with handheld settings, and NVIDIA cards

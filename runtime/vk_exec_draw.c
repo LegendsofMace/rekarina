@@ -176,6 +176,66 @@ static _Thread_local struct {
 static int dc_on;
 static void draw_crumb_shaders(const VkExec *ex, int mesh, const GfxShader *a, const GfxShader *b, const GfxShader *c);
 
+// DEBUG-C3PROBE: REKARINA_C3_PROBE=1: once per shader (up to 400), words 44-47 and 75 of c3 (uniform binding 0) as the
+// draw's stage reads them, with the shader's cache key.
+static void c3_probe(const VkExec *ex, int st, const GfxShader *s) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_env("REKARINA_C3_PROBE");
+        on = e && *e == '1';
+    }
+    if (!on || !s || (unsigned)st >= 6) return;
+    const uint8_t *k = gfx_shader_key(s);
+    unsigned long long key = 0;
+    for (int i = 0; i < 8; i++) key = key << 8 | k[i];
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    static unsigned long long seen[400];
+    static int n;
+    int fresh = 1;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < n; i++)
+        if (seen[i] == key) fresh = 0;
+    if (fresh && n < 400) seen[n++] = key;
+    else fresh = 0;
+    plat_mutex_unlock(&lock);
+    if (!fresh) return;
+    const p_bind_buf *u = &ex->ubo[st][0];
+    float v[5] = {0};
+    int ok = u->addr && u->size >= 304 && plat_mem_read(u->addr + 176, v, 16) && plat_mem_read(u->addr + 300, v + 4, 4);
+    rt_log("C3PROBE stage %d key %016llx c3 %#llx+%u: w44-47 %g %g %g %g w75 %g%s", st, key, (unsigned long long)u->addr,
+           (unsigned)u->size, v[0], v[1], v[2], v[3], v[4], ok ? "" : " (not read)");
+}
+
+// DEBUG-C3PROBE: the stages of each mesh draw whose task stage's c3 is the short grass's 1792-byte scene buffer, once
+// per task/mesh/fragment triple (up to 64).
+static void c3_pair(const VkExec *ex, const GfxShader *const sh[3]) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_env("REKARINA_C3_PROBE");
+        on = e && *e == '1';
+    }
+    if (!on || !sh[0] || ex->ubo[NVN_STAGE_TS][0].size != 1792) return;
+    unsigned long long k[3] = {0};
+    for (int j = 0; j < 3; j++)
+        if (sh[j])
+            for (int i = 0; i < 8; i++) k[j] = k[j] << 8 | gfx_shader_key(sh[j])[i];
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    static unsigned long long seen[64][3];
+    static int n;
+    int fresh = 1;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < n; i++)
+        if (seen[i][0] == k[0] && seen[i][1] == k[1] && seen[i][2] == k[2]) fresh = 0;
+    if (fresh && n < 64) seen[n][0] = k[0], seen[n][1] = k[1], seen[n][2] = k[2], n++;
+    else fresh = 0;
+    plat_mutex_unlock(&lock);
+    if (!fresh) return;
+    const p_bind_buf *m = &ex->ubo[NVN_STAGE_MS][0], *f = &ex->ubo[NVN_STAGE_FS][0];
+    rt_log("C3PAIR ts %016llx ms %016llx fs %016llx: ms c3 %#llx+%u fs c3 %#llx+%u ts c3 %#llx", k[0], k[1], k[2],
+           (unsigned long long)m->addr, (unsigned)m->size, (unsigned long long)f->addr, (unsigned)f->size,
+           (unsigned long long)ex->ubo[NVN_STAGE_TS][0].addr);
+}
+
 // Contents of B.ds_last: the set's packed descriptors (VkDescSlot), which with its layout determine every write. A draw
 // whose allocated set would hold the same reuses the set instead of allocating and writing one (a per-draw
 // cost). psig: the same for the last push per set number; a push equal to it under the same layout is not recorded
@@ -1996,6 +2056,15 @@ static uint64_t ubo_ptr(const VkExec *ex, int st, const GfxShaderRes *r) {
     uint64_t off = (uint64_t)r->handle * 4, a = 0;
     VkMemSpan sp;
     if (!u->addr || u->size < off + 8 || upd_read(ex, u->addr + off, &a, 8)) return a;
+    // Else the submission's copy of the block (vk_usnap.c), which is what the GPU reads the block from (ubo_info): the
+    // asynchronous replay records after nvnQueueSubmitCommands returned to the game (vk_exec.c vk_replay_captured;
+    // with REKARINA_ASYNC_CAPTURE the copy is as of the submit call, up to a frame earlier), and by then the game may
+    // have pointed the block at its next frame's buffer: an emulated mesh kernel read the Market sky's particles
+    // through such a pointer as teal squares (an RX 5700 XT, async with capture, 2026-12-04). The synchronous replay
+    // records while the game waits, so there memory holds what the copy holds and is read as before (the copy may be
+    // in device memory alone, an uncached read across the bus; the asynchronous replay keeps a host copy: vk_usnap.c
+    // snap_make). Memory when there is no copy.
+    if (vk_replay_async() && vk_usnap_read(u->addr + off, &a, 8)) return a;
     if (vk_mem_resolve(u->addr + off, 8, &sp)) memcpy(&a, (const void *)(uintptr_t)(u->addr + off), 8);
     return a;
 }
@@ -4508,6 +4577,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     if (held) s.vs = held;
     else if (ndc) s.vs = ndc;
     if (dc_on > 0) draw_crumb_shaders(ex, 0, s.vs, NULL, s.fs);   // the draw marks' record (vk_exec_op_draw)
+    c3_probe(ex, NVN_STAGE_VS, s.vs), c3_probe(ex, NVN_STAGE_FS, s.fs);   // DEBUG-C3PROBE
     if (gfx_shader_debug_mark(fs)) s.chmask.mask = 0xffffffffu, s.color.blend_en = 0;   // DEBUG-UVDEBUG: its colour lands
     {   // DEBUG-DRAWLIST: REKARINA_DRAWLIST=<frame>: every draw of that frame: pass, shader hashes (as the dump), c4, depth state
         static int on = -1;
@@ -4547,10 +4617,25 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     int pending;
     // A draw of at most 6 vertices over half the render area or more (a full-screen triangle or quad, a tile) waits for
     // its pipeline: skipping it can leave a black tile. The waits share 50 ms per presented frame
-    // (REKARINA_PIPE_SKIP=fullscreen skips them instead). A one-shot draw waits without that budget. Everything else is
-    // skipped while its pipeline is built.
+    // (REKARINA_PIPE_SKIP=fullscreen skips them instead). A one-shot draw waits without that budget. Every other draw
+    // whose pipeline is being built is skipped. REKARINA_PIPE_DRAW_WAIT_MS=<ms> (a test; default 0, off) makes such a
+    // draw wait for its shader libraries and their link instead, within <ms> a frame shared by them (vk_pipeline.c
+    // graphics counts only those waits), and skips it past that. Skipped, an object's depth from the depth prepass can
+    // stay while its lit draw is missing for a frame: a guess at a player's one-frame bright green hero at his first fall
+    // into the Market's fountain (a laptop on Linux, 2026-12-05), which did not show on the developer's PC with or
+    // without the wait. Its price on a cold start into the Market (an empty pipeline cache folder, RTX 5070, 1080p, 120
+    // fps cap): with 4, 136 of 244 such draws made their frame for 595 ms of waits, and the 1 % low fell from 46.5 to
+    // 42.6 fps.
     static uint64_t wait_frame;
     static uint64_t wait_left_ns;
+    static int draw_wait = -1;
+    if (draw_wait < 0) {
+        const char *e = cfg_get("REKARINA_PIPE_DRAW_WAIT_MS");
+        draw_wait = e && *e ? atoi(e) : 0;
+        draw_wait = draw_wait < 0 ? 0 : draw_wait > 100 ? 100 : draw_wait;
+        rt_log("vk_exec: a scene draw whose pipeline is being built waits for its libraries within %d ms a frame "
+               "(REKARINA_PIPE_DRAW_WAIT_MS)", draw_wait);
+    }
     uint32_t wait_ms = 0;
     uint64_t t0 = 0;
     if (oneshot > 0) {
@@ -4561,19 +4646,22 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
         wait_ms = (uint32_t)(wait_left_ns / 1000000);
         if (wait_ms) t0 = kern_now_ns();
     }
+    const uint32_t link_wait = !wait_ms && draw_wait ? VK_PIPE_WAIT_LINK | (uint32_t)draw_wait : 0;   // no clock here
     // The previous draw's pipeline while its state repeats (PM, REKARINA_PIPE_MEMO=0 turns it off): the cache key is made
     // from the state alone, and a pipeline once found only changes from its fast link to its optimised build, read
     // from the info the cache entry keeps.
     VkPipeline p;
     const char *why = NULL;
     uint64_t w0 = 0;
-    if (pipe_memo_on() && PM.valid && !memcmp(&PM.s, &s, sizeof s)) {
+    // (an entry whose pipeline went while video memory was short, vk_pipeline_graphics_evict, reads VK_NULL_HANDLE: the
+    // lookup has it built again)
+    if (pipe_memo_on() && PM.valid && !memcmp(&PM.s, &s, sizeof s) && (p = __atomic_load_n(&PM.info->pipeline, __ATOMIC_ACQUIRE))) {
         info = PM.info, pending = 0;
-        p = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);
+        vk_pipe_mark(info);
     } else {
         w0 = t0 ? t0 : wait_ms ? kern_now_ns() : 0;   // the clock is read only for draws that may wait
         uint64_t sec1 = sec_begin();
-        p = vk_pipeline_graphics_async(&s, &info, &pending, wait_ms);
+        p = vk_pipeline_graphics_async(&s, &info, &pending, wait_ms ? wait_ms : link_wait);
         if (sec1) sec_end(SEC_PIPE_MISS, sec1), sim_mix_hit(SEC_SIM8_PIPE, sim_pipe, sim_mix(1, &s, sizeof s));
         if (t0) {
             uint64_t spent = kern_now_ns() - t0;
@@ -5316,10 +5404,10 @@ static void mvobj_draw_(VkExec *ex, const p_draw_idx *d, VkBuffer ib, VkDeviceSi
     const VkPipeInfo *info = NULL;
     VkPipeline pipe;
     int pending = 0;
-    if (pmemo[pi].used && !memcmp(&pmemo[pi].st, &ms, sizeof ms)) {
-        info = pmemo[pi].info;
-        pipe = __atomic_load_n(&info->pipeline, __ATOMIC_ACQUIRE);   // its optimised build once swapped in
-        if (!pipe) return;
+    if (pmemo[pi].used && !memcmp(&pmemo[pi].st, &ms, sizeof ms) &&
+        (pipe = __atomic_load_n(&pmemo[pi].info->pipeline, __ATOMIC_ACQUIRE))) {   // its optimised build once swapped in
+        info = pmemo[pi].info;   // (VK_NULL_HANDLE: it went while video memory was short; the lookup builds it again)
+        vk_pipe_mark(info);
     } else {
         pipe = vk_pipeline_graphics_async(&ms, &info, &pending, 0);
         if (pending || !pipe || !info) {
@@ -5589,6 +5677,7 @@ static __attribute__((noinline, cold)) void dt_report(void) {
         }
     free(ts);
 }
+static _Thread_local const GfxShader *dt_ms;   // a mesh draw's mesh shader, named in place of the vertex shader
 static void dt_stamp(VkExec *ex, int end) {
     if (DT.state == 0) {
         const char *e = cfg_get("REKARINA_DRAWTIME");
@@ -5612,6 +5701,8 @@ static void dt_stamp(VkExec *ex, int end) {
     DT.state = 2;
     const GfxShader *vs = NULL, *fs = NULL;
     if (!end) vk_exec_draw_shaders(&vs, &fs);
+    if (!end && !vs) vs = dt_ms;
+    dt_ms = NULL;
     static uint64_t pass0;
     if (!DT.n) pass0 = ex->pass_serial;
     DT.m[DT.n] = (typeof(DT.m[0])){dt_fnv(vs), dt_fnv(fs), (uint32_t)(ex->pass_serial - pass0), (uint8_t)end};
@@ -6052,6 +6143,8 @@ static int prepare_stages(VkExec *ex, int mesh, int prim, int restart) {
     VkPipeState s = ex->pipe;
     s.vs = mesh == 1 ? NULL : sh[0], s.fs = sh[2];
     if (dc_on > 0) draw_crumb_shaders(ex, mesh == 1, sh[0], sh[1], sh[2]);   // the draw marks' record (vk_exec_op_draw)
+    if (mesh == 1) c3_probe(ex, NVN_STAGE_TS, sh[0]), c3_probe(ex, NVN_STAGE_MS, sh[1]), c3_pair(ex, sh);   // DEBUG-C3PROBE
+    c3_probe(ex, NVN_STAGE_FS, sh[2]);   // DEBUG-C3PROBE
     if (mesh) foliage_shadow_cull(ex, &s);
     if (mesh == 1) vk_dlaa_pjitter(ex, NVN_STAGE_MS);
     if (mesh != 2) vk_dlaa_ubodump(ex, sh[0], sh[1], sh[2], mesh);
@@ -7208,6 +7301,10 @@ static void op_draw_mesh(VkExec *ex, const p_draw_mesh *d, const p_draw_mesh_ind
     }
     if (!big_ok) return;
     if (!vk_par_worker) vk_exec_frame.draws++;   // a diagnostic count: not written by every chunk's thread
+    if (DT.state > 0 && DT.state != 3) {   // DEBUG-DRAWTIME: the mesh shader stands for the draw's vertex shader
+        int hp;
+        dt_ms = shader_for(ex, NVN_STAGE_MS, &hp, NULL, 0);
+    }
     dt_stamp(ex, 0);   // DEBUG-DRAWTIME
     int cond = (!task_draw || mesh_task_cond()) && mesh_cond();
     if (cond) {

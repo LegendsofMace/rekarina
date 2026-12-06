@@ -378,23 +378,34 @@ void res_init(void) {
            scene_on ? "" : " (the game's own 5/6 of the output)", (unsigned long long)res_heap_extra_kib());
 }
 
+// The scene's share of the output while an upscaler scales it, 0 where the scene has the output's size. OoT sets its
+// scene by the mode wherever DLSS or FSR runs (frame_rate.c scene_share, the fixed path), with or without the DLSS
+// model file; TotK's follows dlss_share, which needs the file. Until 2.0.10 OoT asked dlss_share too: on a Radeon
+// without nvngx_dlss.dll FSR then ran at the 67 % scene's own size and the game's scaler stretched its picture (a
+// tester's RX 6600 XT, FSR 4 at 1707x960 -> 1707x960 under a 2560x1440 window).
+double res_fixed_scene_share(void);
+static double upscale_k(void) {
+    decide();
+    double f = res_fixed_scene_share();
+    if (f > 0) return f < 0.999 ? f : 0.0;
+    return R.dlss_k;
+}
+
 // DLSS upscaling: textures are sampled for the output's resolution, not the scene's (NVIDIA's DLSS guide: a mip bias
 // of log2(render / output)), so their detail survives the scaling. 0 without a DLSS mode.
 float res_dlss_lod_bias(void) { return res_dlss_lod_bias_share(1.0f); }
 
 // The same with share (0..1) of the extra level: log2(render / output) + share * extra.
 float res_dlss_lod_bias_share(float share) {
-    decide();
     static float extra = 1e9f;   // DEBUG-BIAS: REKARINA_DLSS_BIAS_EXTRA=<levels> on top (NVIDIA's guide subtracts one more)
     if (extra > 1e8f) { const char *e = cfg_get("REKARINA_DLSS_BIAS_EXTRA"); extra = e ? (float)atof(e) : -1.0f; }
-    return R.dlss_k ? (float)log2(R.dlss_k) + share * extra : 0.0f;
+    double k = upscale_k();
+    return k ? (float)log2(k) + share * extra : 0.0f;
 }
 
 // A DLSS mode that scales (REKARINA_DLSS quality ... ultra_performance); 0: the scene has the output's size (DLAA).
-int res_dlss_upscales(void) {
-    decide();
-    return R.dlss_k != 0;
-}
+// Asked while an upscaler runs (vk_dlaa.c): OoT's share outside one is render_scale's, which no upscaler scales.
+int res_dlss_upscales(void) { return upscale_k() != 0; }
 
 // 16:9 within 1% (1366x768 counts): the shape the game's own layouts and camera are made for.
 int res_is_16x9(unsigned w, unsigned h) {

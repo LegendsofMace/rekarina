@@ -132,13 +132,28 @@ void vk_event_lag_tick(uint64_t frames) {
     plat_mutex_unlock(&evl_lock);
 }
 static void event_cb(void *arg);
+// Each word's newest write by a GPU signal, for the log of a long wait (ev_wait): when, and the value it left (evp_lock).
+static struct { volatile uint32_t *val; uint64_t ns; uint32_t v; } gw[32];
 static void event_apply(void *arg) {
     EventWrite *e = arg;
     mem_result_release((uint64_t)(uintptr_t)e->val, sizeof *e->val);   // REKARINA_RESULT_WATCH: the page opens for the write
     if (e->mode == NVN_EVENT_SIGNAL_MODE_ADD) __atomic_fetch_add(e->val, e->value, __ATOMIC_RELEASE);
     else __atomic_store_n(e->val, e->value, __ATOMIC_RELEASE);
+    plat_mutex_lock(&evp_lock);
+    int k = 0;
+    while (k < 31 && gw[k].val && gw[k].val != e->val) k++;
+    gw[k].val = e->val, gw[k].ns = plat_now_ns(), gw[k].v = *e->val;
+    plat_mutex_unlock(&evp_lock);
     evp_add(e->val, -1);
     free(e);
+}
+static int gw_last(volatile uint32_t *val, uint64_t *ns, uint32_t *v) {
+    int found = 0;
+    plat_mutex_lock(&evp_lock);
+    for (int k = 0; k < 32 && gw[k].val; k++)
+        if (gw[k].val == val) { *ns = gw[k].ns, *v = gw[k].v, found = 1; break; }
+    plat_mutex_unlock(&evp_lock);
+    return found;
 }
 typedef struct { EventWrite w; uint64_t frame; } EventLagged;
 static void event_cb(void *arg) {   // completion thread
@@ -206,7 +221,7 @@ static int rsig_state(const p_wait_event *p) {
     if (!v) return -1;
     return p->mode == NVN_EVENT_WAIT_MODE_EQUAL ? *v == p->value : (int32_t)(*v - p->value) >= 0;
 }
-static struct { uint64_t waits, met, met_late, pre, gpu, ns, max_ns, timeouts, subs, deferred, def_met, held; } evw;
+static struct { uint64_t waits, met, met_late, pre, gpu, ns, max_ns, timeouts, subs, deferred, def_met, held, gone, blk; } evw;
 // A wait the CPU's signal met before the replay reached it needs the copies again all the same when that signal came
 // after they were taken. The submission's uniform snapshot is taken when its replay starts and a mirror is synced at
 // its first use, and the game thread that writes the frame's late constants (OoT: the light grid of the
@@ -225,10 +240,132 @@ static int ev_nskip;
 static uint64_t ev_slow_n;
 static uint64_t ev_limit_ns;
 // The wait for the CPU itself: 1 when the word is met, 0 when it ran out (si: the word's ev_skip slot, or ev_nskip).
+// A wait past EV_TELL_NS says once what stands around it: the word's newest CPU signal (the guest thread, its caller, the
+// value), its newest GPU write, and what the game's threads wait for in the replay (vk_backend.c vk_replay_state), so a
+// player's log shows whether the signal came and was overwritten, or never came while its thread waited.
+#define EV_TELL_NS 200000000ull
+static uint64_t ev_told;
+static void ev_tell(volatile uint32_t *val, uint32_t mode, uint32_t value, uint64_t waited) {
+    if (++ev_told > 40 && ev_told % 50) return;
+    uint64_t now = plat_now_ns(), cns = 0, thr = 0, lr = 0, gns = 0;
+    uint32_t cv = 0, gv = 0;
+    int c = nvn_event_cpu_last(val, &cns, &thr, &lr, &cv), g = gw_last(val, &gns, &gv);
+    char cpu[160], gpu[96], st[384], who[160] = "unknown";
+    if (c) snprintf(cpu, sizeof cpu, "%.1f ms ago by guest thread %#llx (caller %#llx), value %u", (now - cns) / 1e6,
+                    (unsigned long long)thr, (unsigned long long)lr, cv);
+    else snprintf(cpu, sizeof cpu, "none");
+    uint64_t setter = nvn_event_cpu_setter(val, mode, value);   // the thread whose signal this wait needs, and what it does
+    if (setter) {
+        char d[120];
+        snprintf(who, sizeof who, "%#llx, which now %s", (unsigned long long)setter,
+                 kern_thread_describe(setter, d, sizeof d) ? d : "is gone");
+    }
+    if (g) snprintf(gpu, sizeof gpu, "%.1f ms ago, value %u", (now - gns) / 1e6, gv);
+    else snprintf(gpu, sizeof gpu, "none");
+    void vk_replay_state(char *buf, size_t n);
+    vk_replay_state(st, sizeof st);
+    char on[48] = "the replay thread";
+    if (kern_guest_tlr()) snprintf(on, sizeof on, "guest thread %#llx", (unsigned long long)kern_guest_tlr());
+    rt_log("vk: event wait %p (mode %u, value %u, now %u) still waiting at %.0f ms (frame %llu) on %s; the CPU's newest "
+           "signal: %s; the thread that signals it: %s; the GPU's newest write: %s; %s (%llu such waits)", (void *)val, mode,
+           value, *val, waited / 1e6, (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), on, cpu,
+           who, gpu, st, (unsigned long long)ev_told);
+}
+// The asynchronous replay (vk_exec_ev_since below UINT64_MAX): the CPU left the word meeting the wait when the
+// submission was queued, or signalled it so since, and has set it back before the replay got here (nvn_api_core.c
+// nvn_event_cpu_met_since). The signal is not waited for again: the next one may only come once the game's threads go
+// on, and they wait for the replay. The next one is still taken for EV_GONE_NS, which a light grid being written now
+// sends within a frame, so that the copies hold a whole one; a game thread that waits for the replay sends none, and
+// then its writer is not writing either.
+uint64_t vk_exec_ev_since = UINT64_MAX;
+#define EV_GONE_NS 8000000ull
+static uint64_t ev_gone_told;
+static int ev_gone(volatile uint32_t *val, uint32_t mode, uint32_t value) {
+    return vk_exec_ev_since != UINT64_MAX && nvn_event_cpu_met_since(val, vk_exec_ev_since, mode, value);
+}
+// The asynchronous replay: a game thread that waits for the replay (vk_backend.c vk_replay_blocked: a drain such as
+// pool_fini or finish, the frame bound, a submit's handshake) sends no signal while it waits. When it is the thread whose
+// signal met this word's wait last time (nvn_api_core.c nvn_event_cpu_setter), the signal cannot come: the wait ends after
+// EV_BLK_OWN_NS. A drain of another thread waits without a limit too, and the signalling thread may wait for it (OoT's
+// light grid is written by a thread the main thread hands its work, and the main thread frees pools): the wait ends after
+// EV_BLK_DRAIN_NS of such a drain. Either way the frame goes on with the copies as after a wait that ran out, and the
+// word keeps being waited for (its ev_skip count is not raised). The dev PC with a cache thrasher, 140 s: 8 waits ran to
+// the full second, each with a game thread in pool_fini or finish, 2026-12-05.
+// The wait may also run on a game thread: the synchronous replay inside the game's submit, or the early copies of the
+// asynchronous one (vk_exec_prewait, REKARINA_ASYNC_CAPTURE). When that thread is the one that signals the word, the
+// signal cannot come while it waits here, and the wait ends after EV_BLK_OWN_NS as well. The rest applies to the replay
+// thread alone: a game thread's wait holds up no replay, so the drains and the frame bound end on their own.
+// When the signalling thread waits for the blocked thread (kernel.c kern_thread_waits_for: a guest mutex it holds,
+// through a chain of mutex owners, or an address or condition variable it signalled lately), the signal cannot come
+// either: that wait ends after EV_BLK_OWN_NS too, not after the 20 ms of a drain. Each such 20 ms was a frame of 25 ms
+// and more (dev PC, cache thrasher, 2026-12-05 ev4); OoT's main thread waited on an address its job threads signal
+// while one of them was in a drain (ev5).
+#define EV_BLK_OWN_NS 1000000ull
+#define EV_BLK_DRAIN_NS 20000000ull
+static uint64_t ev_blk_told;
+static const char *const ev_blk_name[] = {"a drain", "the frame bound", "a submit's handshake"};
+static int ev_blocked(volatile uint32_t *val, uint32_t mode, uint32_t value, uint64_t t0, uint64_t t, uint64_t *setter) {
+    uint64_t me = kern_guest_tlr();
+    if (me) {
+        if (*setter == UINT64_MAX) *setter = nvn_event_cpu_setter(val, mode, value);
+        if (*setter == me) {
+            evw.blk++;
+            if (++ev_blk_told <= 20 || ev_blk_told % 500 == 0)
+                rt_log("vk: event word %p (mode %u, value %u, now %u): not waited for after %.1f ms: the waiting guest thread "
+                       "%#llx is the one that signals it (%llu such waits)", (void *)val, mode, value, *val, (t - t0) / 1e6,
+                       (unsigned long long)me, (unsigned long long)ev_blk_told);
+            return 1;
+        }
+        return 0;
+    }
+    VkReplayBlocked b[8];
+    int nb = vk_replay_blocked(b, 8);
+    if (!nb) return 0;
+    if (*setter == UINT64_MAX) *setter = nvn_event_cpu_setter(val, mode, value);
+    for (int k = 0; k < nb; k++) {
+        uint64_t from = b[k].since > t0 ? b[k].since : t0, ov = t > from ? t - from : 0;
+        int own = *setter && b[k].thr == *setter;
+        int held = !own && *setter && ov > EV_BLK_OWN_NS && kern_thread_waits_for(*setter, b[k].thr);
+        if (((own || held) && ov > EV_BLK_OWN_NS) || (b[k].kind == VK_BLK_DRAIN && ov > EV_BLK_DRAIN_NS)) {
+            evw.blk++;
+            if (++ev_blk_told <= 20 || ev_blk_told % 500 == 0) {
+                char d[160] = "is gone";
+                if (*setter && !own) kern_thread_describe(*setter, d, sizeof d);
+                rt_log("vk: event word %p (mode %u, value %u, now %u): not waited for after %.1f ms: guest thread %#llx%s "
+                       "waits for the replay in %s since %.1f ms; the word's last meeting signal came from %#llx%s%s (%llu "
+                       "such waits)", (void *)val, mode, value, *val, (t - t0) / 1e6, (unsigned long long)b[k].thr,
+                       own ? " (the one that signals it)" : held ? " (the signalling thread waits for it)" : "",
+                       ev_blk_name[b[k].kind], (t - b[k].since) / 1e6, (unsigned long long)*setter,
+                       own ? "" : ", which now ", own ? "" : d, (unsigned long long)ev_blk_told);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
 static int ev_wait(volatile uint32_t *val, uint32_t mode, uint32_t value, int si) {
-    uint64_t t0 = plat_now_ns(), spins = 0;
+    uint64_t t0 = plat_now_ns(), spins = 0, gone_at = 0, blk_at = t0 + EV_BLK_OWN_NS, setter = UINT64_MAX;
+    int told = 0;
     while (!ev_met_v(val, mode, value)) {
         uint64_t t = plat_now_ns();
+        if (t >= blk_at) {
+            blk_at = t + EV_BLK_OWN_NS / 2;
+            if (ev_blocked(val, mode, value, t0, t, &setter)) {
+                if (si < ev_nskip) ev_skip[si].fails = 0;
+                return 0;
+            }
+        }
+        if (!gone_at && ev_gone(val, mode, value)) gone_at = t;
+        if (gone_at && t - gone_at > EV_GONE_NS) {
+            evw.gone++;
+            if (si < ev_nskip) ev_skip[si].fails = 0;
+            if (++ev_gone_told <= 10 || ev_gone_told % 1000 == 0)
+                rt_log("vk: event word %p (mode %u, value %u, now %u): the signal its wait needs came and was set back "
+                       "before the replay got there; not waited for after %.1f ms (%llu such waits)", (void *)val, mode,
+                       value, *val, (t - t0) / 1e6, (unsigned long long)ev_gone_told);
+            return 1;
+        }
+        if (!told && t - t0 > EV_TELL_NS) told = 1, ev_tell(val, mode, value, t - t0);
         if (t - t0 > ev_limit_ns) {
             evw.timeouts++;
             if (si == ev_nskip && ev_nskip < 16) ev_skip[ev_nskip++] = (typeof(ev_skip[0])){val, 0, 0};
@@ -295,11 +432,13 @@ static int wait_event_(VkExec *ex, const p_wait_event *p) {
                "copies; %.3f ms each, %.3f ms at most), %llu "
                "met already (%llu of them signalled after the submission's copies were taken: taken again), %llu ordered by "
                "a GPU signal, %llu timed out; %llu deferred, %llu of them met by the next part; %llu held for another "
-               "queue's signal",
+               "queue's signal; %llu whose signal had come and gone before the replay, %llu given up while their signaller "
+               "or a drain waited for the replay (asynchronous replay)",
                (unsigned long long)evw.subs, (unsigned long long)evw.waits, (unsigned long long)evw.pre,
                evw.waits ? evw.ns / 1e6 / (double)evw.waits : 0.0, evw.max_ns / 1e6, (unsigned long long)evw.met,
                (unsigned long long)evw.met_late, (unsigned long long)evw.gpu, (unsigned long long)evw.timeouts,
-               (unsigned long long)evw.deferred, (unsigned long long)evw.def_met, (unsigned long long)evw.held);
+               (unsigned long long)evw.deferred, (unsigned long long)evw.def_met, (unsigned long long)evw.held,
+               (unsigned long long)evw.gone, (unsigned long long)evw.blk);
         memset(&evw, 0, sizeof evw);
     }
     if (ev_met(p)) {
@@ -597,6 +736,19 @@ static unsigned pending_head;
 // a mixing hash sent every one to its own line of the 1 MiB table (0.28 ms a frame in the forest, 2026-11-12).
 static unsigned pidx_slot(uint64_t addr) { return (unsigned)(addr >> 3) & (PIDX_N - 1); }
 static int pidx_live(unsigned h) { return pending_head - pidx[h].at <= PENDING; }   // pending_head is past the entry
+// The game writes each frame's reports to addresses it has not used for several frames, so a report's slot is a cold
+// line when pidx_note reaches it, and so is a condition's in pidx_find: in the Market, the first load of the slot was
+// 85 of 2,164 samples of the replay thread (~2,000 reports and ~1,300 condition words a frame, about 90 ns each from
+// memory). The walk (vk_exec.c pf_step) calls this a few ops ahead, so the lines arrive while the ops between replay.
+void vk_exec_xfer_prefetch(const op_hdr *o) {
+    if (o->op == OP_REPORT_COUNTER && o->size >= sizeof *o + sizeof(p_report_counter)) {
+        __builtin_prefetch(&pidx[pidx_slot(((const p_report_counter *)nvn_op_payload(o))->addr)], 1, 3);
+    } else if (o->op == OP_RENDER_COND && o->size >= sizeof *o + sizeof(p_render_cond)) {
+        uint64_t a = ((const p_render_cond *)nvn_op_payload(o))->addr;   // cond_enabled_ reads the words at a and a + 16
+        __builtin_prefetch(&pidx[pidx_slot(a)], 0, 3);
+        __builtin_prefetch(&pidx[pidx_slot(a + 16)], 0, 3);
+    }
+}
 static void pidx_note(uint64_t addr, unsigned at) {
     unsigned h = pidx_slot(addr);
     for (unsigned n = 0; n < PIDX_N; n++, h = (h + 1) & (PIDX_N - 1))

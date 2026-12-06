@@ -317,17 +317,18 @@ class CatalogTest(unittest.TestCase):
                              (0x0404, 'zh-Hant'), (0x0c04, 'zh-Hant'), (0x1404, 'zh-Hant'), (0x0409, 'en'),
                              (0x0809, 'en'), (0x0411, 'ja'), (0x0412, 'ko'), (0x0407, 'de'), (0x0c07, 'de'),
                              (0x040c, 'fr'), (0x0c0c, 'fr'), (0x0c0a, 'es'), (0x080a, 'es'), (0x0410, 'it'),
-                             (0x0413, 'nl'), (0x0415, 'en'), (0x0422, 'en')):
+                             (0x0413, 'nl'), (0x0415, 'en'), (0x0422, 'uk')):
             self.assertEqual(ui_language_for_langid(langid), lang, hex(langid))
 
     def test_locale_name_picks_the_window_language(self):
         for loc, lang in (('ru_RU.UTF-8', 'ru'), ('pt_BR.UTF-8', 'pt-BR'), ('pt_PT', 'pt'), ('zh_CN', 'zh-Hans'),
                           ('zh_TW.UTF-8', 'zh-Hant'), ('zh_HK', 'zh-Hant'), ('de_AT', 'de'), ('ja_JP.eucJP', 'ja'),
-                          ('ko_KR', 'ko'), ('C', 'en'), ('', 'en'), (None, 'en'), ('pl_PL', 'en')):
+                          ('ko_KR', 'ko'), ('uk_UA.UTF-8', 'uk'), ('C', 'en'), ('', 'en'), (None, 'en'),
+                          ('pl_PL', 'en')):
             self.assertEqual(locale_ui_language(loc), lang, loc)
 
     def test_chinese_window_starts_with_a_game_language_that_needs_no_shared_fonts(self):
-        for ui in ('zh-Hans', 'zh-Hant', 'ko', 'pt', 'pt-BR', 'en'):
+        for ui in ('zh-Hans', 'zh-Hant', 'ko', 'pt', 'pt-BR', 'uk', 'en'):
             self.assertEqual(default_game_language(ui), 'en-US')
         for ui in ('ru', 'de', 'fr', 'ja'):
             self.assertEqual(default_game_language(ui), ui)

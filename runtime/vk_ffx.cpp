@@ -3,6 +3,9 @@
 // SDK 2.4.0); they are C++ in places, hence this file. Nothing of it runs unless the upscaler or frame generation asks
 // for FSR.
 //
+// On Linux, where AMD ships none of them, two libraries of the same API lie beside the game: a Linux build of the FSR 4
+// upscaler (vk_ffx_load) and libamd_fidelityfx_vk.so for frame generation (vk_ffx_fg_load), each with its own table.
+//
 // Two forms of the library are taken. SDK 2 (amd_fidelityfx_loader_vk.dll with amd_fidelityfx_upscaler_vk.dll and
 // amd_fidelityfx_framegeneration_vk.dll): FSR Upscaling 4.1 (the machine-learning one) on the Radeon cards it supports,
 // FSR 3.1.6 on every other card, and the player may name the version (REKARINA_FSR_VERSION, fsr_version). SDK 1
@@ -77,10 +80,12 @@ struct {
     char name[16][32];
     char running[32];   // the provider of the newest context (vk_ffx_running)
 } V;
+int standin;   // AMD's library lists no FSR 4 for this card and its Lite model stands in (vk_ffx_models.c)
 
-void versions_query() {
-    if (V.asked || !A.v2) return;
-    V.asked = 1;
+void versions_query();
+
+// The upscaler versions as AMD's library lists them now, into V; 0 when it lists none.
+int versions_list(const char *what) {
     const VkCtx *c = vk_ctx();
     VkDeviceContext dc = {c->device, c->phys, vkGetDeviceProcAddr};
     ffxQueryDescGetVersions q = {};
@@ -90,13 +95,13 @@ void versions_query() {
     uint64_t n = 0;
     q.outputCount = &n;
     if (A.query(nullptr, &q.header) != FFX_API_RETURN_OK || !n) {
-        rt_log("ffx: the library lists no upscaler versions for this device");
-        return;
+        rt_log("ffx: the library lists no upscaler versions for this device%s", what);
+        return 0;
     }
     if (n > 16) n = 16;
     const char *names[16] = {};
     q.versionIds = V.id, q.versionNames = names;
-    if (A.query(nullptr, &q.header) != FFX_API_RETURN_OK) return;
+    if (A.query(nullptr, &q.header) != FFX_API_RETURN_OK) return 0;
     char line[512];
     size_t o = 0;
     line[0] = 0;
@@ -105,7 +110,31 @@ void versions_query() {
         if (o < sizeof line) o += (size_t)snprintf(line + o, sizeof line - o, "%s%s", i ? ", " : "", V.name[i]);
     }
     V.n = (int)n;
-    rt_log("ffx: upscaler versions on this device: %s", line);
+    rt_log("ffx: upscaler versions on this device%s: %s", what, line);
+    return 1;
+}
+
+uint64_t listed(const char *want);
+
+// The versions once. Where AMD's library lists no FSR 4 for the card (an NVIDIA or Intel card, a Radeon it names no
+// model for) and its Lite provider answers through the game (vk_ffx_models.c), the list is asked again with the Lite
+// model saying yes: FSR 4 listed then runs on it (standin). REKARINA_FSR4_STANDIN=0 leaves the card on FSR 3.1.
+void versions_query() {
+    if (V.asked || !A.v2) return;
+    V.asked = 1;
+    if (!versions_list("")) return;
+    const VkCtx *c = vk_ctx();
+    if (listed("4") || !c || !c->fsr4_lite_ready || !vk_ffx_models_has_lite() || !rt_knob("FSR4_STANDIN", "1")) return;
+    if (!vk_ffx_models_check()) return;
+    vk_ffx_models_lite(1);
+    if (versions_list(" with FSR 4's Lite model standing in") && listed("4")) {
+        standin = 1;
+        rt_log("ffx: AMD's library names no FSR 4 model for this card: its INT8 Lite model stands in (FSR 4.1 when asked "
+               "for, FSR 3.1 for auto; REKARINA_FSR4_STANDIN=0 leaves it out)");
+        return;
+    }
+    vk_ffx_models_lite(0);
+    versions_list(" (again, AMD's own answers)");
 }
 
 // The first listed upscaler version whose name starts with want ("4", "3", "3.1.6"), 0 when none does.
@@ -123,11 +152,32 @@ uint64_t listed(const char *want) {
 // FSR 4 but the device was made without them, FSR 3.1 runs in its place, for auto and for "4" alike; the same once the
 // library refused FSR 4's context or its dispatch on this device (fsr4_refused).
 int fsr4_refused;
+unsigned create_refused;   // vk_ffx_create_refused
+// FSR 4 can run on this device: an AMD card with what it needs, or another one with the Lite model standing in
+// (Windows), or one the Linux FSR 4 library lists FSR 4 for (fsr4up-vk offers its INT8 network to any card with what
+// it takes: vk_device.c fsr4_lite_ready).
+int fsr4_device() {
+    const VkCtx *c = vk_ctx();
+    if (!c) return 0;
+    if (c->fsr4_ready) return 1;
+    if (!c->fsr4_lite_ready || !A.v2) return 0;
+    versions_query();
+#ifdef _WIN32
+    return standin;
+#else
+    return listed("4") != 0;
+#endif
+}
 uint64_t fsr_version() {
     const char *want = cfg_value("REKARINA_FSR_VERSION");
     if (!A.v2) return 0;
     int is_auto = !want || !*want || !strcmp(want, "auto");
-    if ((!vk_ctx()->fsr4_ready || fsr4_refused) && (is_auto || want[0] == '4')) {
+    int f4 = fsr4_device();   // (lists the versions first where the Lite model may stand in)
+    // the Lite model standing in costs more GPU time than FSR 3.1 on the cards it stands in on: auto keeps FSR 3.1 there
+    if (is_auto && !fsr4_refused && standin) {
+        if (uint64_t v3 = listed("3")) return v3;
+    }
+    if ((!f4 || fsr4_refused) && (is_auto || want[0] == '4')) {
         versions_query();
         uint64_t v3 = listed("3");
         if (listed("4") && v3) {
@@ -197,8 +247,9 @@ Up *context_for(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
         rt_log("ffx: FSR context creation at %ux%u -> %ux%u failed (%u)", w, h, ow, oh, (unsigned)r);
         if (slot->ctx) A.destroy(&slot->ctx, nullptr);   // (a handle a failed creation left)
         slot->ctx = nullptr;
+        create_refused = (unsigned)r;
         // the library's choice, or FSR 4 asked for, refused here: FSR 3.1 from now on (fsr_version), tried at once
-        if (A.v2 && !fsr4_refused && vk_ctx()->fsr4_ready && (!ver || ver == listed("4")) && listed("4") && listed("3")) {
+        if (A.v2 && !fsr4_refused && fsr4_device() && (!ver || ver == listed("4")) && listed("4") && listed("3")) {
             fsr4_refused = 1;
             return context_for(w, h, ow, oh);
         }
@@ -217,21 +268,29 @@ Up *context_for(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
 
 }  // namespace
 
-// The descriptor that names the device, for the end of a creation chain (its pNext is NULL). One static per form:
-// the contexts are made on the replay thread, one at a time.
+// The descriptors that name the device, for the end of a creation chain (the last one's pNext is NULL). One static
+// per form: the upscaling contexts are made on the replay thread, one at a time (frame generation's on Linux have their
+// own, vk_ffx_fg_backend).
 extern "C" ffxCreateContextDescHeader *vk_ffx_backend(void) {
     const VkCtx *c = vk_ctx();
+    static ffxCreateBackendVKDesc_DEPRECATED old;
+    old = {};
+    old.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
+    old.vkDevice = c->device, old.vkPhysicalDevice = c->phys, old.vkDeviceProcAddr = vkGetDeviceProcAddr;
     if (A.v2) {
         static ffxCreateBackendVKDesc be;
         be = {};
         be.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
         be.deviceContext = {c->device, c->phys, vkGetDeviceProcAddr};
+#ifndef _WIN32
+        // A Linux build of FSR 4 (fsr4-vk, fsr4up-vk) finds the device in the older description only: given the new one
+        // alone, its context creation answers FFX_API_RETURN_ERROR_PARAMETER and FSR 4 never ran (an RX 6800 on Mesa,
+        // rc.20, 2026-12-05). Longshot's gpu/vk/vk_fsr4.cpp chains both for the same reason; AMD's Windows libraries
+        // read the new one.
+        be.header.pNext = &old.header;
+#endif
         return &be.header;
     }
-    static ffxCreateBackendVKDesc_DEPRECATED old;
-    old = {};
-    old.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
-    old.vkDevice = c->device, old.vkPhysicalDevice = c->phys, old.vkDeviceProcAddr = vkGetDeviceProcAddr;
     return &old.header;
 }
 
@@ -256,14 +315,21 @@ extern "C" const char *vk_ffx_running(void) { return V.running; }
 // (fsr_version), with *why: 1 the device was made without what FSR 4 needs (vk_device.c fsr4_ready: an AMD card with
 // 16-bit floats, 8-bit integers and cooperative matrices or integer dot products), the library refused FSR 4 here, or
 // it lists no FSR 4 for this card; 2 the library beside the game is SDK 1's, which has FSR 3.1 alone. 1 where it can,
-// or where the library has not been loaded to say.
+// or where the library has not been loaded to say. Another maker's card with what the Lite model needs counts as one
+// where FSR 4 can run until the versions are listed (the stand-in, vk_ffx_models.c); the menu's thread does not list them.
 extern "C" int vk_ffx_fsr4_offered(int *why) {
     const VkCtx *c = vk_ctx();
-    if ((c && !c->fsr4_ready) || fsr4_refused) return *why = 1, 0;
+    if (fsr4_refused) return *why = 1, 0;
     if (A.ok && !A.v2) return *why = 2, 0;
+    if (c && !c->fsr4_ready) {
+        if (!c->fsr4_lite_ready || (V.asked && !fsr4_device())) return *why = 1, 0;   // (listed already: no listing here)
+        return 1;
+    }
     if (V.n && !listed("4")) return *why = 1, 0;
     return 1;
 }
+
+extern "C" int vk_ffx_fsr4_lite(void) { return standin; }
 
 extern "C" int vk_ffx_load(void) {
     if (A.tried) return A.ok;
@@ -273,6 +339,13 @@ extern "C" int vk_ffx_load(void) {
     char path[MAX_PATH];
     DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
     while (n && path[n - 1] != '\\') n--;
+    // AMD's upscaler library, checked and hooked before the loader loads it (vk_ffx_models.c), on a card of another
+    // maker only: AMD's own cards keep AMD's choice untouched
+    const VkCtx *vc = vk_ctx();
+    if (vc && vc->props.vendorID != 0x1002 && vc->fsr4_lite_ready && rt_knob("FSR4_STANDIN", "1")) {
+        path[n] = 0;
+        vk_ffx_models_hook(path);
+    }
     snprintf(path + n, sizeof path - n, "%s", lib);
     HMODULE m = LoadLibraryA(path);
     A.v2 = m != NULL;
@@ -296,9 +369,10 @@ extern "C" int vk_ffx_load(void) {
     // the FSR 4 upscaler with the same API is taken when the player puts one beside the game, or names it or its folder
     // (REKARINA_FSR_LIB, fsr_lib): fsr4up-vk (MIT; built from AMD's own FSR 4.1.2 shaders and network, read out of the
     // SDK's upscaler DLL) and fsr4-vk before it, which other ports load the same way. It offers FSR 4 alone: no FSR
-    // 3.1 and no frame generation, so it is used only where this device can run FSR 4 (fsr4_ready) and the library
-    // lists it; anywhere else FSR 1 runs as before (vk_dlaa.c vk_dlaa_init). The device has to exist for that check:
-    // asked earlier, the answer waits for it.
+    // 3.1 and no frame generation, so it is used only where this device can run FSR 4 (fsr4_ready on an AMD card;
+    // fsr4_lite_ready on another maker's, to which fsr4up-vk offers its INT8 network) and the library lists it; anywhere
+    // else FSR 1 runs as before (vk_dlaa.c vk_dlaa_init). The device has to exist for that check: asked earlier, the
+    // answer waits for it.
     if (!vk_ctx() || !vk_ctx()->device) {
         A.tried = 0;
         return 0;
@@ -333,9 +407,9 @@ extern "C" int vk_ffx_load(void) {
     A.dispatch = (PfnFfxDispatch)plat_lib_sym(m, "ffxDispatch");
     if (A.create && A.destroy && A.configure && A.query && A.dispatch) {
         versions_query();
-        const char *why = !vk_ctx()->fsr4_ready ? "this device was made without what FSR 4 needs"
-                          : !listed("4")        ? "it offers no FSR 4 for this card"
-                                                : nullptr;
+        const char *why = !vk_ctx()->fsr4_ready && !vk_ctx()->fsr4_lite_ready ? "this device was made without what FSR 4 needs"
+                          : !listed("4")                                      ? "it offers no FSR 4 for this card"
+                                                                              : nullptr;
         if (why) {
             rt_log("ffx: the Linux FSR 4 library %s loads, but %s: FSR 1 runs", lib, why);
             return 0;   // (A.ok stays 0: the upscaler stays FSR 1)
@@ -353,8 +427,11 @@ extern "C" int vk_ffx_load(void) {
     return A.ok;
 }
 
+extern "C" unsigned vk_ffx_create_refused(void) { return create_refused; }
+
 extern "C" int vk_ffx_upscale(VkCommandBuffer cb, const VkFfxImage *color, const VkFfxImage *depth, const VkFfxImage *mv,
                               const VkFfxImage *out, float jx, float jy, int reset, float dt_ms, float fov_y) {
+    create_refused = 0;
     if (!vk_ffx_load()) return 0;
     Up *u = context_for(color->width, color->height, out->width, out->height);
     if (!u) return 0;
@@ -438,4 +515,67 @@ extern "C" void vk_ffx_release(void) {
     if (!A.ok) return;
     for (Up &u : U)
         if (u.ctx) A.destroy(&u.ctx, nullptr), u.ctx = nullptr;
+}
+
+// Frame generation's library (vk_fg.cpp). On Windows the one vk_ffx_load takes: SDK 2's loader finds AMD's frame
+// generation library itself and SDK 1's single library has it. On Linux AMD ships none, and the Linux FSR 4 upscaler
+// has no frame generation: the setup puts libamd_fidelityfx_vk.so beside the game, built from the FidelityFX SDK 1.1.4
+// sources (MIT) by tools/build_ffx_linux.py, with FSR 3.1 frame generation, optical flow and the Vulkan frame
+// interpolation swapchain. It is SDK 1's API (vk_ffx_fg_sdk2 0: the device in the older descriptor, no version
+// descriptors) and has its own table here, apart from the upscaler's.
+#ifdef _WIN32
+#define FG A
+extern "C" int vk_ffx_fg_load(void) { return vk_ffx_load(); }
+extern "C" ffxCreateContextDescHeader *vk_ffx_fg_backend(void) { return vk_ffx_backend(); }
+#else
+namespace {
+Api G;
+}
+#define FG G
+#define FG_LIB "libamd_fidelityfx_vk.so"
+extern "C" int vk_ffx_fg_load(void) {
+    if (G.tried) return G.ok;
+    G.tried = 1;
+    int missing = 0;
+    void *m = plat_lib_open_beside(FG_LIB, &missing);
+    if (!m) {
+        rt_log("ffx: %s %s: no AMD frame generation", FG_LIB,
+               missing ? "is not beside the game (the setup puts it there)" : "does not load");
+        return 0;
+    }
+    G.lib = m, G.v2 = 0;
+    G.create = (PfnFfxCreateContext)plat_lib_sym(m, "ffxCreateContext");
+    G.destroy = (PfnFfxDestroyContext)plat_lib_sym(m, "ffxDestroyContext");
+    G.configure = (PfnFfxConfigure)plat_lib_sym(m, "ffxConfigure");
+    G.query = (PfnFfxQuery)plat_lib_sym(m, "ffxQuery");
+    G.dispatch = (PfnFfxDispatch)plat_lib_sym(m, "ffxDispatch");
+    G.ok = G.create && G.destroy && G.configure && G.query && G.dispatch;
+    rt_log("ffx: %s %s", FG_LIB, G.ok ? "loaded (FSR 3.1 frame generation, FidelityFX SDK 1.1.4 built for Linux)"
+                                      : "lacks the API entry points: no AMD frame generation");
+    return G.ok;
+}
+// SDK 1's descriptor alone, a static of its own: frame generation's contexts are made on the present path, which may
+// run while the replay thread makes an upscaling context with vk_ffx_backend's
+extern "C" ffxCreateContextDescHeader *vk_ffx_fg_backend(void) {
+    const VkCtx *c = vk_ctx();
+    static ffxCreateBackendVKDesc_DEPRECATED old;
+    old = {};
+    old.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK_DEPRECATED;
+    old.vkDevice = c->device, old.vkPhysicalDevice = c->phys, old.vkDeviceProcAddr = vkGetDeviceProcAddr;
+    return &old.header;
+}
+#endif
+extern "C" int vk_ffx_fg_sdk2(void) { return vk_ffx_fg_load() && FG.v2; }
+extern "C" ffxReturnCode_t vk_ffx_fg_create(ffxContext *ctx, ffxCreateContextDescHeader *desc) {
+    return vk_ffx_fg_load() ? FG.create(ctx, desc, nullptr) : FFX_API_RETURN_ERROR;
+}
+extern "C" ffxReturnCode_t vk_ffx_fg_destroy(ffxContext *ctx) { return FG.ok ? FG.destroy(ctx, nullptr) : FFX_API_RETURN_ERROR; }
+extern "C" ffxReturnCode_t vk_ffx_fg_configure(ffxContext *ctx, const ffxConfigureDescHeader *desc) {
+    return FG.ok ? FG.configure(ctx, desc) : FFX_API_RETURN_ERROR;
+}
+extern "C" ffxReturnCode_t vk_ffx_fg_query(ffxContext *ctx, ffxQueryDescHeader *desc) {
+    return FG.ok ? FG.query(ctx, desc) : FFX_API_RETURN_ERROR;
+}
+extern "C" ffxReturnCode_t vk_ffx_fg_dispatch(ffxContext *ctx, const ffxDispatchDescHeader *desc) {
+    return FG.ok ? FG.dispatch(ctx, desc) : FFX_API_RETURN_ERROR;
 }

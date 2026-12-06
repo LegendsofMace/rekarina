@@ -599,3 +599,36 @@ bushes and most shadow casters were missing. Corpus shader `1e10ec44df577182` (o
 variants) had 79 ballots for its 19 votes before 0030 and 20 after. With 0030 the corpus's 4,123 compute, 500 mesh
 and 20 task shaders (with `gmem_map`) translate and pass spirv-val as before: one failure, the known
 `68bbe98b3bfd9876`.
+
+## One pool lookup per wide global load (patch 0048, 2026-12-05)
+
+A global load that traces to no storage buffer goes through the memory pool table (patch 0032), and the driver inlines
+that lookup, about 109 SPIR-V instructions, at every call. Patch 0048 makes it once per wide load instead of once per
+word. `InstEmitAmpereMem.ALdg` tags the words of an LDG.64 or LDG.128 as one group (`Operation.VecGroup`, `VecIndex`,
+`VecCount`), each word keeping its own address: the GPU faults on a wide load that is not aligned to its size, so its
+words lie in the first word's page and pool. When the group's first word
+takes the pool table path, `GlobalToStorage` calls `LoadGlobalRawX2` or `LoadGlobalRawX4` for it
+(`TryGenerateRawVectorLoad`): the lookup of `TryGenerateRawStorageOp`, then the words, the first one returned and the
+others in out arguments, and all of them 0 outside every pool. The group's other words become copies of those out
+arguments (`GenerateCallRawVectorLoad`). A word that an earlier pass removed (its value unused) gets an out argument
+nobody reads. Narrow loads, stores, atomics and loads traced to a storage buffer translate as before.
+
+The words' addresses are what they were before the patch (an earlier form of it gave them the first word's plus 4 a
+word, which changed about four shaders in five), so a shader that never takes the table path translates byte for byte
+as the build before patch 0048 did, and the translator keeps that build's identity (`tools/build_xlate.py`
+`SAME_AS`). A shader that binds the table (its sbuf at cb_slot 255) gets `"gmem_rev": 3` in its `.res.json`
+(`Program.cs`), and `runtime/gfx_shader.c` `gmem_rev_stale` takes a cached one without it for missing, so only those
+shaders, about one in twenty, are translated again after the update. A freshly translated table shader without the mark
+(an older translator) turns that off for the run (`gmem_rev_fresh`).
+
+What it was for (the RTX 5070, REKARINA_PIPESTATS and REKARINA_DRAWTIME at a tester's slow spot, a GTX 1650 at 39 ms of
+GPU time a frame): 53 of the 189 mesh shaders of that run were at 255 registers, with up to 415 KB of machine code and
+1 KB of local memory. The heaviest foliage mesh shader called the lookup 496 times for 137 distinct wide loads, and the
+skinned vertex shaders called it 253 times for 70. The dearest single draw of the main scene was one such mesh draw
+(0.6 ms of the frame's 6.3 ms in draws).
+
+
+It was taken out of 2.0.10-rc.24 for slow pipeline builds and came back: those were the test folder's NVIDIA disk cache
+past 4 GiB, whose index had stopped (`runtime/vk_device.c` `nv_cache_roll`). A companion patch that kept the last
+whole-chunk table entry in a local array (`gmem_rev` 2 marked the pair) stays out: NVIDIA's compiler took 37 to 42 s over
+one compute pipeline with it.

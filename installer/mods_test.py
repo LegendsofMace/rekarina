@@ -267,7 +267,8 @@ class Page(Sandbox):
         self.mod('c', 'exefs/E0F3.pchtxt')
         self.mod('plug', 'exefs/subsdk9')
         app.refresh_home()
-        self.assertEqual(app.facts[3][1].cget('text'), '3 of 4 on · waiting for a rebuild: 1')
+        # the status line's text before layout_home clips it to the line (the label is set there, at the next layout)
+        self.assertEqual(app.fact_texts[3], 'Mods: 3 of 4 on · waiting for a rebuild: 1')
         app.open_mods()
         self.assertEqual((self.shown(), app.mod_sel), (['a', 'b', 'c', 'plug'], 'a'))
         self.assertFalse(app.mods_rebuild.shown)   # the folder was not built by the setup: no rebuild to offer

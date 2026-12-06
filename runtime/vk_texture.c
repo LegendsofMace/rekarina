@@ -2756,6 +2756,15 @@ static uint64_t scene_since;        // gfx_counters.frames when the scene on scr
 static int room_short;              // sweep_pressure: the room for new textures is under its reserve
 static int vram_full;               // sweep_pressure: a refusal lately or the use past 97 % of the budget (its "full")
 static int cs_trim_due;   // sweep_pressure found video memory short: vk_texture_new_submit trims the unused compute pipelines
+// sweep_pressure found the card itself short, not only the texture cache at its own line: the graphics pipelines no
+// draw used for a while go as well (vk_pipeline_graphics_evict). The texture cache fills the budget up to its eviction
+// line and sweeps from there on every card, so a sweep alone said nothing about the card: a 16 GB card at 10.4 of its
+// 12.0 GB let go of 16,000 pipelines in a session, 4,096 at a time, and built 140 to 260 of them again in play, with a
+// frame of 47-62 ms at each batch (the driver destroying them) and dips at the rebuilds that 2.0.10-rc.15 did not have
+// (a player's RTX 5070 Ti, rc.29). The 3 GB card the eviction was made for stood over its budget (2,945 of 2,582 MiB).
+// REKARINA_PIPE_EVICT_LINE percent of the budget (default PIPE_EVICT_LINE; 0: at every sweep, as rc.16 to rc.30).
+static int pipe_evict_due;
+#define PIPE_EVICT_LINE 95
 static uint64_t n_over_sweeps;      // sweeps that found the driver's use over its budget (mode 3 of evict_cold)
 static uint64_t n_pause_sweeps, n_pause_bytes;   // sweep_pressure_: eviction sweeps behind a pause screen, their bytes
 // REKARINA_TEX_OVER=1 (off by default until a run shows its cost): over the budget, evict_cold takes what no draw
@@ -3617,6 +3626,19 @@ static void vh_note(uint64_t used, uint64_t budget) {   // tex_lock held
     vh[i].dropped = (uint32_t)(dr - vh_dr0), vh[i].made = (uint32_t)(n_made_all - vh_made0);
     vh_ev0 = n_evict_all, vh_evb0 = n_evict_all_bytes, vh_dr0 = dr, vh_made0 = n_made_all;
     __atomic_store_n(&vh_n, vh_n + 1, __ATOMIC_RELEASE);
+    // DEBUG-VRAMTRACE: REKARINA_VRAM_TRACE=1 logs each second's sample with the allocator's device-local blocks beside
+    // the driver's count, so a jump in the use reads as ours (blocks) or the driver's and libraries' (the rest): a 4 GB
+    // card rose 0.8 GB in two seconds as frame generation began (a player's RTX 3050 Laptop, 2.0.10-rc.22)
+    static int trace = -1;
+    if (trace < 0) { const char *t = cfg_get("REKARINA_VRAM_TRACE"); trace = t && *t && *t != '0'; }
+    if (trace) {
+        uint64_t nb = 0, bb = 0, ab = 0;
+        vk_mem_vma_blocks(&nb, &bb, &ab);
+        rt_log("vramtrace: frame %llu: in use %u of %u MiB; allocator blocks %llu MiB (%llu, allocations %llu MiB), "
+               "outside them %lld MiB; textures made %u, evicted %u", (unsigned long long)__atomic_load_n(&gfx_counters.frames,
+               __ATOMIC_RELAXED), vh[i].used_mb, vh[i].budget_mb, (unsigned long long)(bb >> 20), (unsigned long long)nb,
+               (unsigned long long)(ab >> 20), (long long)(used >> 20) - (long long)(bb >> 20), vh[i].made, vh[i].evicted);
+    }
 }
 
 // The last minute of vh_note's seconds, oldest first (any thread, at a lost device: racy reads, a report).
@@ -3890,6 +3912,13 @@ static void sweep_pressure_(int no_scene) {   // tex_lock held
                            budget / 1048576.0);
             }
             cs_trim_due = 1;   // the compute pipelines nothing dispatched go too (vk_texture_new_submit, outside the lock)
+            static int pline = -1;   // the graphics pipelines only when the card is short (above pipe_evict_due)
+            if (pline < 0) {
+                const char *e = cfg_get("REKARINA_PIPE_EVICT_LINE");
+                pline = e && *e ? atoi(e) : PIPE_EVICT_LINE;
+                if (pline < 0 || pline > 100) pline = PIPE_EVICT_LINE;
+            }
+            if (!pline || full || rs > 0 || (exact && budget && used > budget / 100 * (uint64_t)pline)) pipe_evict_due = 1;
         }
     }
 }
@@ -4335,12 +4364,16 @@ static void tc_test_delay(void) {
 // such reads, its Market at 62.6 fps with a 1 % low of 5.6. The GPU decodes the same texture in a fraction of that, the
 // work the cache spares it on a fast disk: with no cache at all the same delayed tour ran at 113.8 fps, 1 % low 70.2
 // (RTX 5070). So every cache file read, the replay's and the workers', is timed: small files (up to 1 MiB) give the
-// disk's time to the first byte, large ones (4 MiB and more) its rate. While a small file takes over 8 ms on average or
-// large ones come at under 150 MiB a second (the bar the start's read into the file cache has, tex_cache_warm_one), the
-// disk is slow: a texture the stream does not hold is decoded on the GPU instead of read, its file is not written again,
-// and a BC1 image is filled by the decoder from the BC3 blocks' colour halves (vk_astc_bc1_gpu; before 2026-11-27 such a
-// texture was made BC3, twice its memory, which a 4 GB card's slow-disk player paid for). It ends below 4 ms and over
-// 250 MiB a second. The workers keep reading ahead, so what they reach in time still comes from the cache.
+// disk's time to the first byte, large ones (4 MiB and more) its rate. While a small file takes over 2 ms on average or
+// large ones come at under 400 MiB a second, the disk is slow: a texture the stream does not hold is decoded on the GPU
+// instead of read, its file is not written again, and a BC1 image is filled by the decoder from the BC3 blocks' colour
+// halves (vk_astc_bc1_gpu; before 2026-11-27 such a texture was made BC3, twice its memory, which a 4 GB card's
+// slow-disk player paid for). It ends below 1 ms and over 700 MiB a second. The workers keep reading ahead, so what they
+// reach in time still comes from the cache. The bars were 8 ms and 150 MiB/s (ending at 4 ms and 250 MiB/s), a hard
+// disk's: the owner's 2.0.9 play with the system's memory commit short (its file cache given up) read small files in
+// 4 to 8 ms on the NVMe drive that gives 0.2 to 0.4 ms otherwise, the disk counted fast again at 3.8 ms, and the draw
+// threads then read those files inside the frame under the texture lock, 2 to 7 ms each, the replay waiting 10 to 16 ms
+// of a frame for it while running through the field (2026-12-03).
 // A read is timed from the file's open to its last byte, without the staging memory it is read into: under a 4 GB card's
 // budget that memory's allocation took tens of milliseconds, and counted as the disk's it called the PC's own NVMe drive
 // slow in the 4 GB tour (a small file 11 to 66 ms on average while the game's own file reads took 40 to 250 us), and the
@@ -4387,9 +4420,9 @@ static void tc_read_note(uint64_t ns, uint64_t bytes) {   // one cache file read
         tc_large_mbs = tc_trimmed(tc_large, tc_large_n < TC_LARGE_N ? tc_large_n : TC_LARGE_N, 0);
     }
     int was = tc_slow_now, now = was;
-    int seek = tc_small_n >= TC_SMALL_N && tc_small_ms > 8.0, rate = tc_large_n >= TC_LARGE_N && tc_large_mbs < 150.0;
+    int seek = tc_small_n >= TC_SMALL_N && tc_small_ms > 2.0, rate = tc_large_n >= TC_LARGE_N && tc_large_mbs < 400.0;
     if (!was && (seek || rate)) now = 1;
-    else if (was && (tc_small_n < TC_SMALL_N || tc_small_ms < 4.0) && (tc_large_n < TC_LARGE_N || tc_large_mbs > 250.0)) now = 0;
+    else if (was && (tc_small_n < TC_SMALL_N || tc_small_ms < 1.0) && (tc_large_n < TC_LARGE_N || tc_large_mbs > 700.0)) now = 0;
     double sm = tc_small_ms, lm = tc_large_mbs;
     if (now != was) __atomic_store_n(&tc_slow_now, now, __ATOMIC_RELAXED);
     plat_mutex_unlock(&tc_speed_lock);
@@ -7568,6 +7601,12 @@ uint32_t vk_texture_epoch(void) { return __atomic_load_n(&submit_epoch, __ATOMIC
 #define CP_MOVES 8
 #define CP_BYTES (16ull << 20)
 #define CP_FILL_PCT 35          // a block whose texture pieces fill less than this is emptied
+// Over the budget (above 95 % of it) the bar is CP_FILL_TIGHT_PCT: free space inside blocks is what keeps the driver's
+// count up there. On a 4 GB card at a 1440-line picture (the budget capped at 3,360 MiB, 2026-12-05) the textures'
+// blocks stayed 64 % full on average after the eviction, few under 35 %, and 340 to 480 MiB lay free inside blocks
+// while the game stood 120 to 240 MiB over the budget. REKARINA_COMPACT_TIGHT_PCT=<n> sets it (35: as before).
+#define CP_FILL_TIGHT_PCT 75
+static int cp_tight;            // the scan's bar is the tight one (compact_step, from the budget at the look)
 #define CP_HASH 4096
 typedef struct { VkDeviceMemory m; VkDeviceSize size, movable, fixed; int cand; } CpBlock;
 typedef struct { TexKey k; VkDeviceSize rank; } CpKey;
@@ -7693,8 +7732,16 @@ static void cp_scan(VkCtx *c) {
         if (cp_movable(e)) s->movable += ai.allocationInfo.size;
         else s->fixed += ai.allocationInfo.size;
     }
+    static int tight_pct = -1;
+    if (tight_pct < 0) {
+        const char *e = cfg_get("REKARINA_COMPACT_TIGHT_PCT");
+        tight_pct = e && *e ? atoi(e) : CP_FILL_TIGHT_PCT;
+        if (tight_pct < CP_FILL_PCT) tight_pct = CP_FILL_PCT;
+        if (tight_pct > 95) tight_pct = 95;
+    }
+    const VkDeviceSize pct = (VkDeviceSize)(cp_tight ? tight_pct : CP_FILL_PCT);
     for (int i = 0; i < CP_HASH; i++)
-        CP.b[i].cand = CP.b[i].m && !CP.b[i].fixed && CP.b[i].movable && CP.b[i].movable * 100 < CP.b[i].size * CP_FILL_PCT;
+        CP.b[i].cand = CP.b[i].m && !CP.b[i].fixed && CP.b[i].movable && CP.b[i].movable * 100 < CP.b[i].size * pct;
     CP.nk = CP.cur = 0, CP.scans++;
     for (uint32_t i = 0; i < by_key.cap; i++) {   // the movable textures in those blocks
         const Tex *e = by_key.vals[i];
@@ -7883,12 +7930,14 @@ static void compact_step(void) {   // tex_lock held, at a submission's start
         vk_mem_vram(&used, &budget, &exact);
         // over the budget the free space inside blocks counts sooner: it is what keeps the driver's count up there
         if (slack < CP_SLACK && !(budget && used > budget / 100 * 95 && slack >= CP_SLACK / 3)) return;
+        cp_tight = budget && used > budget / 100 * 95;
         cp_scan(c);
         if (CP.nb && (rt_trace & RT_TRACE_PERF))
             rt_log("vk: compaction: %.0f MiB free inside blocks (%.0f of %.0f MiB in use); round %llu: %d blocks to empty with %d "
-                   "textures, the emptiest holding %.1f MiB; destination pools alive %d (made %llu, gone %llu)",
+                   "textures, the emptiest holding %.1f MiB%s; destination pools alive %d (made %llu, gone %llu)",
                    slack / 1048576.0, used / 1048576.0, budget / 1048576.0, (unsigned long long)CP.rounds, CP.nb, CP.nk,
-                   CP.b[0].movable / 1048576.0, ncpp, (unsigned long long)CP.pools_made, (unsigned long long)CP.pools_gone);
+                   CP.b[0].movable / 1048576.0, cp_tight ? " (over the budget: blocks under the tight bar)" : "", ncpp,
+                   (unsigned long long)CP.pools_made, (unsigned long long)CP.pools_gone);
         if (!CP.nk) return;
     }
     // the textures of the blocks being emptied, a few a frame; one that went or changed since the look is passed over.
@@ -7947,6 +7996,7 @@ static int round_counts(uint32_t checks, uint64_t f) {   // tex_lock held
 }
 
 void vk_texture_new_submit(void) {
+    __atomic_store_n(&vk_pipe_sec, (uint32_t)(plat_now_ns() / 1000000000ull), __ATOMIC_RELAXED);   // vk_pipe_mark's clock
     lock();
     if (round_checks && (uint64_t)round_checks * 2 >= pool_slots) look_round++;   // the last one walked the pool
     round_checks = 0;
@@ -8125,6 +8175,8 @@ void vk_texture_new_submit(void) {
     if (cs_trim_due && f >= trim_at) {
         cs_trim_due = 0, trim_at = f + 10;
         vk_pipeline_compute_trim();
+        if (pipe_evict_due) vk_pipeline_graphics_evict();   // and, with the card short, the graphics pipelines no draw used for a while
+        pipe_evict_due = 0;
     }
 }
 
@@ -8391,14 +8443,34 @@ void vk_write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, co
 // order of v, so where two textures share storage the later one wins.
 typedef struct {
     Tex *e;
+    int ei;   // e's index in the caller's list
     Region g;
     NVNcopyRegion r;
     TexRead t;
 } WbPart;
+// What names an entry of a write-back while the texture lock is released for the GPU's copy (write_back_n): the
+// entry may go meanwhile and its record be freed, so it is found again by its key, as after an upload's fill
+// (fill_leave), and a GPU write recorded meanwhile (gpu_seq) keeps it marked dirty.
+typedef struct { TexKey key; VkImage image; uint64_t gseq; int live; } WbId;
+
+// REKARINA_WB_OPEN (1 on, the default; 0 off): a write-back waits for the GPU's copy with the texture lock released.
+// The copy goes behind the GPU's queued work, and the game's thread that asked (a fence wait's write-back of small
+// targets, a read of a GPU-written texture) held the lock for that whole time: in a field run 8.5 to 11.4 ms every few
+// seconds, the replay thread and the draw chunks waiting on it (RL_TEX 11.6 ms with UP_FLUSH 10.9 ms in a 25 ms frame).
+static int wb_open_on(void) {
+    static int on = -1;
+    if (on < 0) on = rt_knob("WB_OPEN", "1") != 0;
+    return on;
+}
 
 static void write_back_n(Tex **v, int n) {
     int np = 0, cap = 0;
     WbPart *p = NULL;
+    // released for the wait only where this thread holds the lock once (a caller further up keeps its pointers)
+    int open = n && wb_open_on() && tex_lock.owner == plat_thread_id() && tex_lock.depth == 1;
+    WbId *id = open ? malloc(sizeof *id * (size_t)n) : NULL;
+    if (open && !id) rt_fatal("vk: out of memory for a texture write-back");
+    for (int i = 0; open && i < n; i++) id[i] = (WbId){.key = v[i]->key, .image = v[i]->pub.image, .gseq = v[i]->gpu_seq, .live = 1};
     for (int i = 0; i < n && mem_result_watch_on() && cfg_env("REKARINA_RESULT_WATCH_TEX"); i++)   // DEBUG-RESULTWATCH: the pages open for the write-back
         if (v[i]->t.L.size <= 65536) mem_result_release(v[i]->pub.addr, v[i]->t.L.size);
     for (int i = 0; i < n; i++) {
@@ -8414,16 +8486,31 @@ static void write_back_n(Tex **v, int n) {
                 }
                 WbPart *q = &p[np];
                 view_t vw = {.set_levels = 1, .set_layers = 1, .base_level = (uint8_t)lv, .min_layer = (uint16_t)ly};
-                q->e = e;
+                q->e = e, q->ei = i;
                 q->r = (NVNcopyRegion){.width = (int)mip(d->width, lv),
                                        .height = d->target == 0 || d->target == 3 ? 1 : (int)mip(d->height, lv),
                                        .depth = is3d ? (int)mip(d->depth, lv) : 1};
                 if (region_of(&e->t, &vw, &q->r, 0, 0, &q->g) && texels_read_record(e, &q->g, &q->r, &q->t)) np++;
             }
     }
-    if (np) vk_upload_flush(1);
+    if (np && open) {
+        uint64_t seq = vk_upload_flush(0);
+        unlock();
+        vk_upload_wait(seq);
+        lock();
+        for (int i = 0; i < n; i++) {
+            Tex *e = nvn_hm_get(&by_key, &id[i].key);
+            id[i].live = e == v[i] && !e->pub.gone && e->pub.image == id[i].image;
+        }
+    } else if (np) {
+        vk_upload_flush(1);
+    }
     for (int i = 0; i < np; i++) {
         WbPart *q = &p[i];
+        if (open && !id[q->ei].live) {   // gone meanwhile: its storage is not this texture's any more
+            vmaDestroyBuffer(vk_ctx()->vma, q->t.sb, q->t.sa);
+            continue;
+        }
         uint8_t *buf = malloc(q->g.img * (size_t)q->g.nz);
         if (!buf) rt_fatal("vk: out of memory for a texture write-back");
         texels_read_take(q->e, &q->g, &q->t, buf);
@@ -8431,7 +8518,15 @@ static void write_back_n(Tex **v, int n) {
         free(buf);
     }
     free(p);
-    for (int i = 0; i < n; i++) v[i]->gpu_dirty = 0;
+    for (int i = 0; i < n; i++)
+        if (!open || (id[i].live && v[i]->gpu_seq == id[i].gseq)) v[i]->gpu_dirty = 0;
+    if (open) {   // the entries gone meanwhile are out of the list for what follows
+        int k = 0;
+        for (int i = 0; i < n; i++)
+            if (id[i].live) v[k++] = v[i];
+        n = k;
+        free(id);
+    }
     {   // DEBUG-LUMLOG: REKARINA_LUMLOG=1: the 1x1 RGBA32F targets the CPU reads back (OoT's auto-exposure luminance), every
         // 10th write-back of them
         static int on = -1, k;
@@ -8936,16 +9031,29 @@ void vk_sampler_register(int id, const samp_par *s) {
     unlock();
 }
 
-// DLSS upscaling (vk_sampler_dlss_bias): the scene's material textures, the filtered mipmapped ones that repeat, are
-// sampled for the output's resolution; clamped ones (post effects, LUTs, the UI) keep the game's bias.
+// DLSS upscaling (vk_sampler_dlss_bias): the scene's material textures are sampled for the output's resolution; the
+// post effects' buffers, LUTs and the UI keep the game's bias. A material sampler is a filtered mipmapped one that
+// repeats on an axis, or that the game itself gives a negative bias or anisotropy: the game's clamped materials (the
+// Market's doors and walls) come with its own -0.5 and anisotropy 2, where the blur pyramid, bloom and the interface
+// read through clamped samplers with neither (a census of the Market and a close-up, REKARINA_SAMPLER_CENSUS,
+// 2026-12-06). Until 2.0.10 every clamped trilinear sampler took the bias (-1.58 in Quality, -2.58 in Ultra
+// Performance): the depth of field's composite, which reads its blur pyramid at an explicit level, read it that much
+// finer than the game asks for, and the blur came out sharp and blocky; bloom likewise (found by ShortFuse; Arnaud
+// Couturier left the clamped samplers out in their fork of Rekarina, GPL-3.0, its commit 559b8067). Leaving out every
+// clamped one softened those clamped materials too (rc.28); the game's own bias and anisotropy tell them apart.
 static float dlss_bias;
 
 static int dlss_biased(const samp_par *k) {
     int rep_s = k->ws == NVN_WRAP_MODE_REPEAT || k->ws == NVN_WRAP_MODE_MIRRORED_REPEAT;
     int rep_t = k->wt == NVN_WRAP_MODE_REPEAT || k->wt == NVN_WRAP_MODE_MIRRORED_REPEAT;
-    static int all = -1;   // DEBUG-BIAS: REKARINA_DLSS_BIAS_ALL=1 also takes the clamped trilinear samplers
-    if (all < 0) { const char *e = cfg_get("REKARINA_DLSS_BIAS_ALL"); all = !e || atoi(e) > 0; }
-    return !k->cmp_mode && k->minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR && (rep_s || rep_t || all);
+    static int all = -1;   // REKARINA_DLSS_BIAS_ALL=1 also takes the clamped trilinear samplers (as before 2.0.11)
+    if (all < 0) {
+        const char *e = cfg_get("REKARINA_DLSS_BIAS_ALL");
+        all = e && atoi(e) > 0;
+        if (all) rt_log("vk: the upscaler's texture bias also takes the clamped samplers (REKARINA_DLSS_BIAS_ALL=1)");
+    }
+    int material = k->lod_bias < 0.0f || k->aniso > 1.0f;   // the game's own sharpening or anisotropy
+    return !k->cmp_mode && k->minf == NVN_MIN_FILTER_LINEAR_MIPMAP_LINEAR && (rep_s || rep_t || material || all);
 }
 
 // The sharpness slider's hold on the game's own texture sharpening (vk_sampler_sharpness): the game samples its scene
@@ -8981,8 +9089,9 @@ static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
     samp_par k;
     memset(&k, 0, sizeof k);
     k = *s;
-    if (sharp_bias != 0 && k.lod_bias < 0 && dlss_biased(&k)) k.lod_bias = fminf(0.0f, k.lod_bias + sharp_bias);
-    if (dlss_bias != 0 && dlss_biased(&k)) k.lod_bias += dlss_bias;   // part of the key: samplers live until shutdown
+    const int biased = dlss_biased(&k);   // decided on the game's own parameters, before the changes below
+    if (sharp_bias != 0 && k.lod_bias < 0 && biased) k.lod_bias = fminf(0.0f, k.lod_bias + sharp_bias);
+    if (dlss_bias != 0 && biased) k.lod_bias += dlss_bias;   // part of the key: samplers live until shutdown
     VkSampler v = (VkSampler)nvn_hm_get(&samplers, &k);
     if (!v) {
         v = make_sampler(c, &k);

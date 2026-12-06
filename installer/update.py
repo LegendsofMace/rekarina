@@ -21,8 +21,8 @@ show its "a newer version is out" notice, and these two keep their name, type an
 The other keys are the launcher's own and may change: "format" (1), "current" (the version that asked), "available",
 "notes" (the release text, shortened), "page" (the release's web page), "asset" ({"name", "url", "size", "digest"} of
 the setup archive, or null), "sums_url" (the SHA256SUMS asset, or ""), "retry_after" (after a rate limit answer: no
-request before this time). An answer is reused for six hours; a check that fails (offline, rate limit) leaves the
-file's "latest" as it was.
+request before this time). An answer of the site's feed is reused for ten minutes, one of GitHub for six hours; a check
+that fails (offline, rate limit) leaves the file's "latest" as it was.
 
 Where things are
 ----------------
@@ -121,7 +121,10 @@ CHANNELS = ('stable', 'test')
 # the second is the spare whose private half is kept offline, for a release after the first is lost or leaked.
 SIGNING_KEYS = ('3d2c5774c8f60fc0067af2a9f51480a7ca11f29f01c71bfdca15abbc5426a2e5',
                 'e69d2622597a0ceb2cd48cf44b1db3f424518329f67e7a2bcdb7b4656858c646')
-CACHE_SECONDS = 6 * 3600
+CACHE_SECONDS = 6 * 3600   # a GitHub answer: its hourly limit of requests is shared by the player's address
+# An answer of the site's feed (its own server, no such limit): a test build published since shows at the next launcher
+# start, not hours later (a tester was still offered the build before the newest one after starting the launcher again)
+FEED_CACHE_SECONDS = 10 * 60
 CHECK_TIMEOUT = 6
 NOTES_CHARS = 4000
 FORMAT = 1
@@ -353,7 +356,7 @@ def check(root=None, force=False, now=None):
     when none), 'notes', 'page', 'asset', 'sums_url', 'sig_url', 'checked', 'can_apply', 'reason'}. 'unknown' (offline, rate
     limit, no release published yet, an answer that makes no sense) carries its reason for the log, not for the
     player: the window shows nothing alarming. A failed check still says 'available' when an earlier answer named a
-    newer release. force skips the six-hour reuse and a rate limit's waiting time. 'kept': the folder runs the
+    newer release. force skips the reuse of an earlier answer and a rate limit's waiting time. 'kept': the folder runs the
     earlier version the player keeps (kept_version): nothing is asked and no update is offered; force lets it go."""
     current = net.local_version(root)
     if under_recomplauncher():   # nothing asked, nothing cached for the game's notice
@@ -370,8 +373,9 @@ def check(root=None, force=False, now=None):
             save_cache(cache)
         return {**result(cache, current, 'kept', root=root), 'kept': kept}
     if not force:
+        reuse = FEED_CACHE_SECONDS if cache.get('source') in ('feed', 'test') else CACHE_SECONDS
         if (cache.get('current') == current and cache.get('latest') and (cache.get('channel') or 'stable') == chan
-                and 0 <= now - int(cache.get('checked') or 0) < CACHE_SECONDS):
+                and 0 <= now - int(cache.get('checked') or 0) < reuse):
             return result(cache, current, 'current', root=root)
         if now < int(cache.get('retry_after') or 0):
             return result(cache, current, 'unknown', 'rate_limit', root=root)

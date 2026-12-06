@@ -655,6 +655,37 @@ static void synclog(const Cpu *c, uint64_t timeout, int result) {   // DEBUG: RE
                (unsigned long long)t[i].n, (unsigned long long)t[i].expired, (unsigned long long)t[i].short_t,
                (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED));
 }
+// DEBUG-SYNCWTIME: REKARINA_SYNCWTIME=1: per call site (lr) of nvnSyncWait, every 600 frames: the calls, those that
+// blocked, and the time blocked per frame. Which of the game's waits for the GPU cost its threads time (the frame
+// limiter's wait for the previous frame's fence, which comes after the upscale and the HUD, above all).
+static void syncwtime(uint64_t lr, int blocked, uint64_t ns) {
+    static int on = -1;
+    static struct { uint64_t lr, n, nb, ns; } t[16];
+    static int nt;
+    static uint64_t frame0;
+    static PlatMutex m = PLAT_MUTEX_INIT;
+    if (on < 0) { const char *e = cfg_get("REKARINA_SYNCWTIME"); on = e && *e == '1'; }
+    if (!on) return;
+    uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    plat_mutex_lock(&m);
+    int i = 0;
+    while (i < nt && t[i].lr != lr) i++;
+    if (i == nt && nt < 16) t[nt++] = (typeof(t[0])){lr, 0, 0, 0};
+    if (i < nt) t[i].n++, t[i].nb += blocked != 0, t[i].ns += ns;
+    if (!frame0) frame0 = fr;
+    if (fr >= frame0 + 600) {
+        double nf = (double)(fr - frame0);
+        for (int k = 0; k < nt; k++) {
+            if (t[k].n)
+                rt_log("SYNCWTIME frame %llu lr %#llx: %llu calls, %llu blocked, %.3f ms a frame blocked (%.3f ms a block)",
+                       (unsigned long long)fr, (unsigned long long)t[k].lr, (unsigned long long)t[k].n,
+                       (unsigned long long)t[k].nb, t[k].ns / 1e6 / nf, t[k].nb ? t[k].ns / 1e6 / (double)t[k].nb : 0.0);
+            t[k].n = t[k].nb = t[k].ns = 0;
+        }
+        frame0 = fr;
+    }
+    plat_mutex_unlock(&m);
+}
 NVN_API(nvnSyncWait) {
     const sync_t *s = arg_p(c, 0);
     uint64_t timeout = arg_x(c, 1);
@@ -684,6 +715,7 @@ NVN_API(nvnSyncWait) {
         b->cpu_synced(sf < fd ? sf : fd);
         if (b->results_seen) b->results_seen(sf);
         FT(FT_SW1, 0, 0, 0);
+        syncwtime(c->x[30], 0, 0);
         ret_x(c, NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
         return;
     }
@@ -692,7 +724,9 @@ NVN_API(nvnSyncWait) {
         NVN_BLOCKING();
         uint64_t w0 = kern_now_ns();
         ok = b->results_wait ? b->results_wait(sf, timeout) : b->fence_wait(sf, timeout);
-        frame_start_host_wait(kern_now_ns() - w0);
+        uint64_t waited = kern_now_ns() - w0;
+        frame_start_host_wait(waited);
+        syncwtime(c->x[30], 1, waited);
     }
     FT(FT_SW1, ok ? 1 : 2, 0, 0);
     if (ok) {
@@ -750,7 +784,70 @@ NVN_API(nvnEventGetValue) {
 #define CPU_EV_N 64
 static volatile uint32_t *volatile cpu_ev[CPU_EV_N];
 static volatile uint64_t cpu_ev_ns[CPU_EV_N];   // plat_now_ns of each word's newest signal, stored before the word
+// Each word's newest signal for the log of a long wait (vk_exec_xfer.c ev_wait): the guest thread, its caller, the value
+// the word got. Written without a lock: a reader may see two signals' fields mixed, which a log line can bear.
+static volatile uint64_t cpu_ev_thr[CPU_EV_N], cpu_ev_lr[CPU_EV_N];
+static volatile uint32_t cpu_ev_val[CPU_EV_N];
 static volatile int32_t ncpu_ev;
+// The CPU's newest signals of each word in order, for the asynchronous replay (vk_exec_xfer.c ev_wait). There a
+// submission is replayed up to a frame after the game submitted it, and the game may by then have signalled a word one
+// of its waits needs and set it back: OoT's main thread sets the word of its light grid to 0 for the next frame (guest
+// main+0x2cb420), which a 6-core PC, a Deck and the dev PC with a cache thrasher caught before the replay got to the
+// wait (2026-12-05). The replay then waited for the next frame's signal, while the game's threads waited for the replay
+// in pool_fini, finish or a submit: 100-500 ms in play, a full second (the limit) at loading screens. cpu_ev_seq counts
+// every CPU signal; each word keeps its last EVH_N signals' numbers and the values they left.
+#define EVH_N 8
+static volatile uint64_t cpu_ev_seq;
+static struct { volatile uint64_t seq, thr; volatile uint32_t v; } cpu_ev_hist[CPU_EV_N][EVH_N];
+static volatile uint32_t cpu_ev_hn[CPU_EV_N];
+uint64_t nvn_event_cpu_seq(void) { return __atomic_load_n(&cpu_ev_seq, __ATOMIC_ACQUIRE); }
+static int ev_meets(uint32_t v, uint32_t mode, uint32_t value) {
+    return mode == NVN_EVENT_WAIT_MODE_EQUAL ? v == value : (int32_t)(v - value) >= 0;
+}
+int nvn_event_cpu_met_since(const volatile uint32_t *val, uint64_t since, uint32_t mode, uint32_t value) {
+    int n = __atomic_load_n(&ncpu_ev, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n && i < CPU_EV_N; i++) {
+        if (cpu_ev[i] != val) continue;
+        uint64_t before = 0;   // the newest signal up to `since`: the value the CPU had left when the count was taken
+        uint32_t vb = 0;
+        for (int k = 0; k < EVH_N; k++) {
+            uint64_t s = __atomic_load_n(&cpu_ev_hist[i][k].seq, __ATOMIC_ACQUIRE);
+            uint32_t v = cpu_ev_hist[i][k].v;
+            if (!s) continue;
+            if (s > since) {
+                if (ev_meets(v, mode, value)) return 1;
+            } else if (s > before) {
+                before = s, vb = v;
+            }
+        }
+        return before && ev_meets(vb, mode, value);
+    }
+    return 0;
+}
+// The guest thread of the newest signal in the word's history that met the wait, 0 if none did: the thread a wait on the
+// word waits for (vk_exec_xfer.c ev_wait).
+uint64_t nvn_event_cpu_setter(const volatile uint32_t *val, uint32_t mode, uint32_t value) {
+    int n = __atomic_load_n(&ncpu_ev, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n && i < CPU_EV_N; i++) {
+        if (cpu_ev[i] != val) continue;
+        uint64_t best = 0, thr = 0;
+        for (int k = 0; k < EVH_N; k++) {
+            uint64_t s = __atomic_load_n(&cpu_ev_hist[i][k].seq, __ATOMIC_ACQUIRE);
+            if (s > best && ev_meets(cpu_ev_hist[i][k].v, mode, value)) best = s, thr = cpu_ev_hist[i][k].thr;
+        }
+        return thr;
+    }
+    return 0;
+}
+int nvn_event_cpu_last(const volatile uint32_t *val, uint64_t *ns, uint64_t *thr, uint64_t *lr, uint32_t *value) {
+    int n = __atomic_load_n(&ncpu_ev, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n && i < CPU_EV_N; i++)
+        if (cpu_ev[i] == val) {
+            *ns = cpu_ev_ns[i], *thr = cpu_ev_thr[i], *lr = cpu_ev_lr[i], *value = cpu_ev_val[i];
+            return 1;
+        }
+    return 0;
+}
 int nvn_event_cpu_signalled(const volatile uint32_t *val) {
     int n = __atomic_load_n(&ncpu_ev, __ATOMIC_ACQUIRE);
     for (int i = 0; i < n && i < CPU_EV_N; i++)
@@ -801,6 +898,17 @@ NVN_API(nvnEventSignal) {
     cpu_ev_stamp(e->val);
     if ((uint32_t)arg_x(c, 1) == NVN_EVENT_SIGNAL_MODE_ADD) *e->val += v;
     else *e->val = v;
+    {
+        int n = __atomic_load_n(&ncpu_ev, __ATOMIC_ACQUIRE);
+        for (int i = 0; i < n && i < CPU_EV_N; i++)
+            if (cpu_ev[i] == e->val) {
+                cpu_ev_thr[i] = c->tpidrro, cpu_ev_lr[i] = c->x[30], cpu_ev_val[i] = *e->val;
+                uint32_t k = __atomic_fetch_add(&cpu_ev_hn[i], 1, __ATOMIC_RELAXED) % EVH_N;
+                cpu_ev_hist[i][k].v = *e->val, cpu_ev_hist[i][k].thr = c->tpidrro;
+                __atomic_store_n(&cpu_ev_hist[i][k].seq, __atomic_add_fetch(&cpu_ev_seq, 1, __ATOMIC_ACQ_REL), __ATOMIC_RELEASE);
+                break;
+            }
+    }
     FT(FT_EVSIG, (uintptr_t)e->val, *e->val, c->x[30]);
 }
 

@@ -273,9 +273,10 @@ class Emitter:
         for a in self.patched:   # a replacement's branch into the function needs its label
             if entry <= a < end:
                 for words in self.replacements(a):
-                    r = words[-1]
-                    if r.kind in ('b', 'bcond') and entry <= r.target < end:
-                        labels.add(r.target)
+                    for t in (self.cave_exits(words) if isinstance(words, patches.Cave) else
+                              [words[-1].target] if words[-1].kind in ('b', 'bcond') else []):
+                        if entry <= t < end:
+                            labels.add(t)
         return labels, tables
 
     def replacements(self, a):
@@ -283,6 +284,17 @@ class Emitter:
         alternative may branch (bl, b, b.cond / cbz / tbz, ret)."""
         out = []
         for _, words in self.patched[a]:
+            if isinstance(words, patches.Cave):   # lifted at the cave's own addresses (recomp/patches.py)
+                lifted = patches.Cave(words.base, [self.mod.lifter.lift(w, words.base + 4 * j)
+                                                   for j, w in enumerate(words)])
+                for j, r in enumerate(lifted):
+                    if r.kind not in ('op', 'bl', 'b', 'bcond', 'ret'):
+                        raise patches.PatchError(f'{a:#x}: cave word {words[j]:08x} at {words.base + 4 * j:#x} is a '
+                                                 f'{r.kind}')
+                if lifted[-1].kind not in ('b', 'ret'):
+                    raise patches.PatchError(f'{a:#x}: the cave at {words.base:#x} does not end in a b or a ret')
+                out.append(lifted)
+                continue
             lifted = [self.mod.lifter.lift(w, a) for w in words]
             for j, r in enumerate(lifted):
                 last = j == len(lifted) - 1
@@ -290,6 +302,19 @@ class Emitter:
                     raise patches.PatchError(f'{a:#x}: replacement word {words[j]:08x} is a {r.kind}')
             out.append(lifted)
         return out
+
+    @staticmethod
+    def cave_exits(cave):
+        """Targets of a lifted cave's branches that leave it (recomp/patches.py), in order, once each."""
+        out = []
+        for r in cave:
+            if r.kind in ('b', 'bcond') and not cave.base <= r.target < cave.base + 4 * len(cave) and r.target not in out:
+                out.append(r.target)
+        return out
+
+    def cave_site(self, a):
+        """Whether the patched site a has a cave alternative."""
+        return any(isinstance(words, patches.Cave) for _, words in self.patched[a])
 
     def flow(self, insns, entry, end, tables):
         """Successors of each instruction inside the function [entry, end). Index len(insns) stands for falling
@@ -316,7 +341,9 @@ class Emitter:
             a = entry + 4 * i
             if a in self.patched:
                 for words in self.replacements(a):
-                    s += [t for t in of(words[-1], i) if t not in s]
+                    more = ([x for t in self.cave_exits(words) for x in idx(t)] if isinstance(words, patches.Cave) else
+                            of(words[-1], i))
+                    s += [t for t in more if t not in s]
             succ.append(s)
         succ.append([])
         return succ
@@ -336,6 +363,8 @@ class Emitter:
             if a in self.patched:
                 effects.append(self.patched_effect(ins, a))
                 for words in self.replacements(a):
+                    if isinstance(words, patches.Cave):
+                        continue   # its exits leave c->nzcv as the cave left it (Emitter.function raw_patch)
                     r = words[-1]
                     if r.kind == 'bl':
                         calls.add(i)
@@ -348,7 +377,12 @@ class Emitter:
 
     def patched_effect(self, ins, a):
         """Flag effect of a patched site: every alternative (the original and each replacement) must write the same
-        flags, in at most one word each; the site reads flags when any alternative does (a b.cond reads them)."""
+        flags, in at most one word each; the site reads flags when any alternative does (a b.cond reads them). A site with
+        a cave alternative reads the flags and writes them packed (F.nz) in every alternative, whatever the words do."""
+        if self.cave_site(a):
+            if ins.kind != 'op':
+                raise patches.PatchError(f'{a:#x}: a cave site over a {ins.kind}')
+            return True, 'nz'
         alts = []
         for words in [[ins]] + self.replacements(a):
             fx = [flags.effect(w.code or '') if w.kind == 'op' else flags.effect(w.cond) for w in words
@@ -595,10 +629,64 @@ class Emitter:
                 return f'{spill}return;'
             raise patches.PatchError(f'{a:#x}: patched instruction is a {r.kind}')
 
+        def raw_patch(i, ins, a):
+            """A site with a cave alternative (recomp/patches.py): every alternative, the original included, runs on the
+            guest's flags packed in c->nzcv, the lifter's own form, and a way out of the site takes them back into F.nz
+            (patched_effect: the site writes 'nz'); a way out of the function leaves them in c->nzcv for the next one."""
+            planned = bool(fp and fp.used)
+            post = 'F.nz = c->nzcv; ' if planned else ''
+
+            def leave(t):
+                if entry <= t < end:
+                    return f'{post}goto L_{t:x};'
+                if t in starts:
+                    refs.add(t)
+                    return f'{spill}{MUSTTAIL} {fname(t)}(c);'
+                self.stats['external_branches'] += 1
+                return f'{spill}c->pc = {hx(t)}; {MUSTTAIL} rt_dispatch(c);'
+
+            def raw(r, wa, inside):
+                if r.kind == 'op':
+                    return f'{spill}{r.code}{reload}' if regs.ESCAPE.search(r.code) else r.code
+                if r.kind == 'bl':
+                    return call(r.target, wa)
+                if r.kind in ('b', 'bcond'):
+                    go = inside(r.target) or leave(r.target)
+                    return go if r.kind == 'b' else f'if ({r.cond}) {{ {go} }}'
+                if r.kind == 'ret':
+                    return f'{spill}return;'
+                raise patches.PatchError(f'{a:#x}: patched instruction is a {r.kind}')
+
+            def body(k, words):
+                if not isinstance(words, patches.Cave):
+                    return ' '.join(raw(r, a, lambda t: None) for r in words)
+                lo, hi = words.base, words.base + 4 * len(words)
+                targets = {r.target for r in words if r.kind in ('b', 'bcond') and lo <= r.target < hi}
+
+                def inside(t):
+                    return f'goto C_{a:x}_{k}_{t:x};' if lo <= t < hi else None
+                out = []
+                for j, r in enumerate(words):
+                    wa = lo + 4 * j
+                    if wa in targets:
+                        out.append(f'C_{a:x}_{k}_{wa:x}:;')
+                    out.append(raw(r, wa, inside))
+                return ' '.join(out)
+
+            line = f'    {{ c->nzcv = fnz_{fp.reader[i]}(&F);' if planned else '    {'
+            for (k, _), words in zip(self.patched[a], self.replacements(a)):
+                line += f' if (rt_patch_on[{k}]) {{ {body(k, words)} }} else'
+            self.uses_patches = True
+            self.stats['patched_sites'] += 1
+            self.stats['cave_sites'] += 1
+            return f'{line} {{ {raw(ins, a, lambda t: None)} }} {post}}}'
+
         def patch(i, ins, a):
             """if (switch) { replacement } else if ... else { original } for a patched site (recomp/patches.py)."""
             if ins.kind not in ('op', 'bl', 'b', 'bcond'):
                 raise patches.PatchError(f'{a:#x}: patched instruction is a {ins.kind}')
+            if self.cave_site(a):
+                return raw_patch(i, ins, a)
             line = '   '
             for (k, _), words in zip(self.patched[a], self.replacements(a)):
                 line += f' if (rt_patch_on[{k}]) {{ {" ".join(one(i, r, a) for r in words)} }} else'

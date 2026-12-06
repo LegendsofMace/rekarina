@@ -267,6 +267,8 @@ VkImageView vk_exec_target_view(const VkTexImage *img, VkFormat format, VkImageV
 // vk_exec_xfer.c: OP_COPY_B2B, OP_COPY_B2T, OP_COPY_T2B, OP_COPY_T2T, OP_CLEAR_TEX, OP_SIGNAL_EVENT, OP_REPORT_COUNTER,
 // OP_RESET_COUNTER, OP_RENDER_ENABLE, OP_RENDER_COND, OP_CLEAR_BUF.
 void vk_exec_op_xfer(VkExec *ex, uint32_t op, const void *payload);
+// The walk's run-ahead (vk_exec.c pf_step): prefetches what the report or condition at o will look up first.
+void vk_exec_xfer_prefetch(const op_hdr *o);
 // OP_WAIT_EVENT: waits for the CPU's signal of the event when no GPU signal will set it; 1 when it waited.
 // 0 no wait, 1 waited, 2 deferred, 3 hold here, 4 met by a compute rest's signal the graphics work does not wait for yet
 // (vk_exec_wait_cp: the cp value)
@@ -275,6 +277,14 @@ void vk_exec_results_point(VkExec *ex);   // vk_exec.c: the submission being rec
 void vk_exec_oq_submit_end(uint64_t fence);   // vk_exec_xfer.c: the occlusion slots a submission's segments read are reset behind them
 extern uint64_t vk_exec_wait_cp;
 extern uint64_t vk_exec_copies_ns;   // vk_exec_xfer.c: when the copies the commands read now were begun
+// vk_exec_xfer.c: the count of the CPU's event signals when the submission being replayed was queued (asynchronous
+// replay, vk_backend.c replay_main; UINT64_MAX elsewhere): a wait whose signal came and went since is not waited for
+extern uint64_t vk_exec_ev_since;
+// The game threads that wait for the asynchronous replay now (vk_backend.c): in a drain, at the frame bound or in a
+// submit's handshake. Fills up to max entries and returns their number; 0 at once when none waits.
+enum { VK_BLK_DRAIN, VK_BLK_FRAME, VK_BLK_HANDSHAKE };
+typedef struct { uint64_t thr, since; int kind; } VkReplayBlocked;
+int vk_replay_blocked(VkReplayBlocked *out, int max);
 void vk_dump_arm_clears(const uint64_t *handles, int n);   // vk_dump.c DEBUG-DUMPCLEARS
 int vk_dump_active_dbg(void);   // vk_dump.c: the frame being recorded is dumped or logged
 int vk_exec_prewait(const uint64_t *handles, int n);   // vk_exec_xfer.c: the submission's waits for the CPU, before its copies

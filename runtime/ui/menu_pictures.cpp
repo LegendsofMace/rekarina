@@ -137,7 +137,9 @@ static float draw_pipeline(const char *key, ImDrawList *dl, float x, float y, fl
     ratio_name(t->image_w, t->image_h, s[2], 64);
     snprintf(v[3], 64, "%u \xc3\x97 %u", t->width, t->height);
     if (t->scaler == 2) snprintf(s[3], 64, "AMD FSR 1");
-    else snprintf(s[3], 64, "%s", menu_text(t->scaler ? UI_MENU_OV_SCALE_BILINEAR : UI_MENU_OV_SCALE_NONE));
+    else snprintf(s[3], 64, "%s", menu_text(!t->scaler ? UI_MENU_OV_SCALE_NONE
+                                            : !strcmp(cfg_value("REKARINA_UPSCALER"), "nearest") ? UI_MENU_OV_SCALE_NEAREST
+                                                                                               : UI_MENU_OV_SCALE_BILINEAR));
     const UiTextId caps[4] = {UI_MENU_OV_SCENE, UI_PIC_UPSCALING, UI_MENU_OV_OUTPUT, UI_MENU_OV_WINDOW};
     const char *const *stage[4] = {kPipeScene, kPipeUpscale, kPipePicture, kPipeWindow};
     const float arrow = floorf(fs * 0.9f), cw = floorf((w - arrow * 3) / 4), ch = floorf(val * 1.5f + sub * 1.5f);

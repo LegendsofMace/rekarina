@@ -43,6 +43,7 @@ typedef struct VkCtx {
         has_atomic_float,                   // VK_EXT_shader_atomic_float with shaderBufferFloat32AtomicAdd
         has_present_timing,                 // DEBUG-PRESENTTIMING: VK_EXT_present_timing + VK_KHR_present_id2 (REKARINA_PRESENT_TIMING=1)
         fsr4_ready,                         // an AMD card with what FSR 4 needs (vk_device.c): the library decides (vk_ffx.cpp)
+        fsr4_lite_ready,                    // any card with what FSR 4's Lite model needs: 16-bit floats, 8-bit integers, integer dot products
         has_fse;                            // VK_EXT_full_screen_exclusive: swap chains say full-screen exclusive is disallowed
 #ifdef GAME_NS2
     int has_mesh_shader;                    // VK_EXT_mesh_shader with task and mesh shaders (NVN2 mesh draws)
@@ -209,6 +210,11 @@ int vk_fsr_sharpen(VkCommandBuffer cb, VkImageView src, VkImageView dst, uint32_
 // sizes differ. 1 = recorded.
 int vk_fsr_plain(VkCommandBuffer cb, VkImageView src, uint32_t sw, uint32_t sh, VkImage dst, uint32_t dw, uint32_t dh,
                  int sharp);
+// Edge smoothing in the style of FXAA over the game's scaler's input (vk_dlaa.c plain_dispatch, REKARINA_EDGE_AA): src
+// samples img (w x h, GENERAL, a 32-bit format holding RGB9E5 words) through its E5B9G9R9 view; the smoothed picture is
+// written into a work image and copied back over img. The caller orders the writes before and the reads after.
+// 1 = recorded.
+int vk_fsr_fxaa(VkCommandBuffer cb, VkImageView src, VkImage img, uint32_t w, uint32_t h);
 void vk_fsr_release(void);   // before the device goes away
 // Colour adjustment on the present (vk_color.c): with REKARINA_COLOR_* away from their defaults, records a pass that writes
 // src's crop rectangle {x, y, w, h}, adjusted, into an RGBA16F image of that size in GENERAL and returns it (the caller
@@ -217,8 +223,9 @@ VkImage vk_color_record(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
 void vk_color_release(void);   // before the device goes away
 void vk_color_fade_in(unsigned ms);   // the picture fades in from black over ms from now (vk_arrive.c: after a hold)
 // On an HDR10 swapchain vk_hdr_encode grades instead: vk_color_hdr fills adj (brightness, contrast, saturation, gamma)
-// and returns 1 when a profile is set (logged per picture size); vk_color_not_drawn_hdr says once when it could not.
-int vk_color_hdr(float adj[4], const int crop[4]);
+// and cv (the colour vision matrix's three columns padded to four, cv[3] 1 when on) and returns 1 when a profile is set
+// (logged per picture size); vk_color_not_drawn_hdr says once when it could not.
+int vk_color_hdr(float adj[4], float cv[12], const int crop[4]);
 void vk_color_not_drawn_hdr(void);
 // HDR output (vk_hdr.c). vk_hdr_wanted: REKARINA_HDR, read once. vk_hdr_surface_format: the HDR10 surface format when wanted
 // and offered (1). vk_hdr_set_active: gfx_present.c says whether the swapchain is HDR10 (vk_hdr_active). vk_hdr_encode:
@@ -588,6 +595,7 @@ int vk_mem_give_back(const char *site, uint64_t bytes);
 int vk_mem_refused(VkResult r);   // VK_ERROR_OUT_OF_DEVICE_MEMORY or VK_ERROR_OUT_OF_HOST_MEMORY
 void vk_defer_call(void (*fn)(void *), void *arg);   // vk_memory.c: fn(arg) once the GPU is past what is recorded now
 uint64_t vk_upload_flush(int wait);
+void vk_upload_wait(uint64_t seq);   // vk_memory.c: the batches up to seq done, the GPU waited for outside the upload lock
 // Deferred destruction: freed once the upload batches recorded so far and the timeline value last noted have completed.
 void vk_defer_image(VkImage img, VmaAllocation alloc);   // alloc NULL: vkDestroyImage only
 // vk_memory.c: an image bound into a pool's memory (alloc NULL, mem the pool's block or its twin) whose texture went is
@@ -610,6 +618,8 @@ int vk_astc_mode(void);                 // decided once per device (logged); VK_
 int vk_astc_native(VkFormat astc_fmt);  // 1: images of this ASTC format are created as such and get the raw blocks
 int vk_astc_gpu(void);                  // 1: ASTC images decoded to RGBA8 by the compute decoder (vk_astc_record)
 int vk_astc_bc(void);                   // 1: those images are BC3 instead, encoded after the decode (REKARINA_ASTC_BC=1)
+int vk_astc_bc_new(void);               // vk_astc_bc for a texture made now: with REKARINA_ASTC_BC=0 too once video
+                                        // memory runs short (vk_astc.c bc_spare_check)
 int vk_astc_bc7(void);                  // 1: BC7 rather than BC3 (REKARINA_ASTC_BC7; vk_astc.c create_bc_pipeline)
 int vk_astc_bc1_gpu(void);              // 1: vk_astc_record fills BC1 images too (bc 2; REKARINA_BC1_GPU)
 // One image region decoded from raw blocks: tight rows of 16-byte blocks at byte src of the source buffer (slices one
@@ -914,7 +924,19 @@ typedef struct {
     // pipe_prep (vk_exec_draw.c), once per info: bindings [set_lo, set_hi) per set, and whether a set has no template
     uint8_t prep, need_w;
     uint32_t set_lo[2], set_hi[2];
+    uint32_t used_sec;                     // vk_pipe_sec at its last draw (vk_pipe_mark): vk_pipeline_graphics_evict
 } VkPipeInfo;
+// A coarse clock in seconds, set at each guest submission (vk_texture.c), for the pipelines' last use: a draw marks the
+// pipeline it records with it, the lookup's and the replay's memos alike (vk_exec_draw.c), so a store per draw and no
+// clock read.
+extern volatile uint32_t vk_pipe_sec;
+static inline void vk_pipe_mark(const VkPipeInfo *i) {
+    uint32_t s = __atomic_load_n(&vk_pipe_sec, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&i->used_sec, __ATOMIC_RELAXED) != s) __atomic_store_n(&((VkPipeInfo *)i)->used_sec, s, __ATOMIC_RELAXED);
+}
+// vk_pipeline.c, for vk_texture.c while video memory is short: graphics pipelines no draw has used for
+// REKARINA_PIPE_EVICT_SECS go (their next draw builds them again); returns how many.
+uint32_t vk_pipeline_graphics_evict(void);
 // One descriptor of the packed array a descriptor update template reads (VkPipeInfo.tpl), 24 bytes for every type; the
 // bytes a type leaves unused are zero, so equal descriptors compare equal byte for byte.
 typedef union { VkDescriptorImageInfo image; VkDescriptorBufferInfo buffer; VkBufferView view; uint64_t w[3]; } VkDescSlot;
@@ -968,6 +990,10 @@ VkPipeline vk_pipeline_graphics(const VkPipeState *s, const VkPipeInfo **info);
 // wait_ms > 0 waits up to that long for a pending pipeline first. Pipelines built in a run are recorded to
 // pipeline-keys.bin next to the pipeline cache and prebuilt at the next boot (REKARINA_PIPE_PREBUILD=0: not).
 VkPipeline vk_pipeline_graphics_async(const VkPipeState *s, const VkPipeInfo **info, int *pending, uint32_t wait_ms);
+// wait_ms = VK_PIPE_WAIT_LINK | <ms>: a draw of the scene. The wait covers its shader libraries and their fast link only
+// (never the optimised build) and comes out of <ms> a frame shared by every such draw (vk_pipeline.c graphics).
+#define VK_PIPE_WAIT_LINK 0x80000000u
+void vk_pipeline_draw_wait_report(void);   // the totals of those waits, at exit (prep.c prep_report)
 // rt_boot calls it unless --shot is given; REKARINA_PIPE_SYNC=1 makes it a no-op. Probes never call it.
 void vk_pipeline_async_enable(void);
 int vk_pipeline_async_on(void);   // 1 after vk_pipeline_async_enable: graphics shaders are translated in the background too

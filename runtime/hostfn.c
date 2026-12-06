@@ -175,12 +175,20 @@ static void hostfn_entry(Cpu *c) {
     } else if (__builtin_expect(!__atomic_load_n(&s->calls, __ATOMIC_RELAXED), 0)) {
         __atomic_store_n(&s->calls, 1, __ATOMIC_RELAXED);
     }
-    if (__builtin_expect(ftrace_on, 0)) {   // DEBUG-HOSTTRACE: a host call of 100 us or longer: NOTE 63, its slot, microseconds, lr
+    if (__builtin_expect(ftrace_on | (slowcall_ns != 0), 0)) {   // DEBUG-HOSTTRACE: a host call of 100 us or longer: NOTE 63, its slot, microseconds, lr
         uint64_t lr = c->x[30], t0 = plat_now_ns();
         if (s->blocking) hostfn_blocking(c, s->fn);
         else s->fn(c);
         uint64_t dt = plat_now_ns() - t0;
-        if (dt >= 100000) {
+        if (slowcall_ns && (int64_t)dt >= slowcall_ns) {   // DEBUG-SLOWCALL (ftrace.h)
+            static volatile int32_t said;
+            extern uint64_t rt_present_count(void);
+            if (plat_inc32(&said) <= 4000)
+                rt_log("SLOWCALL host %s %.2f ms at %.1f ms, present %llu, thread %u, lr %#llx", s->name, dt / 1e6,
+                       plat_process_uptime_ns() / 1e6, (unsigned long long)rt_present_count(), plat_thread_id(),
+                       (unsigned long long)lr);
+        }
+        if (dt >= 100000 && ftrace_on) {
             static uint8_t named[MAX_HOSTFN];
             if (!named[i]) named[i] = 1, rt_log("HOSTSLOT %llu %s", (unsigned long long)i, s->name);
             FT(FT_NOTE, 63 + (i << 8), dt / 1000, lr);

@@ -242,30 +242,37 @@ SI VTU FN(vsel)(VTS m, VTU x, VTU y) { return (x & (VTU)m) | (y & ~(VTU)m); }
 // with the operands flushed under FZ), without computing the good lanes again one by one. OoT keeps
 // three-component vectors in four-lane registers with a NaN in the spare lane, so every operation on them came here:
 // vslow was 2.7 % of the game threads' running time after redo's own shortcut (2026-11-11).
-SN VT FN(vnan)(Cpu *c, int op, VT a, VT b, VT d, VT r) {
-    // Two-operand arithmetic: fix gives nan2's result there (negated for NMUL, without sign for ABD), which reads
-    // only NaN operands, so flushing changes nothing. All lanes at once, the lowest priority first: default NaN, b's
-    // quiet NaN, a's, b's signalling NaN quietened, a's. The lane loop below was 3 % of the game threads' time in
-    // code of the exe at the Market (2026-12-03).
-    if (op == FOP_ADD || op == FOP_SUB || op == FOP_MUL || op == FOP_DIV || op == FOP_NMUL || op == FOP_ABD) {
-        VTU x = (VTU)a, y = (VTU)b, n = (VTU){} + (U)DNAN;
-        __asm__("" : "+x"(x), "+x"(y));   // bit tests, not FP class compares (FN(vflush))
-        if (!(c->fpcr & FPCR_DN)) {
-            VTS xn = (x & (U)~SGN) > (U)EXPM, yn = (y & (U)~SGN) > (U)EXPM;
-            n = FN(vsel)(yn, y, n);
-            n = FN(vsel)(xn, x, n);
-            n = FN(vsel)(yn & ((y & (U)QB) == 0), y | (U)QB, n);
-            n = FN(vsel)(xn & ((x & (U)QB) == 0), x | (U)QB, n);
-        }
-        if (op == FOP_NMUL) n ^= (U)SGN;
-        else if (op == FOP_ABD) n &= (U)~SGN;
-        return (VT)FN(vsel)(r != r, n, (VTU)r);
+// Two-operand arithmetic: fix gives nan2's result there (negated for NMUL, without sign for ABD), which reads only NaN
+// operands, so flushing changes nothing. All lanes at once, the lowest priority first: default NaN, b's quiet NaN, a's,
+// b's signalling NaN quietened, a's. The lane loop (vnanl) was 3 % of the game threads' time in code of the exe at the
+// Market (2026-12-03). SIMD_VCALL passes the vectors in registers: in the Windows x64 convention a 16-byte vector goes
+// through memory, and with the prologue that saved xmm6-8 for vnanl's calls the call cost more than its work (1.2 %
+// of the exe's samples at the Market, mostly on the loads of the arguments the caller had just stored).
+SN SIMD_VCALL VT FN(vnan2)(uint64_t fpcr, int op, VT a, VT b, VT r) {
+    VTU x = (VTU)a, y = (VTU)b, n = (VTU){} + (U)DNAN;
+    __asm__("" : "+x"(x), "+x"(y));   // bit tests, not FP class compares (FN(vflush))
+    if (!(fpcr & FPCR_DN)) {
+        VTS xn = (x & (U)~SGN) > (U)EXPM, yn = (y & (U)~SGN) > (U)EXPM;
+        n = FN(vsel)(yn, y, n);
+        n = FN(vsel)(xn, x, n);
+        n = FN(vsel)(yn & ((y & (U)QB) == 0), y | (U)QB, n);
+        n = FN(vsel)(xn & ((x & (U)QB) == 0), x | (U)QB, n);
     }
+    if (op == FOP_NMUL) n ^= (U)SGN;
+    else if (op == FOP_ABD) n &= (U)~SGN;
+    return (VT)FN(vsel)(r != r, n, (VTU)r);
+}
+SN VT FN(vnanl)(Cpu *c, int op, VT a, VT b, VT d, VT r) {
     int fz = (c->fpcr & FPCR_FZ) != 0;
     for (int i = 0; i < NL; i++)
         if (r[i] != r[i])
             r[i] = fz ? FN(fix)(c, op, FN(flush)(a[i]), FN(flush)(b[i]), FN(flush)(d[i])) : FN(fix)(c, op, a[i], b[i], d[i]);
     return r;
+}
+SI VT FN(vnan)(Cpu *c, int op, VT a, VT b, VT d, VT r) {
+    if (op == FOP_ADD || op == FOP_SUB || op == FOP_MUL || op == FOP_DIV || op == FOP_NMUL || op == FOP_ABD)
+        return FN(vnan2)(c->fpcr, op, a, b, r);
+    return FN(vnanl)(c, op, a, b, d, r);
 }
 
 SI VT FN(vflush)(VT a) {

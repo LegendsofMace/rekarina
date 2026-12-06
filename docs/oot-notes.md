@@ -187,6 +187,8 @@ of the 1.1.1 modules.
 - Frame time at 41 fps in the village: replay 12-20 ms, then the present waits 10-20 ms for its own frame's GPU work
   (REKARINA_PRESENT_SYNC=c, against white frames): CPU and GPU take turns. Overlapping them is the next performance step.
 - REKARINA_GPU_PASSTIME=<frame> (vk_crumbs.c): GPU time of every pass and dispatch of two frames, the 40 longest logged.
+  REKARINA_GPU_PASSTIME=every:<frames> (gpu_passtime = every:3600 in rekarina.ini) profiles two frames that many frames
+  apart, again and again, so a player sends the times from wherever they stand without knowing a frame number.
   Its first run stalled after frame 4200 while the player started another game; not confirmed either way.
 - Test runs from a copy of the player's save (scratch profile, script_save.txt / script_up.txt in build/oot) reach the
   village in about two minutes; never run with the player's own profile folder.
@@ -6329,3 +6331,27 @@ moved; setting REKARINA_HUD_EDGES (the Screen row "HUD at the screen's edges", o
   minimap at the bottom edge, the map screen centred; hud_edges = 0 with the HUD in the middle 16:9; the PC's button
   prompts in every case (the pass starts from the archive the prompts overlay serves); none of the runs had a frame over
   25 ms. A death in the crater at 21:9: the game over cover still fills the whole picture.
+
+## 2026-12-05: FSR's anti-aliased picture past the game's scaler where the network is emulated
+
+With FSR 3.1 as the native anti-aliasing (the DLSS row on DLAA, `taa = fsr3`) the game's post chain still ran its scaler
+network on FSR's picture, and on a card without cooperative matrices that network is the costly dispatch of the frame
+(8 to 9.4 ms of a GTX 1660 Ti's frame at 1440p, rc.18). `dlaa_past_scaler` unset is now auto: on where
+`gfx_shader_coop_matrix` is 0 (vk_dlaa.c past_on), as `plain_scaler` auto is with no upscaler. Measured on the RTX 5070
+with `REKARINA_COOP_MATRIX=0` (the forest at 1440, 60 s each, q26): the network's dispatch df55fc291b0f86ba 0.93 ms in
+the default run and gone with the switch, 18.64 against 15.89 ms of timed passes over two frames, 89.8 against 94.2 fps;
+300 frames past the scaler, none with the light target drawn into after FSR. The picture loses the network's strong
+sharpening (mean luma step between neighbours 8.1 against 4.1 over the whole shot, a moving camera) and keeps FSR's own
+RCAS at the Sharpness row. `dlaa_past_scaler = 0` brings the network back.
+
+## 2026-12-05: no boot compute prebuild on cards of 4.5 GiB or less
+
+A tester's GTX 1060 3GB (2.0.10-rc.18) built the 2,414 compute pipelines its used list named at boot: after the entry
+step the driver held 210 to 276 MiB outside our allocations with no graphics pipeline made yet, while play at the
+lowest settings ran 400 to 500 MiB over the card's budget. `cs_keep` unset (auto) is now `none` on a card of 4.5 GiB of
+its own video memory or less (vk_pipeline.c cs_keep_none): each compute pipeline is built at its first dispatch, from
+the driver's cache; `used` and `all` keep the old behaviour. The tour of five places on the RTX 5070 (q28, base mode
+1080, 230 s each): the used list 135.0 and 135.6 fps (1 % low 81.6, 83.3; 0 and 1 frames over 25 ms), none 136.7 fps
+(1 % low 88.9; 1 frame over 25 ms, cause the game's cycle); 163 compute pipelines built in the tour against 693, no
+first-dispatch build logged over 8 ms. The driver's footprint here moves in large steps (915 MiB outside our
+allocations after the entry step with 686 compute pipelines and with 2), so the saving shows on the small card, not here.

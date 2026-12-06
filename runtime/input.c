@@ -130,7 +130,8 @@ static const SDL_GamepadButton pad_sdl[PAD_COUNT] = {
 // loading screen that followed the warp, so a test route starts at the same place and moment of its map whatever the
 // title and the load took (a route timed from the start ran a different path in each arm of a pair).
 // at, hold: ticks, or microseconds of the world clock when timed. stick: 1 the left stick, 2 the right, 3 the mouse,
-// 4 a SHOTS line (x pictures, one every y presents), 5 a SET line (text: "SET <setting> <value>").
+// 4 a SHOTS line (x pictures, one every y presents), 5 a SET line (text: "SET <setting> <value>"), 6 a KEY line (bit: the
+// key held).
 typedef struct { uint64_t at, hold; int bit, stick, timed, rel; int32_t x, y; int logged; char text[64]; } ScriptEv;
 static const struct { const char *name; int bit; } script_buttons[] = {
     {"A", B_A}, {"B", B_B}, {"X", B_X}, {"Y", B_Y}, {"LCLICK", B_STICK_L}, {"RCLICK", B_STICK_R}, {"L", B_L}, {"R", B_R},
@@ -138,6 +139,7 @@ static const struct { const char *name; int bit; } script_buttons[] = {
     {"DASH", 62},   // the dash key (dash_apply, SCRIPT_DASH_BIT); after the 16 the recorder writes
 };
 static ScriptEv *script_ev;
+static int name_matches(const char *name, const char *key);   // a setting's key name against a key's
 static int script_n, script_state;   // 0 not loaded, 1 loaded
 static int script_mixed;             // the script has timed lines: its untimed ones end where the world clock starts
 static int32_t script_mouse[2];      // one-shot raw counts, consumed by the camera hook; under lock
@@ -175,6 +177,16 @@ static void script_load(void) {
             if (n < 1 || a <= 0) { rt_log("input: script line %d: SHOTS needs a count", ln); continue; }
             e.stick = 4; e.x = (int32_t)a; e.y = n >= 2 && b > 0 ? (int32_t)b : 1; e.hold = 1;
             snprintf(e.text, sizeof e.text, "SHOTS %d every %d", e.x, e.y);
+        } else if (!strcmp(name, "KEY")) {   // DEBUG-SCRIPTKEY: KEY <key name> [<hold>]: a keyboard key held, read as a key
+            char kn[24] = "";                  // of a focused window would be (script_keys), background windows too
+            int n = sscanf(line + off, "%23s %lf", kn, &c);
+            e.bit = -1;
+            for (int k = KEY_A; n >= 1 && k < KEY_COUNT && e.bit < 0; k++)
+                if (input_key_name(k) && name_matches(kn, input_key_name(k))) e.bit = k;
+            if (e.bit < 0) { rt_log("input: script line %d: KEY needs a key name (a-z, 0-9, space, up, ...)", ln); continue; }
+            e.stick = 6;
+            if (n >= 2 && c > 0) e.hold = (uint64_t)(c * unit + 0.5);
+            snprintf(e.text, sizeof e.text, "KEY %s", kn);
         } else if (!strcmp(name, "SET")) {   // DEBUG-SCRIPTSET: SET <setting> [<value>]: the setting changed at the script's
             char k[40] = "", v[20] = "";     // moment, as the menu changes it (cfg_set; a test of a live setting)
             if (sscanf(line + off, "%39s %19s", k, v) < 1) { rt_log("input: script line %d: SET needs a setting", ln); continue; }
@@ -204,10 +216,14 @@ __attribute__((weak)) int oot_warps_made(void) { return 0; }
 // What a warp holds on the pad after the script's input: the stick that turns the hero, the button that puts the
 // camera behind him (oot_warp.c).
 __attribute__((weak)) void oot_warp_input(uint64_t *b, int32_t sl[2], int32_t sr[2]) { (void)b, (void)sl, (void)sr; }
+__attribute__((weak)) int oot_bench_holds_input(void) { return 0; }   // oot_warp.c: the benchmark holds the player's input
+__attribute__((weak)) int oot_note_wait(int *kind) { if (kind) *kind = 0; return 0; }   // oot_options.c, set notekeys
 int perf_scene_frames_ago(void);   // perf.c (a weak 0), vk_texture.c
 void boot_shots_window(uint64_t first, uint64_t count, uint64_t step);   // boot.c (a script's SHOTS line)
 static uint64_t rel_base;
 static int rel_warps, rel_state;   // the warps seen; 1 a warp was made, 2 its loading screen is up
+static uint8_t script_keys[KEY_COUNT];   // the keys a script's KEY lines hold this poll (script_apply)
+static int script_keys_any;
 
 static void script_rel_track(uint64_t fr, uint64_t tick) {
     int w = oot_warps_made();
@@ -227,13 +243,17 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
     uint64_t fr = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), tick = frame_step_ticks();
     int64_t w = frame_step_world_us();
     script_rel_track(fr, tick);
+    if (script_keys_any) memset(script_keys, 0, sizeof script_keys), script_keys_any = 0;
     for (int i = 0; i < script_n; i++) {
         ScriptEv *e = &script_ev[i];
+        int once = e->stick >= 3 && e->stick <= 5;   // a mouse move, SHOTS, SET: applied once
         if (e->rel && !rel_base) continue;
         if (!e->rel && (e->timed ? w < 0 : script_mixed && w >= 0)) continue;
         uint64_t now = e->timed ? (uint64_t)w : e->rel ? tick + 1 - rel_base : tick;
-        if (now < e->at || (now >= e->at + e->hold && (e->logged || !e->timed))) continue;
-        if (e->stick >= 3 && e->logged) continue;
+        // a one-shot line (SHOTS, SET) fires late rather than never: its window is a single tick, and at a low frame
+        // rate the ticks step over it (two of five runs took no pictures, 2026-12-04)
+        if (now < e->at || (now >= e->at + e->hold && (e->logged || (!e->timed && !once)))) continue;
+        if (once && e->logged) continue;
         if (!e->logged) {
             e->logged = 1;
             if (e->timed) rt_log("input: script frame %llu at %.1f ms: %s", (unsigned long long)fr, w / 1000.0, e->text);
@@ -253,7 +273,8 @@ static void script_apply(uint64_t *b, int32_t sl[2], int32_t sr[2]) {
             int64_t x = (int64_t)script_mouse[0] + e->x, y = (int64_t)script_mouse[1] + e->y;
             script_mouse[0] = (int32_t)(x < INT32_MIN ? INT32_MIN : x > INT32_MAX ? INT32_MAX : x);
             script_mouse[1] = (int32_t)(y < INT32_MIN ? INT32_MIN : y > INT32_MAX ? INT32_MAX : y);
-        } else if (e->stick) { int32_t *s = e->stick == 1 ? sl : sr; s[0] = e->x; s[1] = e->y; }
+        } else if (e->stick == 6) script_keys[e->bit] = 1, script_keys_any = 1;
+        else if (e->stick) { int32_t *s = e->stick == 1 ? sl : sr; s[0] = e->x; s[1] = e->y; }
         else *b |= 1ull << e->bit;
     }
 }
@@ -376,6 +397,16 @@ void input_direct_mouse_sample(int enabled, int32_t *dx, int32_t *dy) {
     plat_mutex_lock(&lock);
     enabled = enabled && !g_block && !g_menu;
     test_mouse();
+    if (enabled && oot_bench_holds_input()) {
+        // the benchmark holds the pad's buttons and sticks (oot_warp_input) and this path turns the camera beside them:
+        // the counts are taken and dropped, so none turn the camera during the tour or pile up for its end
+        int32_t x, y;
+        mouse_take_camera(&x, &y);
+        script_mouse[0] = script_mouse[1] = 0;
+        *dx = *dy = 0;
+        plat_mutex_unlock(&lock);
+        return;
+    }
     *dx = *dy = 0;
     if (enabled) {   // otherwise they stay for the stick path (mouse_camera)
         *dx = script_mouse[0]; *dy = script_mouse[1];
@@ -450,6 +481,100 @@ static int name_matches(const char *name, const char *key) {
         if (a != b) return 0;
     }
     return *name == *key;
+}
+
+// ---- the instrument's notes and bends on keys of their own (REKARINA_NOTE_KEYS, REKARINA_NOTE_BENDS; the Controls
+// tab's Instrument notes and Instrument bends)
+// While the instrument waits for notes (oot_note_wait: the patch set notekeys), the five note keys, from the lowest note
+// to the highest, press the game's note buttons, and the four bend keys, from the lowest bend to the highest, the
+// game's bend inputs. Those keys are taken out of the keys held before the bindings read them, so they do nothing else
+// meanwhile. Every other key keeps its bindings, the game's own note and bend keys included (the game's prompts name
+// them; they still play). A key in both lists is a note. "none": the bindings alone. A player's request: the notes in a
+// row under one hand, the bends under the other, rather than the play keys.
+// The game's note buttons from the lowest note to the highest: L, R, A, Y, X. Measured from the game's sound
+// (REKARINA_AUDIO_DUMP, each button pressed alone with the instrument out): L D, R F, A A, Y B, X the high D. The game's
+// prompt lists them L, R, Y, X, A, which is not their pitch order.
+static const uint8_t note_button[5] = {B_L, B_R, B_A, B_Y, B_X};
+// The game's bends from the lowest to the highest, measured the same way on a held A: the left stick down a whole tone,
+// the d-pad down a half tone, the d-pad up a half tone up, the left stick up a whole tone up. A bend key on the stick
+// tilts it all the way.
+static const int8_t bend_stick[4] = {-1, 0, 0, 1};
+static const uint8_t bend_button[4] = {0, B_DOWN, B_UP, 0};
+static uint8_t note_key[5], bend_key[4];
+static int note_keys_on, note_bends_on;
+
+// Up to n key names of a setting, comma or space separated, into keys; the count read, -1 for a name no key has. Mouse
+// buttons are not taken: the mouse stays the camera's and the clicks the bindings'.
+static int note_names(const char *v, uint8_t *keys, int n) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", v);
+    int got = 0;
+    for (char *s = buf, *e; *s && got < n; s = e) {
+        while (*s == ' ' || *s == ',') s++;
+        if (!*s) break;
+        for (e = s; *e && *e != ',' && *e != ' '; e++) {}
+        char c = *e;
+        *e = 0;
+        int key = KEY_NONE;
+        for (int k = KEY_A; k < KEY_COUNT && key == KEY_NONE; k++)
+            if (input_key_name(k) && name_matches(s, input_key_name(k)) && (k < KEY_MOUSE_L || k > KEY_MOUSE_X2)) key = k;
+        if (key == KEY_NONE) return -1;
+        keys[got++] = (uint8_t)key;
+        if (c) e++;
+    }
+    return got;
+}
+
+// One row's setting (var, n keys) into keys and *on; a value that is neither n key names nor none keeps the row.
+static void note_row_get(const char *var, const char *what, uint8_t *keys, int n, int *on) {
+    const char *v = cfg_value(var);
+    uint8_t k[5] = {0};
+    int got = note_names(v, k, n);
+    if (got == n) {
+        memcpy(keys, k, (size_t)n), *on = 1;
+        char list[64] = "";
+        for (int i = 0; i < n; i++)
+            snprintf(list + strlen(list), sizeof list - strlen(list), "%s%s", i ? " " : "", input_key_name(k[i]));
+        rt_log("input: the instrument's %s on %s while it waits for notes (%s)", what, list, var);
+    } else if (!*v || name_matches(v, "none")) {
+        *on = 0;
+        rt_log("input: the instrument's %s on the bindings' keys (%s none)", what, var);
+    } else {
+        rt_log("input: %s \"%s\" is not %d key names (a-z, 0-9, space, up, num4, ...): left as it was", var, v, n);
+    }
+}
+
+// In the keys held (down), while the instrument waits for notes: the note and bend buttons the keys press (returned)
+// and the left stick's bend tilt (*stick_y: -1, 0 or 1); those keys taken out of down. 0 at other times.
+static uint64_t note_layer(uint8_t down[KEY_COUNT], int *stick_y) {
+    static unsigned seen = ~0u;
+    unsigned ver = cfg_version();
+    if (ver != seen) {
+        seen = ver;
+        note_row_get("REKARINA_NOTE_KEYS", "notes", note_key, 5, &note_keys_on);
+        note_row_get("REKARINA_NOTE_BENDS", "bends", bend_key, 4, &note_bends_on);
+    }
+    *stick_y = 0;
+    if ((!note_keys_on && !note_bends_on) || !oot_note_wait(NULL)) return 0;
+    uint64_t b = 0;
+    uint8_t held[KEY_COUNT];
+    memcpy(held, down, sizeof held);
+    for (int i = 0; note_keys_on && i < 5; i++) {
+        if (held[note_key[i]]) b |= 1ull << note_button[i];
+        down[note_key[i]] = 0;
+    }
+    for (int i = 0; note_bends_on && i < 4; i++) {
+        int k = bend_key[i];
+        if (note_keys_on && (k == note_key[0] || k == note_key[1] || k == note_key[2] || k == note_key[3] ||
+                             k == note_key[4]))
+            continue;   // a note's key
+        if (held[k]) {
+            if (bend_button[i]) b |= 1ull << bend_button[i];
+            if (bend_stick[i]) *stick_y += bend_stick[i];
+        }
+        down[k] = 0;
+    }
+    return b;
 }
 
 static void walk_get(void) {
@@ -1214,6 +1339,15 @@ int input_pad_snapshot(uint8_t pd[PAD_COUNT], int16_t ax[6], char *name, size_t 
     return on;
 }
 
+int input_fast_forward_held(int how) {
+    if (!how || g_menu || g_block) return 0;
+    if (how == INPUT_FF_TRIGGERS) {
+        uint8_t pd[PAD_COUNT] = {0};
+        return pad_physical(pd, NULL) && pd[PAD_ZL] && pd[PAD_ZR];
+    }
+    return how > 0 && ikb_foreground() && ikb_down(how);
+}
+
 int input_pad_stick_percent(double pct[2]) {
     int ok = 0;
     pct[0] = pct[1] = 0;
@@ -1404,7 +1538,7 @@ static void stick_trace(const int32_t pad_l[2], const int32_t pad_r[2], const in
 }
 
 static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx, int32_t *ry) {
-    uint64_t b = 0;
+    uint64_t b = 0, pad_b = 0;   // pad_b: the gamepad's own buttons (the overlay's chord)
     int32_t sl[2] = {0, 0}, sr[2] = {0, 0};
     int32_t pad_l[2] = {0, 0}, pad_r[2] = {0, 0}, keys_l[2] = {0, 0};   // stick_trace
     plat_mutex_lock(&lock);
@@ -1414,6 +1548,7 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     if (state > 0) {
         binds_refresh();
         int pad_on = state == 1 && pad_read(&b, sl, sr, &l3);
+        pad_b = b;
         pad_l[0] = sl[0], pad_l[1] = sl[1], pad_r[0] = sr[0], pad_r[1] = sr[1];
         int pad_used = b || abs(sl[0]) > PAD_USED || abs(sl[1]) > PAD_USED || abs(sr[0]) > PAD_USED ||
                        abs(sr[1]) > PAD_USED, kbm_used = 0;
@@ -1441,13 +1576,16 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
             was_captured = cap;
             // (keys typed into a text entry are text: the Steam Deck's on-screen keyboard keeps the pad's prompts)
             key_press = keys_pressed(down, ikb_escape(), !was_front) && g_block != 1;
-            b |= input_map_buttons(down);
+            int bend_y;
+            uint64_t notes = note_layer(down, &bend_y);   // the note and bend keys while the instrument waits, taken out
+            b |= input_map_buttons(down) | notes;
             dash_down = dash_key != KEY_NONE && down[dash_key];
             int32_t k[2];
             walk_get();
             int walk = walk_key != KEY_NONE && down[walk_key];
             input_map_stick(down, 0, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
+            if (bend_y) k[0] = 0, k[1] = bend_y * STICK_MAX;   // a bend key on the stick: all the way, straight
             pick(&sl[0], &sl[1], k[0], k[1]);
             input_map_stick(down, 1, k);
             if (walk) k[0] = (int32_t)(k[0] * walk_scale), k[1] = (int32_t)(k[1] * walk_scale);
@@ -1472,6 +1610,12 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     }
     uint64_t before_script = b;
     script_apply(&b, sl, sr);
+    if (script_keys_any) {   // DEBUG-SCRIPTKEY: a script's keys through the note layer and the bindings, as held keys
+        int bend_y;
+        b |= note_layer(script_keys, &bend_y);
+        b |= input_map_buttons(script_keys);
+        if (bend_y) sl[0] = 0, sl[1] = bend_y * STICK_MAX;
+    }
     oot_warp_input(&b, sl, sr);
     rec_apply(b, sl, sr);
     l3 |= (int)((b & ~before_script) >> B_STICK_L & 1);   // a script's LCLICK is the stick's press
@@ -1488,8 +1632,8 @@ static void poll_merged(uint64_t *buttons, int32_t *lx, int32_t *ly, int32_t *rx
     int guide = cfg_bool("REKARINA_MENU_GUIDE") && state == 1 && pad_guide();
     if (guide && !guide_was) toggle = 1;
     guide_was = guide;
-    static int overlay_held;   // L3+R3 step the performance overlay (F10)
-    int overlay = input_overlay_gate(&overlay_held, &b);
+    static int overlay_held;   // the gamepad's L3+R3 step the performance overlay (F10)
+    int overlay = input_overlay_gate(&overlay_held, &b, pad_b);
     sl[0] = st[0], sl[1] = st[1], sr[0] = st[2], sr[1] = st[3];
     plat_mutex_unlock(&lock);
     if (toggle) menu_toggle();
@@ -1653,6 +1797,40 @@ int input_vibration_mode(void) {
 
 void input_vibration_feed(int side, const InputVibration *v) {
     if (v) rh_feed(side, v->amp_low, v->freq_low, v->amp_high, v->freq_high);
+}
+
+// A PlayStation pad's light bar (REKARINA_PAD_LIGHT, live, default 1): the colour game_pad_light gives (OoT,
+// oot_warp.c: a red flash when the hero is hit, an orange breath at one heart or less), looked at 50 times a second and
+// sent to the pad only when it changes. While there is nothing of ours to show (another game, the weak one below; no
+// hero; SDL's own blue) the bar keeps its colour, and gets SDL's first-player blue back once if we changed it. The pad
+// changing forgets that. Gamepad thread.
+__attribute__((weak)) int game_pad_light(uint64_t now_ns, uint8_t rgb[3]) { (void)now_ns, (void)rgb; return 0; }
+static void pad_light_tick(SDL_Gamepad *pad, int on, uint64_t now_ms) {
+    static const uint8_t base[3] = {0, 0, 64};   // SDL's colour for the first player
+    static SDL_Gamepad *was;
+    static uint8_t told[3];
+    static int changed, setting = -1, failed;
+    static unsigned seen;
+    static uint64_t next;
+    if (pad != was) was = pad, changed = 0, next = 0;
+    if (!pad || !on || now_ms < next) return;
+    next = now_ms + 20;
+    SDL_GamepadType t = SDL_GetGamepadType(pad);
+    if (t != SDL_GAMEPAD_TYPE_PS5 && t != SDL_GAMEPAD_TYPE_PS4) return;
+    unsigned v = cfg_version();
+    if (setting < 0 || v != seen) setting = cfg_bool("REKARINA_PAD_LIGHT") != 0, seen = v;
+    uint8_t rgb[3];
+    int ours = setting && game_pad_light(plat_now_ns(), rgb) && memcmp(rgb, base, 3);
+    if (!ours) {
+        if (changed && SDL_SetGamepadLED(pad, base[0], base[1], base[2])) changed = 0;
+        return;
+    }
+    if (changed && !memcmp(rgb, told, 3)) return;
+    if (SDL_SetGamepadLED(pad, rgb[0], rgb[1], rgb[2])) {
+        memcpy(told, rgb, 3), changed = 1;
+    } else if (!failed++) {
+        rt_log("pad light: the pad took no light bar colour (%s)", SDL_GetError());
+    }
 }
 
 // REKARINA_DUALSENSE_EXTRAS (live, default 1): a DualSense RenHDrum plays also kicks back in its triggers and taps
@@ -2044,6 +2222,7 @@ static void pad_main(void *arg) {
             for (int p = 0; p < PAD_COUNT; p++) other |= p != PAD_ZL && p != PAD_ZR && pd[p];
             rh_extras(pad, plat_now_ns(), dualsense_extras(), depth, other);
         }
+        pad_light_tick(pad, on, now);
         int quiet = on && (vm == VIB_OFF || rh_kind());
         if (quiet) rumble = 0, r_wait = 0;
         if (quiet && !quiet_was) stop = 1;

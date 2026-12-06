@@ -29,6 +29,7 @@ typedef struct {
     // ADL (AMD)
     char gpu_name[96];
     float gpu_pct, gpu_temp_c, gpu_power_w, gpu_clock_mhz, vram_used_mb, vram_total_mb;
+    float vram_game_mb;   // this process's own video memory, as the driver counts it (VK_EXT_memory_budget)
     // per frame, averaged over the last half second: replay (NVN to Vulkan recording), GPU busy time (timestamps; -1
     // without them), the render thread's waits for pipeline builds, shader translation and texture uploads, and the
     // textures uploaded

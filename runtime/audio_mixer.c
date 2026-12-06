@@ -32,6 +32,7 @@
 #include "host.h"
 #include "host_sound.h"
 #include "ipc.h"
+#include "pad_speaker.h"
 
 #define MAX_FRAME 1024
 #define RING_FRAMES 16384            // output frames, about 340 ms at 48 kHz
@@ -86,6 +87,11 @@ typedef struct Mixer {
     VoiceRamp *ramp;                               // per voice
     float *chan_prev; uint8_t *chan_primed;        // per channel resource (voice_count * 6): its mix volumes last frame
     float *depop; float depop_decay;               // per mix buffer: what stopped voices left, decaying into it
+    // the controller's speaker (pad_speaker.c), per voice: the buffer last looked at, its sound's route, whether the
+    // voice played last frame (a voice that starts again starts without a route), a far look still to make
+    uint64_t *spk_addr; int8_t *spk_route; uint8_t *spk_seen, *spk_far;
+    int spk_was;                                   // the speaker took sound last frame
+    float spk_frame[MAX_FRAME];                    // this frame's sounds for the pad, mono
 } Mixer;
 
 static _Atomic float device_volume = 1.0f;
@@ -126,6 +132,22 @@ static void report_once(Mixer *m, unsigned bit, const char *msg, int value) {
     if (m->reported & (1u << bit)) return;
     m->reported |= 1u << bit;
     rt_log("audio: %s (%d)", msg, value);
+}
+// A sample that is not a number, or infinite, stays in every state it reaches: a filter's memory, an effect's delay
+// lines, the depop level. From there it silences everything that passes through that state until the game starts
+// again (a tester's "half the sound stopped until I restarted", 2026-12-04). The Switch's DSP works in saturating fixed
+// point, where an unstable filter clips and recovers once its coefficients change; in floats it runs off to infinity and
+// stays there. So each state is checked once a render frame: a non-finite one starts again from silence, the block it
+// made is silenced, and the log says where (the first 8 times).
+static int finite_block(const float *p, int n) {
+    for (int k = 0; k < n; k++)
+        if (!isfinite(p[k])) return 0;
+    return 1;
+}
+static void nonfinite_note(const char *where) {
+    static _Atomic unsigned seen;
+    unsigned n = atomic_fetch_add_explicit(&seen, 1, memory_order_relaxed) + 1;
+    if (n <= 8) rt_log("audio: a non-finite sample in %s: it starts again from silence (%u so far)", where, n);
 }
 
 // ---- output: SDL3 audio stream fed from the ring
@@ -407,6 +429,12 @@ void audio_mixer_open(AudioRenderer *r) {
     m->chan_primed = calloc(nch, 1);
     m->depop = calloc((size_t)m->nbuf, sizeof(float));
     if (!m->ramp || !m->chan_prev || !m->chan_primed || !m->depop) rt_fatal("audio ramp state allocation");
+    m->spk_addr = calloc(nch / 6, sizeof *m->spk_addr);
+    m->spk_route = calloc(nch / 6, 1);
+    m->spk_seen = calloc(nch / 6, 1);
+    m->spk_far = calloc(nch / 6, 1);
+    if (!m->spk_addr || !m->spk_route || !m->spk_seen || !m->spk_far) rt_fatal("audio speaker state allocation");
+    pad_speaker_start();   // the sound archives read on a worker (nothing when the speaker is off)
     m->depop_decay = m->rate == 48000 ? 0.962189f : 0.943695f;   // Ryujinx DepopForMixBuffersCommand (32 kHz otherwise)
     rt_log("audio: volume ramps and depop %s (REKARINA_AUDIO_RAMP)", m->ramps ? "on" : "off");
     r->mixer = m;
@@ -448,6 +476,10 @@ void audio_mixer_close(AudioRenderer *r) {
     free(m->chan_prev);
     free(m->chan_primed);
     free(m->depop);
+    free(m->spk_addr);
+    free(m->spk_route);
+    free(m->spk_seen);
+    free(m->spk_far);
     free(m->buf);
     free(m->offset);
     free(m->split);
@@ -675,6 +707,11 @@ static void depop_apply(Mixer *m) {
     for (int b = 0; b < m->nbuf; b++) {
         float d = m->depop[b];
         if (d == 0) continue;
+        if (!isfinite(d)) {   // it would add itself to this buffer for good
+            m->depop[b] = 0;
+            nonfinite_note("the depop level");
+            continue;
+        }
         float *dst = mixbuf(m, b);
         for (int k = 0; k < m->frame; k++) dst[k] += d *= m->depop_decay;
         m->depop[b] = fabsf(d) < 1e-6f ? 0 : d;
@@ -806,7 +843,18 @@ static void mix_simple_effect(AudioRenderer *r,int mix,int id) {
             float x=in[c][k],y=s->numerator[0]*x+s->biquad_z[c][0];
             s->biquad_z[c][0]=s->numerator[1]*x+s->denominator[0]*y+s->biquad_z[c][1];s->biquad_z[c][1]=s->numerator[2]*x+s->denominator[1]*y;out[c][k]=y;
         }
-    } else {if(!s->dsp)rt_fatal("audio DSP effect state missing");audio_effect_process(s->dsp,in,out,m->frame);}
+        for(unsigned c=0;c<channels;c++)if(!isfinite(s->biquad_z[c][0])||!isfinite(s->biquad_z[c][1])||!finite_block(out[c],m->frame)){
+            memset(s->biquad_z,0,sizeof s->biquad_z);for(unsigned d=0;d<channels;d++)memset(out[d],0,(size_t)m->frame*sizeof(float));
+            nonfinite_note("a biquad filter effect");break;
+        }
+    } else {
+        if(!s->dsp)rt_fatal("audio DSP effect state missing");audio_effect_process(s->dsp,in,out,m->frame);
+        for(unsigned c=0;c<channels;c++)if(!finite_block(out[c],m->frame)){   // its delay lines: made again with the same parameters
+            audio_effect_free(s->dsp);s->dsp=audio_effect_create(e->type,e->specific,revision);
+            for(unsigned d=0;d<channels;d++)memset(out[d],0,(size_t)m->frame*sizeof(float));
+            nonfinite_note(e->type==3?"a delay effect":e->type==4?"a reverb effect":"a compressor effect");break;
+        }
+    }
 }
 static void mix_effects(AudioRenderer *r, int mix) {
     Mixer *m=r->mixer; int count=0;
@@ -834,6 +882,11 @@ static void mix_effects(AudioRenderer *r, int mix) {
         if(!e->enabled) { for(int c=0;c<p->channels;c++)if(input[c]!=output[c])memmove(output[c],input[c],m->frame*sizeof(float)); continue; }
         if(!s->reverb)s->reverb=audio_reverb_create(p); else if(s->pending)audio_reverb_update(s->reverb,p);
         s->pending=0; audio_reverb_process(s->reverb,input,output,m->frame);
+        for(int c=0;c<p->channels;c++)if(!finite_block(output[c],m->frame)){   // its delay lines: made again at the next frame
+            audio_reverb_free(s->reverb);s->reverb=NULL;
+            for(int d=0;d<p->channels;d++)memset(output[d],0,m->frame*sizeof(float));
+            nonfinite_note("a 3D reverb effect");break;
+        }
     }
 }
 
@@ -847,6 +900,10 @@ static const float *splitter_filter(SplitDest *d,const float *input,float *outpu
             z[0]=b->numerator[1]*x+b->denominator[0]*y+z[1];
             z[1]=b->numerator[2]*x+b->denominator[1]*y;output[k]=y;
         }
+    }
+    if(!isfinite(d->state[0][0])||!isfinite(d->state[0][1])||!isfinite(d->state[1][0])||!isfinite(d->state[1][1])||!finite_block(output,frames)){
+        memset(d->state,0,sizeof d->state);memset(output,0,(size_t)frames*sizeof *output);
+        nonfinite_note("a splitter's filter");
     }
     return output;
 }
@@ -875,6 +932,69 @@ static void mix_circular_sink(AudioRenderer *r,int id) {
 }
 uint32_t audio_mixer_sink_written(AudioRenderer *r,int id) {Mixer *m=r->mixer;return m?m->sink_written[id]:0;}
 
+/* ---------- the controller's speaker (pad_speaker.c) ---------- */
+// Each started voice's sound: looked up when the voice moves to a buffer it did not play from. A first look finds a
+// wave's first channel right behind its header; a second, for the voices it left, finds a later channel through the
+// channel table the first look kept (a stereo sound's two voices start in the same frame, in either order), else as
+// far back as a header can be. A buffer of no sound's start (a streamed sound's next one) keeps the voice's route.
+static void speaker_routes(AudioRenderer *r, Mixer *m) {
+    int far = 0;
+    for (int i = 0; i < r->param.voice_count; i++) {
+        ServerVoice *v = &r->voices[i];
+        int now = v->in.in_use && v->state == SV_STARTED && v->in.sample_rate && v->valid[v->index];
+        m->spk_far[i] = 0;
+        if (!now) { m->spk_seen[i] = 0; continue; }
+        if (!m->spk_seen[i]) m->spk_route[i] = 0, m->spk_addr[i] = 0, m->spk_seen[i] = 1;
+        uint64_t a = v->buffers[v->index].address;
+        if (a == m->spk_addr[i]) continue;
+        m->spk_addr[i] = a;
+        int route = pad_speaker_route_of(a, 1);
+        if (route >= 0) m->spk_route[i] = (int8_t)route;
+        else m->spk_far[i] = 1, far = 1;
+    }
+    for (int i = 0; far && i < r->param.voice_count; i++) {
+        if (!m->spk_far[i]) continue;
+        int route = pad_speaker_route_of(m->spk_addr[i], 0);
+        if (route >= 0) m->spk_route[i] = (int8_t)route;
+    }
+}
+static float max_abs(const float *vol, int n) {
+    float g = 0;
+    for (int b = 0; b < n && b < 24; b++) g = fabsf(vol[b]) > g ? fabsf(vol[b]) : g;
+    return g;
+}
+// The volumes of mix id and of the submixes it folds into, up to the final mix (left out: the output applies it)
+static float mix_chain(AudioRenderer *r, int id) {
+    float g = 1.0f;
+    for (int guard = 0; id > 0 && guard < 16 && mix_valid(r, id); guard++) g *= r->mixes[id].volume, id = r->mixes[id].dest_mix_id;
+    return g;
+}
+// A routed voice's frame into the pad's: each channel at the loudness the game sends it toward its destination (the
+// largest of its volumes to the destination's buffers: a sound placed in the world keeps its distance; where it is,
+// a single speaker cannot say), a sound of several channels as their mean. vs: after the voice's volume and filters.
+static void speaker_voice(AudioRenderer *r, Mixer *m, const ServerVoice *v, float vs[6][MAX_FRAME], int cc, int frames) {
+    const float own = m->ramps ? 1.0f : v->in.volume;   // (without the ramps the voice volume is the mixing's)
+    for (int c = 0; c < cc; c++) {
+        float g = 0;
+        if (v->in.splitter_id != SPLITTER_UNUSED && v->in.splitter_id < (uint32_t)m->nsplit) {
+            const SplitInfo *s = &m->split[v->in.splitter_id];
+            for (int k = c; k < s->ndest; k += cc) {
+                const SplitDest *d = &m->dest[s->ids[k]];
+                if (!d->used || !mix_valid(r, d->dest)) continue;
+                float a = max_abs(d->vol, r->mixes[d->dest].buffer_count) * mix_chain(r, d->dest);
+                g = a > g ? a : g;
+            }
+        } else if (mix_valid(r, v->in.mix_id)) {
+            int32_t id = v->in.channel_ids[c];
+            if (id < 0 || id >= r->param.voice_count * 6) continue;
+            g = max_abs(r->channels[id].mix, r->mixes[v->in.mix_id].buffer_count) * mix_chain(r, v->in.mix_id);
+        }
+        g *= own / (float)cc;
+        if (g == 0) continue;
+        for (int k = 0; k < frames; k++) m->spk_frame[k] += vs[c][k] * g;
+    }
+}
+
 void audio_mixer_render(AudioRenderer *r, double seconds) {
     (void)seconds;
     Mixer *m = r->mixer; if (!m) return;
@@ -885,6 +1005,13 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
     if (at > m->nbuf) { rt_log("audio: mixes use %d buffers, renderer has %d", at, m->nbuf); rt_fatal("audio mix buffer layout"); }
 
     float (*vs)[MAX_FRAME]=m->voice_scratch,*filtered=m->filter_scratch;
+    const int spk = pad_speaker_live();   // routed sounds go to the pad this frame
+    if (spk) {
+        if (!m->spk_was) memset(m->spk_seen, 0, (size_t)r->param.voice_count);   // every playing voice looked up anew
+        speaker_routes(r, m);
+        memset(m->spk_frame, 0, sizeof(float) * (size_t)frames);
+    }
+    m->spk_was = spk;
     if (m->ramps) {   // a voice that played last frame and does not now (stopped, paused, out of buffers): depop
         for (int i = 0; i < r->param.voice_count; i++) {
             ServerVoice *v = &r->voices[i];
@@ -937,6 +1064,18 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
                 float vol = vol0;
                 for (int k = 0; k < frames; k++, vol += dv) vs[c][k] *= vol;
             }
+        }
+        for (int c = 0; c < cc; c++)
+            if (!finite_block(vs[c], frames)) {   // its samples, its filters or its volume: silent this frame, filters cleared
+                for (int d = 0; d < cc; d++) memset(vs[d], 0, sizeof(float) * (size_t)frames);
+                memset(v->biquad_state, 0, sizeof v->biquad_state);
+                nonfinite_note("a voice");
+                break;
+            }
+        const int spk_mode = spk ? pad_speaker_mode(m->spk_route[i]) : PAD_SPK_OFF;
+        if (spk_mode != PAD_SPK_OFF) {
+            speaker_voice(r, m, v, vs, cc, frames);
+            if (spk_mode == PAD_SPK_PAD) continue;   // the controller alone plays it: not in the game's mix
         }
         if (v->in.splitter_id != SPLITTER_UNUSED && v->in.splitter_id < (uint32_t)m->nsplit) {
             const SplitInfo *s = &m->split[v->in.splitter_id];
@@ -994,6 +1133,9 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
         else if (r->sinks[i].type == SINK_CIRCULAR){mix_circular_sink(r,i);circular=1;}
     } else {m->sink_address[i]=0;m->sink_size[i]=m->sink_offset[i]=m->sink_old[i]=m->sink_written[i]=0;}
     const int oc = m->channels;
+    // the player's volume and the window's mute, once a frame (background_gain eases a step a call), for the TV and the pad
+    const float base_gain = host_volume() * background_gain() * atomic_load(&device_volume);
+    if (spk) pad_speaker_write(m->spk_frame, frames, m->rate, base_gain * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f));
     float *out=m->output_scratch;
     memset(out, 0, sizeof(float) * (size_t)oc * (size_t)frames);
     if (sink && sink->input_count >= 1 && sink->input_count <= 6) {
@@ -1001,7 +1143,7 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
             m->reported |= 1u << 6;
             rt_log("audio: device sink has %u inputs, output %s", sink->input_count, oc == 6 ? "5.1" : "stereo");
         }
-        const float gain = host_volume() * background_gain() * atomic_load(&device_volume) * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
+        const float gain = base_gain * (r->mixes[0].in_use ? r->mixes[0].volume : 1.0f);
         const float *ch[6] = {0};
         float raw[2 * MAX_FRAME], host[2 * MAX_FRAME];
         for (uint32_t c = 0; c < sink->input_count; c++) if (sink->inputs[c] >= 0 && sink->inputs[c] < m->nbuf) ch[c] = mixbuf(m, sink->inputs[c]);
@@ -1022,8 +1164,8 @@ void audio_mixer_render(AudioRenderer *r, double seconds) {
             if (hs) s[0] += host[2 * k], s[1] += host[2 * k + 1];
             raw[2 * k] = s[0] * gain; raw[2 * k + 1] = s[1] * gain;   /* REKARINA_AUDIO_DUMP: the front pair before clipping */
             for (int c = 0; c < oc; c++) {
-                float x = s[c] * gain;
-                out[oc * k + c] = x > 1 ? 1 : x < -1 ? -1 : x;
+                float x = s[c] * gain;   // a NaN would reach the device's own processing (a virtual device's equalizer)
+                out[oc * k + c] = x > 1 ? 1 : x < -1 ? -1 : x == x ? x : 0;
             }
         }
         sink_dump(raw, frames);

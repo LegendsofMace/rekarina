@@ -82,7 +82,7 @@ static struct {
     int indep;                         // stage-independent layouts (vk_caps.gpl): vertex set 0, fragment set 1
     int push_stage;                    // GFX_STAGE_* whose set is pushed with independent layouts
     int gpl;                           // draws whose pipeline is building get a fast-linked one (vk_caps.gpl)
-    struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[5], lib_fail, swaps, slow, pre_used[5], kept_fast; double link_ms, link_max, lib_ms[5], lib_max[5], dlink_ms, dlink_max; } g;
+    struct { uint64_t links, wlinks, dlinks, requeued, link_fail, defer, lib_n[5], lib_fail, swaps, slow, pre_used[5], kept_fast, retired; double link_ms, link_max, lib_ms[5], lib_max[5], dlink_ms, dlink_max; } g;
     int sg_fixed32;                   // the device's subgroups are always 32 lanes (min = max = 32)
     int vs_outs_all;                   // REKARINA_VS_OUTS: 0 union of paired fragment inputs, 1 (all) all 32 output locations
     int dyn_vi, dyn_clamp, dyn_poly, dyn_blend_en, dyn_blend_eq, dyn_wmask, dyn_a2c;
@@ -138,19 +138,56 @@ typedef struct Pipe {
     int building;                      // a background job owns info.pipeline (under P.lock)
     struct Job *job;                   // that job while building
     const struct Layout *lay;          // graphics: the layout it was entered with
-    VkPipeline fast;                   // GPL: the fast-linked pipeline (kept until shutdown: recorded draws use it)
+    VkPipeline fast;                   // GPL: the fast-linked pipeline (until its optimised build is in: fast_retire)
     struct Pipe *alt;                  // a mesh pipeline building: its fast-linked stand-in, with a layout of its own
                                        // (mesh_fast; outside the table, kept until shutdown)
     uint8_t fast_tried;
     uint8_t alt_final;                 // mesh_fast: no stand-in will come (a library failed, or GPL cannot express it)
     uint8_t alt_waited;                // mesh_fast: a draw has waited for its libraries once
     uint8_t cs_used;                   // compute: a dispatch has asked for it (cs_use)
+    uint8_t evictable;                 // a graphics pipeline of graphics() (pipe_miss): vk_pipeline_graphics_evict may drop it
+    uint8_t evicted;                   // dropped: info.pipeline is VK_NULL_HANDLE until a draw asks for it again (pipe_rebuild)
     size_t key_size;
     uint8_t key[];
 } Pipe;
 
 static Layout *layouts[LAYOUT_BUCKETS];
 static Pipe *pipes[PIPE_BUCKETS];
+
+// A fast-linked pipeline whose optimised build has swapped in is destroyed once the GPU is past every submission handed
+// out so far (vk_defer_past_reserved): a draw reads the handle from the info as it records (vk_exec_draw.c, the pipe
+// memo too), so only those submissions can name it. It used to stay until shutdown, and every pipeline keeps its code
+// in video memory (36 MiB less at the end of a 4 GB tour with an empty shader list, 1,308 let go; most players build
+// their pipelines ahead at the start and have few fast links). The driver gives a destroyed pipeline's memory to the
+// next ones (2026-12-04, RTX 5070: 1,500 compute pipelines destroyed and 1,500 others made
+// left the device heaps' use where it was). REKARINA_FAST_RETIRE=0 keeps them as before.
+typedef struct { VkPipeline pipe; uint32_t gen; } Retired;
+static uint32_t retire_gen;   // vk_pipeline_shutdown: a deferral made for an earlier device does nothing
+
+static void retire_done(void *arg) {   // the deferral's reaper thread
+    Retired *r = arg;
+    if (r->gen == __atomic_load_n(&retire_gen, __ATOMIC_ACQUIRE) && __atomic_load_n(&P.ready, __ATOMIC_ACQUIRE))
+        vkDestroyPipeline(P.device, r->pipe, NULL);
+    free(r);
+}
+
+// Right after a swap, with P.lock held: p's optimised build is in info.pipeline and its fast link is let go.
+static void fast_retire(Pipe *p) {
+    static int on = -1;
+    if (on < 0) on = cfg_bool("REKARINA_FAST_RETIRE");
+    if (!on || !p->fast || !p->info.pipeline || p->fast == p->info.pipeline) return;
+    Retired *r = malloc(sizeof *r);
+    if (!r) return;
+    r->pipe = p->fast, r->gen = __atomic_load_n(&retire_gen, __ATOMIC_RELAXED);
+    p->fast = VK_NULL_HANDLE;
+    vk_defer_past_reserved(1);
+    vk_defer_call(retire_done, r);
+    vk_defer_past_reserved(0);
+    if (!P.g.retired++) rt_log("vk_pipeline: gpl: fast-linked pipelines go once their optimised build is in (REKARINA_FAST_RETIRE)");
+}
+
+volatile uint32_t vk_pipe_sec;
+static struct { uint64_t evicted, rebuilt, passes; } EV;   // P.lock
 
 static uint64_t fnv(uint64_t h, const void *p, size_t n) {
     const uint8_t *b = p;
@@ -983,6 +1020,54 @@ static uint32_t local_size_x(const uint32_t *w, uint64_t words) {
     return 0;
 }
 
+// A copy of the module without its OpDecorate <id> NoContraction words, or NULL when it has none (or is malformed).
+static uint32_t *strip_nocontract(const uint32_t *code, uint64_t words, uint64_t *nw) {
+    if (words < 5 || code[0] != 0x07230203u) return NULL;
+    uint64_t n = 0;
+    for (uint64_t i = 5; i < words;) {
+        const uint32_t op = code[i] & 0xffff, wc = code[i] >> 16;
+        if (!wc || i + wc > words) return NULL;
+        if (op == 71 && wc == 3 && code[i + 2] == 42) n++;   // OpDecorate <id> NoContraction
+        i += wc;
+    }
+    if (!n) return NULL;
+    uint32_t *out = malloc(words * 4);
+    if (!out) return NULL;
+    uint64_t o = 0;
+    for (uint64_t i = 0; i < 5; i++) out[o++] = code[i];
+    for (uint64_t i = 5; i < words;) {
+        const uint32_t op = code[i] & 0xffff, wc = code[i] >> 16;
+        if (!(op == 71 && wc == 3 && code[i + 2] == 42))
+            for (uint32_t k = 0; k < wc; k++) out[o++] = code[i + k];
+        i += wc;
+    }
+    *nw = o;
+    return out;
+}
+
+// REKARINA_FS_CONTRACT=1 (off by default, a test): a fragment shader's NoContraction decorations are left out, so the
+// driver may fuse a multiply and an add into one FMA (the translation marks every float operation precise). Only colour
+// comes out of a fragment shader here: positions, and so the EQUAL depth tests between two programs, are computed in the
+// vertex and mesh stages, which keep theirs. A fragment shader that writes its own depth keeps them too.
+static uint32_t *fs_contract_module(const uint32_t *code, uint64_t words, uint64_t *nw) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("FS_CONTRACT", "0");
+        if (on) rt_log("vk_pipeline: fragment shaders may fuse multiply-adds (REKARINA_FS_CONTRACT: NoContraction left out)");
+    }
+    if (!on || words < 5 || code[0] != 0x07230203u) return NULL;
+    int frag = 0;
+    for (uint64_t i = 5; i < words;) {
+        const uint32_t op = code[i] & 0xffff, wc = code[i] >> 16;
+        if (!wc || i + wc > words || op == 54) break;   // OpFunction: past the annotations
+        if (op == 15 && wc >= 2 && code[i + 1] != 4) return NULL;   // an entry point that is not Fragment
+        if (op == 15) frag = 1;
+        if (op == 71 && wc == 4 && code[i + 2] == 11 && code[i + 3] == 22) return NULL;   // BuiltIn FragDepth
+        i += wc;
+    }
+    return frag ? strip_nocontract(code, words, nw) : NULL;
+}
+
 static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
     uint64_t fixed_n = 0;
     uint32_t *fixed = spirv_fixup(w, words, &fixed_n);
@@ -1005,9 +1090,13 @@ static VkShaderModule make_module(const uint32_t *w, uint64_t words) {
             w = dbg;
         }
     }
+    uint64_t fc_n = 0;
+    uint32_t *fc = fs_contract_module(w, words, &fc_n);
+    if (fc) w = fc, words = fc_n;
     VkShaderModuleCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)words * 4, .pCode = w};
     VkShaderModule m = VK_NULL_HANDLE;
     VkResult r = vkCreateShaderModule(P.device, &ci, NULL, &m);
+    free(fc);
     free(dbg);
     free(fixed);
     return r == VK_SUCCESS ? m : VK_NULL_HANDLE;
@@ -1039,7 +1128,10 @@ static VkDescriptorType descriptor_type(int kind, const GfxShaderRes *r) {
 
 // ---- DEBUG-PIPESTATS: REKARINA_PIPESTATS=1: each new pipeline's statistics as the driver reports them
 // (VK_KHR_pipeline_executable_properties, enabled by vk_device.c), one line per stage, keyed by the FNV-1a hash of the
-// stage's SPIR-V (the hash REKARINA_DRAWTIME prints), each shader once.
+// stage's SPIR-V (the hash REKARINA_DRAWTIME prints) and the shader's id (the one GPU_PASSTIME prints), each shader once.
+// REKARINA_PIPESTATS=<id>[,<id>...] (16 hex digits, either kind): only the pipelines holding one of those shaders ask
+// for statistics, so a player's run rebuilds those few and not every pipeline (a light-grid kernel 21 times slower on
+// an RTX 3080 Ti than here, 2026-12-04: its register count and local memory on that card).
 static int pipestats_on(void) {
     static int on = -1;
     if (on < 0) on = cfg_get("REKARINA_PIPESTATS") != NULL;
@@ -1051,6 +1143,66 @@ static uint64_t pipestats_fnv(const GfxShader *s) {
     const uint8_t *p = (const uint8_t *)gfx_shader_spirv(s, &w);
     for (uint64_t i = 0; p && i < w * 4; i++) h = (h ^ p[i]) * 0x100000001b3ull;
     return h;
+}
+static uint64_t pipestats_id(const GfxShader *s) {   // the first 8 bytes of the input id (vk_crumbs.c shader_id)
+    if (!s) return 0;
+    const uint8_t *iid = gfx_shader_input_id(s);
+    uint64_t v = 0;
+    for (int i = 0; iid && i < 8; i++) v = v << 8 | iid[i];
+    return v;
+}
+// Whether a pipeline of these shaders asks for statistics: all of them, or only those of the listed shaders.
+static int pipestats_want(const GfxShader *const *sh, int n) {
+    if (!pipestats_on()) return 0;
+    static int nw = -1;
+    static uint64_t want[16];
+    if (nw < 0) {
+        int k = 0;
+        const char *e = cfg_get("REKARINA_PIPESTATS");
+        while (e && *e && k < 16) {
+            char *end;
+            uint64_t v = strtoull(e, &end, 16);
+            if (end - e == 16) want[k++] = v;
+            e = end == e ? e + 1 : end;
+            while (*e == ',' || *e == ' ') e++;
+        }
+        nw = k;
+        if (nw) rt_log("PIPESTATS: statistics for the pipelines of %d listed shader(s) only", nw);
+    }
+    if (!nw) return 1;
+    for (int i = 0; i < n; i++) {
+        if (!sh[i]) continue;
+        uint64_t a = pipestats_id(sh[i]), f = 0;
+        for (int j = 0; j < nw; j++) {
+            if (want[j] == a) return 1;
+            if (!f) f = pipestats_fnv(sh[i]);
+            if (want[j] == f) return 1;
+        }
+    }
+    return 0;
+}
+// DEBUG-PIPEDROP: REKARINA_PIPE_DROP_SH=<hash>[,<hash>...]: a graphics or mesh pipeline holding a shader of one of these
+// SPIR-V hashes (as the PIPESTATS lines print them) is not built, so the footprint lines show what it costs the driver.
+static int pipe_drop(const GfxShader *const *sh, int n) {
+    static int nw = -1;
+    static uint64_t want[8];
+    if (nw < 0) {
+        int k = 0;
+        for (const char *e = cfg_get("REKARINA_PIPE_DROP_SH"); e && *e && k < 8;) {
+            want[k++] = strtoull(e, (char **)&e, 16);
+            while (*e == ',') e++;
+        }
+        nw = k;
+    }
+    for (int i = 0; nw > 0 && i < n; i++) {
+        uint64_t h = sh[i] ? pipestats_fnv(sh[i]) : 0;
+        for (int j = 0; h && j < nw; j++)
+            if (want[j] == h) {
+                rt_log("PIPEDROP: a pipeline with shader %016llx not built", (unsigned long long)h);
+                return 1;
+            }
+    }
+    return 0;
 }
 static void pipestats_log(VkPipeline pipe, const GfxShader *const *sh, const VkShaderStageFlags *stage, int n) {
     if (!pipestats_on() || !pipe) return;
@@ -1073,8 +1225,9 @@ static void pipestats_log(VkPipeline pipe, const GfxShader *const *sh, const VkS
     if (props(P.device, &pinfo, &ne, ep) != VK_SUCCESS) return;
     for (uint32_t e = 0; e < ne; e++) {
         uint64_t h = 0;
+        const GfxShader *mine = NULL;
         for (int i = 0; i < n; i++)
-            if (sh[i] && (stage[i] & ep[e].stages)) h = pipestats_fnv(sh[i]);
+            if (sh[i] && (stage[i] & ep[e].stages)) h = pipestats_fnv(sh[i]), mine = sh[i];
         plat_mutex_lock(&lock);
         int dup = 0;
         for (int i = 0; i < nseen && !dup; i++) dup = seen[i] == h;
@@ -1089,7 +1242,8 @@ static void pipestats_log(VkPipeline pipe, const GfxShader *const *sh, const VkS
         for (uint32_t i = 0; i < ns; i++) st[i] = (VkPipelineExecutableStatisticKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
         if (stats(P.device, &xi, &ns, st) != VK_SUCCESS) continue;
         char line[2048];
-        int o = snprintf(line, sizeof line, "PIPESTATS %s %016llx sg%u:", ep[e].name, (unsigned long long)h, ep[e].subgroupSize);
+        int o = snprintf(line, sizeof line, "PIPESTATS %s %016llx id %016llx sg%u:", ep[e].name, (unsigned long long)h,
+                         (unsigned long long)pipestats_id(mine), ep[e].subgroupSize);
         for (uint32_t i = 0; i < ns && o < (int)sizeof line - 80; i++) {
             const VkPipelineExecutableStatisticKHR *s = &st[i];
             if (s->format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR) o += snprintf(line + o, sizeof line - (size_t)o, " [%s]=%u", s->name, s->value.b32);
@@ -1098,6 +1252,26 @@ static void pipestats_log(VkPipeline pipe, const GfxShader *const *sh, const VkS
             else o += snprintf(line + o, sizeof line - (size_t)o, " [%s]=%.2f", s->name, s->value.f64);
         }
         rt_log("%s", line);
+        for (uint32_t i = 0; i < ns; i++) {   // a new largest local memory per thread: what the driver holds now
+            static uint32_t lm_max;
+            uint32_t lm = (uint32_t)(st[i].value.u64 & 0xffffffffu);
+            if (strcmp(st[i].name, "Local Memory Size") || lm <= lm_max) continue;
+            lm_max = lm;
+            char when[96];
+            snprintf(when, sizeof when, "after a pipeline with %u B local memory per thread", lm);
+            vk_mem_footprint_log(when);
+        }
+        const char *dd = cfg_get("REKARINA_PIPESTATS_DUMP");   // <dir>: the SPIR-V of stages over 1 KiB of local memory
+        for (uint32_t i = 0; dd && *dd && mine && i < ns; i++) {
+            if (strcmp(st[i].name, "Local Memory Size") || (st[i].value.u64 & 0xffffffffu) <= 1024) continue;
+            uint64_t w = 0;
+            const void *code = gfx_shader_spirv(mine, &w);
+            char path[600];
+            snprintf(path, sizeof path, "%s/%016llx.spv", dd, (unsigned long long)h);
+            FILE *f = code && w ? fopen(path, "wb") : NULL;
+            if (f) fwrite(code, 4, (size_t)w, f), fclose(f);
+            rt_log("PIPESTATS dump: %s %s", path, f ? "written" : "not written");
+        }
     }
 }
 
@@ -1696,15 +1870,16 @@ static VkPipeline create_graphics(const VkPipeState *s, const GKey *k, const Lay
                                        .pDynamicState = &dy, .layout = l->layout};
     if (k->fbl & 1) pi.flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     if (k->fbl & 2) pi.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
-    if (pipestats_on()) pi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
+    const GfxShader *stats_sh[2] = {s->vs, s->fs};
+    const int stats = pipestats_want(stats_sh, 2);
+    if (stats) pi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
     uint64_t p0 = perf_begin();
     VkResult r = vk_create_graphics(P.device, cache_take(), &pi, &pipe);
     cache_give();
     perf_end(PERF_PIPE, p0);   // counts on the render thread only, so background builds stay out of it
-    if (r == VK_SUCCESS && pipestats_on()) {
-        const GfxShader *ps[2] = {s->vs, s->fs};
+    if (r == VK_SUCCESS && stats) {
         VkShaderStageFlags pst[2] = {VK_SHADER_STAGE_VERTEX_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
-        pipestats_log(pipe, ps, pst, 2);
+        pipestats_log(pipe, stats_sh, pst, 2);
     }
     if (r != VK_SUCCESS) {
         rt_log("vk_pipeline: vkCreateGraphicsPipelines failed (%d)", (int)r);
@@ -2111,6 +2286,26 @@ static void libs_destroy(void) {
     }
 }
 
+// Whether a pipeline of a pass with a target in the feedback layout (GKey.fbl: created with the attachment feedback loop
+// flags) may be fast-linked from stage libraries made without those flags, the flags on the link alone. GPL says nothing
+// of the two flags in a library, so such pipelines had no stand-in: a draw with one was skipped until its optimised
+// build was done, and a one-shot draw (vk_exec_draw.c prepare_draw) waited for that build. On AMD's cards every pass
+// with a target the scene reads back is in the feedback layout (vk_texture.c), so in a fight on an RX 7600 XT (2.0.9,
+// 2026-12-03) the first hit's eight one-shot draws each waited about 2 s for a build queued behind other misses, a
+// 16 s frame. AMD's own driver (its LLPC branch, the open xgl source: vk_device.cpp only asserts the flags' values, no
+// other code reads them) builds the same code with the flags as without, so there the link carries them and the
+// libraries are the ones every other pipeline uses. REKARINA_GPL_FBL=1 / 0 forces it on / off elsewhere (a test).
+static int fbl_gpl(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_GPL_FBL");
+        on = e && *e ? strcmp(e, "0") != 0 : vk_caps.amd_prop && !vk_caps.amd_sc;
+        rt_log("vk_pipeline: gpl: pipelines with an attachment feedback loop %s (REKARINA_GPL_FBL%s)",
+               on ? "are fast-linked too, the loop's flags on the link" : "get no fast link", e && *e ? "" : " unset");
+    }
+    return on;
+}
+
 // The four library keys of pipeline s (key k).
 static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, FsKey *fk, FoKey *ok) {
     memset(v, 0, sizeof *v);
@@ -2139,7 +2334,7 @@ static void lib_keys(const VkPipeState *s, const GKey *k, ViKey *v, PrKey *pk, F
 static VkPipeline gpl_link(const VkPipeState *s, const GKey *k, const Layout *lc, int build, int *final) {
     Layout *l = (Layout *)lc;
     *final = 1;
-    if (!l->set1 || k->fbl) return VK_NULL_HANDLE;
+    if (!l->set1 || (k->fbl && !fbl_gpl())) return VK_NULL_HANDLE;
     uint64_t t0 = qpc();
     ViKey vk_;
     PrKey pk;
@@ -2162,6 +2357,8 @@ static VkPipeline gpl_link(const VkPipeState *s, const GKey *k, const Layout *lc
                                              .pLibraries = lib};
         VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li,
                                            .layout = l->layout};
+        if (k->fbl & 1) pi.flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;   // (fbl_gpl)
+        if (k->fbl & 2) pi.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
         if (build) plat_mutex_unlock(&P.lock);
         uint64_t t1 = qpc();
         if (vk_create_graphics(P.device, VK_NULL_HANDLE, &pi, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
@@ -2214,6 +2411,8 @@ static struct {
     uint32_t inflight;                 // queued or running, both queues
     int low_running;                   // pool workers running a job taken from the low queue
     PlatCond idle;           // with P.lock: no job queued or running
+    uint64_t taken, taken_slow;        // job_take: pipelines a waiting draw built itself; of them logged as slow
+    double taken_ms, taken_max;
 } A = {.idle = PLAT_COND_INIT};
 
 // ---- pipeline keys (pipeline-keys.bin next to the pipeline cache)
@@ -2592,7 +2791,7 @@ static void pipe_worker(void *arg) {
         VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
         plat_mutex_lock(&P.lock);
         if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
-        if (pipe && j->p->fast) P.g.swaps++;
+        if (pipe && j->p->fast) P.g.swaps++, fast_retire(j->p);
         j->p->building = 0;
         j->p->job = NULL;
         if (pipe) {
@@ -2718,6 +2917,7 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
         if (mode != 2) keys_note(s);
     }
     Pipe *p = pipe_add(k, sizeof *k, h, pipe, l, l ? &B : NULL, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_shader_inputs(s->vs, NULL));
+    if (p && !why) p->evictable = 1, p->info.used_sec = vk_pipe_sec;
     if (!j || !p) {
         free(j);
         return p;
@@ -2741,6 +2941,62 @@ static Pipe *pipe_miss(const VkPipeState *s, const GKey *k, uint64_t h, int mode
     return p;
 }
 
+// A draw that may wait long for its pipeline (a one-shot draw: vk_exec_draw.c prepare_draw, up to 30 s) and finds its
+// job not taken by a worker yet builds the pipeline here, at once: in the queue the job waited behind every other miss
+// of the frame and the optimised builds the workers were on (eight such waits of about 2 s each made a 16 s frame on an
+// RX 7600 XT, 2.0.9). The thread waits either way; here it waits for this build alone. The job leaves its queue and
+// counts as running (worker MAX_WORKERS, low 0: promote and job_lower leave it alone); the end is the worker's.
+// 1 when it built (or failed) the pipeline here. Caller holds P.lock, released while building.
+static int job_take(Pipe *p) {
+    Job *j = p->job;
+    if (!j || j->worker >= 0) return 0;
+    if (j->low) {
+        if (j->prev) j->prev->next = j->next;
+        else A.low = j->next;
+        if (j->next) j->next->prev = j->prev;
+        else A.low_tail = j->prev;
+    } else if (A.head == j) {
+        if (!(A.head = j->next)) A.tail = NULL;
+    } else {
+        Job *q = A.head;
+        while (q && q->next != j) q = q->next;
+        if (!q) return 0;
+        if (!(q->next = j->next)) A.tail = q;
+    }
+    j->next = j->prev = NULL;
+    j->low = 0, j->demanded = 1, j->worker = MAX_WORKERS;
+    double t0 = now_ms();
+    plat_mutex_unlock(&P.lock);
+    VkPipeline pipe = create_graphics(&j->s, &j->k, j->l, j->fs_off);
+    plat_mutex_lock(&P.lock);
+    double ms = now_ms() - t0;
+    if (pipe || !p->fast) p->info.pipeline = pipe;
+    if (pipe && p->fast) P.g.swaps++, fast_retire(p);
+    p->building = 0;
+    p->job = NULL;
+    if (pipe) {
+        P.stats.graphics++, P.stats.async_built++;
+        if (!j->prebuild) keys_note(&j->s);
+    } else {
+        P.stats.failures++;
+        rt_log("vk_pipeline: graphics pipeline not built: pipeline creation failed");
+    }
+    if (j->prebuild) {
+        if (pipe) K.built++;
+        else K.failed++;
+        K.promoted++;
+        if (!--K.left && !K.loading) prebuild_report();
+    }
+    if (!--A.inflight) plat_cond_broadcast(&A.idle);
+    plat_cond_broadcast(&done_cv);
+    A.taken++, A.taken_ms += ms;
+    if (ms > A.taken_max) A.taken_max = ms;
+    if (A.taken <= 8 || (ms > 200.0 && A.taken_slow++ < 16))
+        rt_log("vk_pipeline: a waiting draw built its pipeline itself in %.1f ms (its job was still queued)", ms);
+    free(j);
+    return 1;
+}
+
 // A job still in the draw queue goes to the head of the low queue: its pipeline has (or is about to have) a fast-linked
 // one, so the optimised build waits behind other draws' misses. Caller holds P.lock.
 static void job_lower(Job *j) {
@@ -2762,8 +3018,9 @@ static void job_lower(Job *j) {
 
 // A draw waits for pipeline s: its missing pre-rasterization and fragment shader libraries go to the head of the
 // worker queues (U), so they build in parallel on idle workers, and this thread sleeps until both are published or
-// end (now_ms) passes. A job no worker took within 1 ms (all busy) is built here. Caller holds P.lock.
-static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end) {
+// end (now_ms) passes. A job no worker took within 1 ms (all busy) is built here, unless steal is 0 (a scene draw's
+// short wait: it only waits for the workers). Caller holds P.lock.
+static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end, int steal) {
     ViKey vk_;
     PrKey pk;
     FsKey fk;
@@ -2800,19 +3057,96 @@ static void lib_wait(const VkPipeState *s, const GKey *k, Layout *l, double end)
             return;
         }
         Lib *q = b[0]->job ? b[0] : b[1]->job ? b[1] : NULL;
-        if (q && (now >= steal_at || !U.idle)) {
+        if (q && steal && (now >= steal_at || !U.idle)) {
             U.stolen++;
             lib_steal(q);   // releases P.lock while building
             continue;
         }
-        double until = q && steal_at < end ? steal_at : end;
+        double until = q && steal && steal_at < end ? steal_at : end;
         plat_cond_wait_ms(&done_cv, &P.lock, (uint32_t)(until - now) + 1);
     }
 }
 
+// ---- graphics pipelines let go while video memory is short
+// A 3 GB card's long session ended with 1.4 GiB outside our allocations (GTX 1060 3GB, 2.0.10-rc.12, 2026-12-04): the
+// graphics pipelines made in play (7,983 by then, about 170 KiB of video memory each) all stayed until shutdown, and
+// past its room every scene ran at 3-9 fps. While vk_texture.c finds video memory short it calls this every ten
+// seconds or so: a graphics pipeline no draw has used for REKARINA_PIPE_EVICT_SECS (default 120; 0 keeps them all) is
+// destroyed once the GPU is past every submission handed out so far, as fast_retire does, and its entry stays with
+// info.pipeline VK_NULL_HANDLE. The next draw that asks for it builds it again (pipe_rebuild): a link of its stage
+// libraries where GPL has them (the draw then waits for none), else a worker's build from the driver's cache, the draw
+// left out meanwhile as for any pipeline being built. The driver gives a destroyed pipeline's memory to the ones made
+// next (the pcm test, 2026-12-04), so the pipelines made after that stop adding to the total.
+// P.lock held: the draw that found p evicted has it built again (a job, as pipe_miss queues one, or here).
+static void pipe_rebuild(Pipe *p, const VkPipeState *s, const GKey *k, int async) {
+    uint32_t span = P.indep ? 1 : binding_span(s->vs);
+    p->evicted = 0, p->fast_tried = 0;
+    EV.rebuilt++;
+    Job *j = async && workers_start() ? calloc(1, sizeof *j) : NULL;
+    if (!j) {
+        VkPipeline pipe = p->lay ? create_graphics(s, k, p->lay, span - 1) : VK_NULL_HANDLE;
+        __atomic_store_n(&p->info.pipeline, pipe, __ATOMIC_RELEASE);
+        return;
+    }
+    *j = (Job){.l = p->lay, .fs_off = span - 1, .worker = -1, .s = *s, .k = *k};
+    j->p = p;
+    p->building = 1, p->job = j;
+    if (A.tail) A.tail->next = j;
+    else A.head = j;
+    A.tail = j;
+    A.inflight++;
+    plat_cond_signal(&work_cv);
+}
+
+uint32_t vk_pipeline_graphics_evict(void) {
+    static int secs = -2;
+    if (secs == -2) {
+        const char *e = cfg_get("REKARINA_PIPE_EVICT_SECS");
+        secs = e && *e ? atoi(e) : 120;
+        if (secs < 0) secs = 0;
+    }
+    if (!secs || !ensure_init()) return 0;
+    // At most MAX_PASS a call (one in ten seconds or so): the driver destroys them in one go when the GPU is past them,
+    // and 4,096 at once held another thread's vkEndCommandBuffer for 30 ms (a frame of 47-62 ms, rc.29 on an RTX 5070).
+    enum { MAX_PASS = 256 };
+    Retired **rs = malloc(MAX_PASS * sizeof *rs);
+    if (!rs) return 0;
+    uint32_t now = __atomic_load_n(&vk_pipe_sec, __ATOMIC_RELAXED), n = 0;
+    plat_mutex_lock(&P.lock);
+    for (int i = 0; i < PIPE_BUCKETS && n < MAX_PASS; i++)
+        for (Pipe *p = pipes[i]; p && n < MAX_PASS; p = p->next) {
+            if (!p->evictable || p->evicted || p->building || p->fast || p->alt || !p->info.pipeline) continue;
+            if (now - __atomic_load_n(&p->info.used_sec, __ATOMIC_RELAXED) < (uint32_t)secs) continue;
+            Retired *r = malloc(sizeof *r);
+            if (!r) break;
+            r->pipe = p->info.pipeline, r->gen = __atomic_load_n(&retire_gen, __ATOMIC_RELAXED);
+            __atomic_store_n(&p->info.pipeline, VK_NULL_HANDLE, __ATOMIC_RELEASE);
+            p->evicted = 1;
+            rs[n++] = r;
+        }
+    EV.evicted += n, EV.passes++;
+    uint64_t all = EV.evicted, again = EV.rebuilt;
+    plat_mutex_unlock(&P.lock);
+    if (n) {
+        vk_defer_past_reserved(1);
+        for (uint32_t i = 0; i < n; i++) vk_defer_call(retire_done, rs[i]);
+        vk_defer_past_reserved(0);
+        rt_log("vk_pipeline: %u graphics pipelines no draw used for %d s let go: video memory is short (%llu so far, %llu "
+               "of them built again; REKARINA_PIPE_EVICT_SECS)", n, secs, (unsigned long long)all, (unsigned long long)again);
+    }
+    free(rs);
+    return n;
+}
+
+// The scene draws' wait (VK_PIPE_WAIT_LINK): what is left of this frame's budget, under P.lock.
+static struct { uint64_t frame, left_ns, waits, drawn, spent_ns; } DW;
+
 static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int async, int *pending, uint32_t wait_ms) {
     if (info) *info = NULL;
     if (pending) *pending = 0;
+    const int link_only = (wait_ms & VK_PIPE_WAIT_LINK) != 0;   // a scene draw: libraries and link, from the budget
+    const uint32_t budget_ms = wait_ms & ~VK_PIPE_WAIT_LINK;
+    if (link_only) wait_ms = 0;   // set below when the pipeline is being built and the frame has budget left
     if (!s->vs || !ensure_init()) return VK_NULL_HANDLE;
     GKey k;
     gkey_fill(s, &k);
@@ -2823,6 +3157,8 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
     double miss_t0 = 0;   // a miss in play goes into the ledger with this call's wait (prep.c)
     if (p) {
         if (!p->building) P.stats.hits++;
+        vk_pipe_mark(&p->info);
+        if (p->evicted && !p->building) pipe_rebuild(p, s, &k, async);
     } else {
         if (prep_in_play()) miss_t0 = now_ms();
         p = pipe_miss(s, &k, h, async, &queued);
@@ -2841,13 +3177,20 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
                : U.on ? "has its libraries built in parallel on the workers, ahead of other jobs"
                       : "builds its libraries itself (REKARINA_PIPE_WAIT=draw)");
     }
-    double end = wait_ms ? now_ms() + wait_ms : 0;
-    if (p && p->building && P.gpl && !p->info.pipeline && !p->fast_tried && p->lay) {
+    uint64_t dw0 = 0;
+    if (link_only && P.gpl && p && p->building && !p->info.pipeline && !p->fast_tried && p->lay && U.on &&
+        (!k.fbl || fbl_gpl())) {
+        uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+        if (f != DW.frame) DW.frame = f, DW.left_ns = (uint64_t)budget_ms * 1000000;
+        if (DW.left_ns) wait_ms = (uint32_t)((DW.left_ns + 999999) / 1000000), dw0 = plat_now_ns(), DW.waits++;
+    }
+    double end = wait_ms && p && p->building ? now_ms() + wait_ms : 0;   // the clock only for a pipeline being built
+    if (p && p->building && P.gpl && !p->info.pipeline && !p->fast_tried && p->lay && (!k.fbl || fbl_gpl())) {
         int final = 0, build = wait_ms != 0 && draw_build;
         uint64_t p0 = perf_begin(), t0 = qpc();
         if (build && U.on) {
             job_lower(p->job);   // its worker would only wait for the same libraries; it links them if this draw cannot
-            lib_wait(s, &k, (Layout *)p->lay, end);   // releases P.lock while waiting
+            lib_wait(s, &k, (Layout *)p->lay, end, !link_only);   // releases P.lock while waiting
             build = 0;                                // links here when both libraries exist (gpl_link build 0)
         } else if (build) {
             p->fast_tried = 1;   // the job, if a worker takes it meanwhile, goes straight to the optimised build
@@ -2870,9 +3213,24 @@ static VkPipeline graphics(const VkPipeState *s, const VkPipeInfo **info, int as
             vkDestroyPipeline(P.device, f, NULL);   // a worker published one while the lock was free
         }
     }
+    if (dw0) {   // the scene draw's wait: out of the frame's budget
+        uint64_t spent = plat_now_ns() - dw0;
+        DW.left_ns = spent < DW.left_ns ? DW.left_ns - spent : 0;
+        DW.spent_ns += spent;
+        if (p->info.pipeline) DW.drawn++;
+        if (DW.waits == 1 || DW.waits % 500 == 0)
+            rt_log("vk_pipeline: scene draws that waited for their pipeline being built: %llu, %llu of them drawn in their "
+                   "frame, %.1f ms in all (REKARINA_PIPE_DRAW_WAIT_MS %u a frame)", (unsigned long long)DW.waits,
+                   (unsigned long long)DW.drawn, DW.spent_ns / 1e6, budget_ms);
+        wait_ms = 0;   // never the optimised build
+    }
     if (p && p->building && !p->info.pipeline) {
         promote(p);
         uint64_t p0 = wait_ms ? perf_begin() : 0;   // the wait counts as the render thread's pipeline time
+        // a long wait (a one-shot draw, not the full-screen draws' 50 ms a frame) builds a job no worker has taken
+        static int take_on = -1;
+        if (take_on < 0) take_on = rt_knob("PIPE_WAIT_TAKE", "1");
+        if (wait_ms >= 1000 && take_on) job_take(p);
         double now;
         while (p->building && !p->info.pipeline && wait_ms && (now = now_ms()) < end)
             plat_cond_wait_ms(&done_cv, &P.lock, (uint32_t)(end - now) + 1);
@@ -2946,6 +3304,102 @@ static uint32_t *meshc_module(const uint32_t *code, uint64_t words, int *markers
     return c;
 }
 
+// REKARINA_GMEM_NOINLINE=<n> (0 off, the default): in a compute kernel, a function reading or writing global memory
+// through a pointer (the translation's helper that looks the address up in the pool table, GlobalToStorage) that is
+// called at least n times is marked DontInline, so the driver keeps one copy and calls it instead of copying its body
+// to every call. The game's light-grid kernel a8c46fdd1c615026 calls its helper 208 times: inlined, 212 KiB of machine
+// code at 128 registers on an RTX 5070, and 21 times slower on an RTX 3080 Ti than here (4.3 ms a frame, a player's
+// forest, 2026-12-04). Longshot marks its global memory helpers DontInline in compute programs for the same reason (an
+// inlined culling program took NVIDIA's compiler 41 s); in task and mesh stages it keeps them inlined, as here (a
+// call there once came back with the wrong load's result on an RTX 3070), so the mesh emulation's kernels are left out.
+// On the RTX 5070 the kernel kept as a function is 2.5 times slower (0.51 ms against 0.20, 131 KiB of code, 1.7 KiB of
+// local memory per thread; the forest spot, 2026-12-04), so this is a test for the cards where the inlined one is slow.
+// Returns a changed copy of the module (same size), or NULL when nothing is marked.
+static uint32_t *gmem_noinline_module(const uint32_t *code, uint64_t words) {
+    static int min_calls = -1;
+    if (min_calls < 0) {
+        const char *e = cfg_get("REKARINA_GMEM_NOINLINE");   // a number (rt_knob reads switches only)
+        min_calls = e && *e ? atoi(e) : 0;
+        if (min_calls < 0) min_calls = 0;
+        if (min_calls) rt_log("vk_pipeline: global memory helpers called %d or more times in a kernel stay functions (REKARINA_GMEM_NOINLINE)", min_calls);
+    }
+    if (!min_calls || words < 5 || code[0] != 0x07230203u) return NULL;
+    enum { MAXF = 64 };
+    uint32_t fid[MAXF], fat[MAXF], calls[MAXF], entry[8];
+    int ptr[MAXF], nf = 0, ne = 0, cur = -1;
+    for (uint64_t i = 5; i < words;) {
+        const uint32_t op = code[i] & 0xffff, wc = code[i] >> 16;
+        if (!wc || i + wc > words) return NULL;
+        if (op == 15 && wc >= 3 && ne < 8) entry[ne++] = code[i + 2];   // OpEntryPoint
+        else if (op == 54 && wc == 5) {   // OpFunction
+            if (nf == MAXF) return NULL;
+            fid[nf] = code[i + 2], fat[nf] = (uint32_t)i, calls[nf] = 0, ptr[nf] = 0, cur = nf++;
+        } else if (op == 56) cur = -1;   // OpFunctionEnd
+        else if (op == 120 && cur >= 0) ptr[cur] = 1;   // OpConvertUToPtr: a load or store through a pointer
+        i += wc;
+    }
+    for (uint64_t i = 5; i < words;) {   // OpFunctionCall: count the callee's calls
+        const uint32_t op = code[i] & 0xffff, wc = code[i] >> 16;
+        if (op == 57 && wc >= 4)
+            for (int f = 0; f < nf; f++)
+                if (fid[f] == code[i + 3]) calls[f]++;
+        i += wc;
+    }
+    uint32_t *out = NULL;
+    for (int f = 0; f < nf; f++) {
+        int is_entry = 0;
+        for (int e = 0; e < ne; e++) is_entry |= entry[e] == fid[f];
+        if (is_entry || !ptr[f] || calls[f] < (uint32_t)min_calls) continue;
+        if (!out) {
+            out = malloc(words * 4);
+            if (!out) return NULL;
+            memcpy(out, code, words * 4);
+        }
+        out[fat[f] + 3] = (out[fat[f] + 3] & ~1u) | 2u;   // FunctionControl: Inline off, DontInline on
+    }
+    if (out) {
+        static int logged;
+        if (logged++ < 8) rt_log("vk_pipeline: a kernel's global memory helper stays a function (REKARINA_GMEM_NOINLINE)");
+    }
+    return out;
+}
+
+// REKARINA_CS_CONTRACT=1 (off by default, a test): a compute kernel's NoContraction decorations are left out, so the
+// driver may fuse a multiply and an add into one FMA. The translation marks every float operation precise (Ryujinx does
+// unless the host asks for reduced precision): 611 of them in the light-grid kernel a8c46fdd1c615026. That keeps a value
+// two programs compute the same way bit for bit equal (the plants' EQUAL depth test against another mesh program's
+// pass: the mesh emulation's kernels are left out); a kernel whose results only it computes loses nothing it needs.
+// Returns a smaller copy of the module, or NULL when it has none.
+static uint32_t *cs_contract_module(const uint32_t *code, uint64_t words, uint64_t *nw) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("CS_CONTRACT", "0");
+        if (on) rt_log("vk_pipeline: compute kernels may fuse multiply-adds (REKARINA_CS_CONTRACT: NoContraction left out)");
+    }
+    return on ? strip_nocontract(code, words, nw) : NULL;
+}
+
+// REKARINA_GMEM_CACHE=1 (off by default, a test): a kernel's global memory load helper keeps the last 4 KiB page's
+// table entry for each invocation (spv_gmem_cache.c): a call on the same page skips the table walk, with the same
+// result bit for bit. For the cards where the light-grid kernel a8c46fdd1c615026 and its 208 table walks run slow
+// (RTX 20 and 30). Returns a copy of the module with the new helper, or NULL when it has none.
+uint32_t *spv_gmem_cache(const uint32_t *code, uint64_t words, uint64_t *nw, int *helpers);
+static uint32_t *gmem_cache_module(const uint32_t *code, uint64_t words, uint64_t *nw) {
+    static int on = -1;
+    if (on < 0) {
+        on = rt_knob("GMEM_CACHE", "0");
+        if (on) rt_log("vk_pipeline: kernels' global memory loads keep the last page's table entry (REKARINA_GMEM_CACHE)");
+    }
+    if (!on) return NULL;
+    int helpers = 0;
+    uint32_t *out = spv_gmem_cache(code, words, nw, &helpers);
+    static int logged;
+    if (out && logged++ < 8)
+        rt_log("vk_pipeline: a kernel's global memory load helper caches its page (%d helper%s, %llu words; REKARINA_GMEM_CACHE)",
+               helpers, helpers == 1 ? "" : "s", (unsigned long long)*nw);
+    return out;
+}
+
 static VkPipeline compute_create_v(const GfxShader *cs, const Layout *l, int passthrough) {
     uint64_t words;
     const uint32_t *code = gfx_shader_spirv(cs, &words);
@@ -2965,9 +3419,15 @@ static VkPipeline compute_create_v(const GfxShader *cs, const Layout *l, int pas
         return VK_NULL_HANDLE;
     }
     if (net) code = net, words = nw;
+    uint32_t *gc = !emu && !net ? gmem_cache_module(code, words, &nw) : NULL;   // the load helper with a page cache
+    if (gc) code = gc, words = nw;
+    uint32_t *ni = !emu && !net ? gmem_noinline_module(code, words) : NULL;   // the same size
+    if (ni) code = ni;
+    uint32_t *fc = !emu && !net ? cs_contract_module(code, words, &nw) : NULL;
+    if (fc) code = fc, words = nw;
     VkShaderModule m = make_module(code, words);
     if (!m) {
-        free(patched), free(net);
+        free(patched), free(net), free(gc), free(ni), free(fc);
         return VK_NULL_HANDLE;
     }
     VkPipelineShaderStageRequiredSubgroupSizeCreateInfo rqc;
@@ -2993,7 +3453,8 @@ static VkPipeline compute_create_v(const GfxShader *cs, const Layout *l, int pas
             ci.stage.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
     }
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (pipestats_on()) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
+    const int stats = pipestats_want(&cs, 1);
+    if (stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
     {   // REKARINA_MESH_EMU_OPT=0 (a test, off by default): the mesh emulation's kernels without the driver's optimizer.
         // The game shades its plants with EQUAL against a depth pass drawn by another mesh shader; the two compute the
         // position with the same operations, which the translation keeps in order, so where the optimizer reorders them
@@ -3009,10 +3470,10 @@ static VkPipeline compute_create_v(const GfxShader *cs, const Layout *l, int pas
     }
     if (vk_create_compute(P.device, build_cache(), &ci, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
     build_cache_give();
-    { const GfxShader *ps[1] = {cs}; VkShaderStageFlags pst[1] = {VK_SHADER_STAGE_COMPUTE_BIT}; pipestats_log(pipe, ps, pst, 1); }
+    if (stats) { const GfxShader *ps[1] = {cs}; VkShaderStageFlags pst[1] = {VK_SHADER_STAGE_COMPUTE_BIT}; pipestats_log(pipe, ps, pst, 1); }
     vkDestroyShaderModule(P.device, m, NULL);
     // (the module's words are read above for the subgroup pin and the local size: freed only now, after them)
-    free(patched), free(net);
+    free(patched), free(net), free(gc), free(ni), free(fc);
     return pipe;
 }
 static VkPipeline compute_create(const GfxShader *cs, const Layout *l) { return compute_create_v(cs, l, 0); }
@@ -3217,12 +3678,14 @@ static VkPipeline stages_create(const VkPipeState *s, const GfxShader *const sh[
                                        .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &cb,
                                        .pDynamicState = &dy, .layout = l->layout};
     uint64_t p0 = perf_begin();
-    if (pipestats_on()) pi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
+    const int stats = pipestats_want(sh, 3);
+    if (stats) pi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;   // DEBUG-PIPESTATS
     if (mesh == 1 && mesh_noopt()) pi.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-    VkResult r = vk_create_graphics(P.device, cache_take(), &pi, &pipe);
-    cache_give();
+    int dropped = pipe_drop(sh, 3);   // DEBUG-PIPEDROP
+    VkResult r = dropped ? VK_ERROR_UNKNOWN : vk_create_graphics(P.device, cache_take(), &pi, &pipe);
+    if (!dropped) cache_give();
     perf_end(PERF_PIPE, p0);
-    if (r == VK_SUCCESS && pipestats_on()) {
+    if (r == VK_SUCCESS && stats) {
         VkShaderStageFlags pst[3];
         for (int i = 0; i < 3; i++) pst[i] = stage_bit(gst[mesh][i]);
         pipestats_log(pipe, sh, pst, 3);
@@ -3505,7 +3968,7 @@ static Lib *lib_need(int kind, const void *key, uint32_t size, Layout *l, const 
 // The entry step: the libraries a recorded mesh pipeline would be linked from, queued so the builders make them.
 // Caller holds P.lock.
 static void mesh_libs_ahead(const VkPipeState *t, const GfxShader *const sh[3], const GKey *k) {
-    if (k->dsb || k->fbl) return;
+    if (k->dsb || (k->fbl && !fbl_gpl())) return;
     Bindings B;
     PrmKey pm;
     FsKey fk;
@@ -3532,7 +3995,7 @@ static Pipe *mesh_fast(Pipe *p, const VkPipeState *t, const GfxShader *const sh[
     PrmKey pm;
     FsKey fk;
     FoKey ok;
-    Layout *l = k->dsb || k->fbl ? NULL : mesh_lib_keys(sh, k, &B, &pm, &fk, &ok);   // stages_create makes neither
+    Layout *l = k->dsb || (k->fbl && !fbl_gpl()) ? NULL : mesh_lib_keys(sh, k, &B, &pm, &fk, &ok);   // stages_create makes neither
     if (!l) {
         p->alt_final = 1, MG.finals++;
         return NULL;
@@ -3581,6 +4044,8 @@ static Pipe *mesh_fast(Pipe *p, const VkPipeState *t, const GfxShader *const sh[
     VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li,
                                        .layout = l->layout};
     if (mesh_noopt()) pi.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;   // a mesh pipeline's link of stage libraries
+    if (k->fbl & 1) pi.flags |= VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;   // (fbl_gpl)
+    if (k->fbl & 2) pi.flags |= VK_PIPELINE_CREATE_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
     double t1 = now_ms();
     if (vk_create_graphics(P.device, VK_NULL_HANDLE, &pi, &f) != VK_SUCCESS) f = VK_NULL_HANDLE;
     double ms = now_ms() - t1;
@@ -4274,7 +4739,11 @@ static void journal_mark(int slot, const GfxWarmEnt *e) {
 //   keeps the memory for what it allocates next); not building them is what gives the memory back.
 // One that was left out or dropped is built at its first dispatch, on the replay thread, from the driver's cache
 // (0.2 to 0.6 ms on average in the prebuild's own count, 0.16 ms for the one the tour met; the log names any over
-// 8 ms). REKARINA_CS_KEEP=all keeps every one as before, =used (and the default) the listed ones.
+// 8 ms). REKARINA_CS_KEEP=all keeps every one as before, =used the listed ones, =none none. Unset (auto) is used, and
+// none on a card with 4.5 GiB of its own video memory or less (cs_keep_none): a tester's GTX 1060 3GB built the 2,414
+// its list named at boot, 274 MiB of the driver's memory outside our allocations before the first scene, while play
+// at its lowest settings ran 400 to 500 MiB over its budget and the device was lost entering a village (2.0.10-rc.18).
+// A session dispatches a few hundred, and each is built at its first dispatch from the driver's cache.
 #define CS_USED_MIN 64
 static struct {
     uint8_t (*iid)[32];
@@ -4418,9 +4887,14 @@ static void cs_build_thread(void *arg) {
     if (ms > CS_WAIT_MS) CSA.late++, CSA.late_ms += ms;
     uint64_t skipped = CSA.skipped;
     plat_mutex_unlock(&P.lock);
-    if (ms > 8.0)
-        rt_log("vk_pipeline: a compute pipeline was built beside the replay in %.1f ms%s; %llu dispatches so far went "
-               "without their pipeline meanwhile", ms, pipe ? "" : " and failed", (unsigned long long)skipped);
+    if (ms > 8.0) {   // which shader (its key's first 8 bytes, as shader-cache names it) and its size: a cold driver cache
+                      // took 8 to 30 s over single ones on NVIDIA (2026-12-05)
+        const uint8_t *k = gfx_shader_key(j->cs);
+        rt_log("vk_pipeline: a compute pipeline was built beside the replay in %.1f ms%s (cs %02x%02x%02x%02x%02x%02x%02x%02x, "
+               "%llu words); %llu dispatches so far went without their pipeline meanwhile", ms, pipe ? "" : " and failed",
+               k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], (unsigned long long)gfx_shader_words(j->cs),
+               (unsigned long long)skipped);
+    }
     free(j);
 }
 
@@ -4883,6 +5357,14 @@ static void lb_state(const uint32_t pr_hist[16], const uint32_t fs_hist[4]) {
     LB.samples = (uint8_t)(1u << bf);
 }
 
+// REKARINA_CS_KEEP unset on a card of 4.5 GiB or less: none (the comment above CS_USED_MIN)
+double vk_mem_card_gib(void);   // vk_memory.c: the card's own video memory, 0 on an integrated GPU, -1 before the device
+static int cs_keep_none(const char *ck) {
+    if (ck && *ck && strcmp(ck, "auto")) return !strcmp(ck, "none");
+    double gib = vk_mem_card_gib();
+    return gib > 0 && gib <= 4.5;
+}
+
 // Boot: compute shaders of the warm list (recorded and prepared), then the first KEEP recorded graphics variants.
 static void lb_start(const uint32_t pr_hist[16], const uint32_t fs_hist[4]) {
     const char *e = cfg_value("REKARINA_LIB_PREBUILD"), *ke = cfg_get("REKARINA_LIB_PREBUILD_KEEP");
@@ -4902,17 +5384,22 @@ static void lb_start(const uint32_t pr_hist[16], const uint32_t fs_hist[4]) {
     cu_load();
     if (CU.n < CS_USED_MIN) used_only = 0;   // no list yet (the first session): every one, and the trim under pressure
     size_t n_all_cs = 0;
+    const int none = cs_keep_none(ck);
     for (size_t i = 0; LB.e && i < total; i++)
         if (all[i].stage == GFX_STAGE_CS) {
             n_all_cs++;
             // DEBUG-CSNONE: REKARINA_CS_KEEP=none prebuilds no compute pipeline: every one is built at its first dispatch,
             // the path of a shader variant never met ("a compute pipeline no prebuild made")
-            if (ck && !strcmp(ck, "none")) continue;
+            if (none) continue;
             if (!used_only || cu_has(all[i].iid)) LB.e[n++] = all[i];
         }
     plat_mutex_unlock(&P.lock);
     n_cs = n;
-    if (used_only)
+    if (none)
+        rt_log("vk_pipeline: no compute pipeline built at boot (%s): each of the %zu is built at its first dispatch",
+               ck && !strcmp(ck, "none") ? "REKARINA_CS_KEEP=none" : "a card of 4.5 GiB or less; REKARINA_CS_KEEP=used builds the used ones",
+               n_all_cs);
+    else if (used_only)
         rt_log("vk_pipeline: compute pipelines kept at boot: the %zu a dispatch has used of %zu (REKARINA_CS_KEEP=all keeps "
                "every one)", n_cs, n_all_cs);
     for (size_t i = 0; LB.e && i < total && (int32_t)(n - n_cs) < LB.keep_n; i++)
@@ -5123,7 +5610,7 @@ static size_t lb_list_load(const char *dir, const uint32_t *pr_hist, const uint3
     static const uint32_t no_pr[16], no_fs[4];
     lb_state(pr_hist ? pr_hist : no_pr, fs_hist ? fs_hist : no_fs);   // (the done list's key holds it)
     char path[PLAT_PATH_MAX * 2 + 32];
-    snprintf(path, sizeof path, "%s/shader-prepared.bin", dir);
+    gfx_shader_prepared_path(dir, path, sizeof path);
     uint64_t size = 0;
     uint8_t *f = plat_file_read(path, &size);
     size_t n = f && size >= 16 ? (size_t)(size - 16) / 36 : 0, m = 0;
@@ -5327,7 +5814,7 @@ int vk_pipeline_warm_shaders(void) {
     char dir[PLAT_PATH_MAX * 2];
     if (!cache_dir(dir, sizeof dir)) return 1;
     char prp[PLAT_PATH_MAX * 2 + 32];
-    snprintf(prp, sizeof prp, "%s/shader-prepared.bin", dir);
+    gfx_shader_prepared_path(dir, prp, sizeof prp);
     if (!plat_file_exists(prp)) {
         fprintf(stderr, "warm-shaders: no %s (tools/prepare_shaders.py writes it)\n", prp);
         return 1;
@@ -5572,7 +6059,7 @@ static void pw_builder(void *arg) {
             plat_mutex_lock(&P.lock);
             pw_time(1, t0);
             if (pipe || !j->p->fast) j->p->info.pipeline = pipe;   // a failed optimised build keeps the fast-linked one
-            if (pipe && j->p->fast) P.g.swaps++;
+            if (pipe && j->p->fast) P.g.swaps++, fast_retire(j->p);
             j->p->building = 0;
             j->p->job = NULL;
             if (pipe) {
@@ -6067,16 +6554,20 @@ void vk_pipeline_save(void) {
                    (unsigned long long)ch, (unsigned long long)ca, (unsigned long long)(fh - ch),
                    (unsigned long long)(fa - ca)), said_asked = fa;
     }
+    if (P.ready && A.taken)   // with the library or without (a one-shot draw waits on either)
+        rt_log("vk_pipeline: %llu waiting draws built their pipeline themselves, its job still queued (avg %.1f ms, "
+               "max %.1f ms; REKARINA_PIPE_WAIT_TAKE)", (unsigned long long)A.taken, A.taken_ms / A.taken, A.taken_max);
     if (P.ready && P.gpl) {
         rt_log("vk_pipeline: gpl: %llu fast links (%llu by workers; avg %.2f ms, max %.2f ms, %llu failed), %llu draws "
                "lookups found shader libraries missing (left to a worker), %llu optimised pipelines swapped in (%llu queued "
                "low after their fast link), %llu drawing-thread links over 5 ms; %llu waiting draws built their libraries "
-               "(avg %.2f ms, max %.2f ms); %llu fast links kept for good (REKARINA_GPL_KEEP_FAST)",
+               "(avg %.2f ms, max %.2f ms); %llu fast links kept for good (REKARINA_GPL_KEEP_FAST), %llu let go after "
+               "their swap (REKARINA_FAST_RETIRE)",
                (unsigned long long)P.g.links, (unsigned long long)P.g.wlinks, P.g.links ? P.g.link_ms / P.g.links : 0.0,
                P.g.link_max, (unsigned long long)P.g.link_fail, (unsigned long long)P.g.defer,
                (unsigned long long)P.g.swaps, (unsigned long long)P.g.requeued, (unsigned long long)P.g.slow,
                (unsigned long long)P.g.dlinks, P.g.dlinks ? P.g.dlink_ms / P.g.dlinks : 0.0, P.g.dlink_max,
-               (unsigned long long)P.g.kept_fast);
+               (unsigned long long)P.g.kept_fast, (unsigned long long)P.g.retired);
         if (U.waits || U.queued)
             rt_log("vk_pipeline: gpl: library jobs for waiting draws: %llu queued, %llu built by a worker, %llu by the "
                    "thread that needed them (no worker free), %llu waits ended at their limit",
@@ -6233,6 +6724,12 @@ void vk_pipeline_autosave(void) {
         rt_log("vk_pipeline: cannot start the autosave thread; the cache is saved at exit only");
 }
 
+void vk_pipeline_draw_wait_report(void) {
+    if (DW.waits)
+        rt_log("vk_pipeline: at exit: scene draws that waited for their pipeline being built: %llu, %llu of them drawn in "
+               "their frame, %.1f ms in all", (unsigned long long)DW.waits, (unsigned long long)DW.drawn, DW.spent_ns / 1e6);
+}
+
 void vk_pipeline_shutdown(void) {
     if (!P.ready) return;
     lb_stop();
@@ -6243,6 +6740,7 @@ void vk_pipeline_shutdown(void) {
     vk_pipeline_save();
     plat_mutex_lock(&P.lock);
     vkDeviceWaitIdle(P.device);
+    __atomic_add_fetch(&retire_gen, 1, __ATOMIC_RELEASE);   // fast_retire's pending deferrals: the device takes them
     for (int i = 0; i < PIPE_BUCKETS; i++) {
         for (Pipe *p = pipes[i], *n; p; p = n) {
             n = p->next;

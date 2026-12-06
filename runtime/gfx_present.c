@@ -33,6 +33,7 @@
 #include "vk_fg.h"
 #include "vk_dlssg.h"
 #include "vk_ngxsc.h"
+#include "vk_reflex.h"
 
 #define FRAMES 2
 #define MAX_IMAGES 16
@@ -467,10 +468,17 @@ static void flip_locked(void) {
     FT(FT_NOTE, 1, 0, 0);
     vk_queue_lock();
     vk_drv_urgent(1);
+    // NVIDIA Reflex (vk_reflex.c): the plain present carries its frame's number as its id, and the markers around it;
+    // AMD Anti-Lag 2: the present stage with that number (under the queue lock, which a swapchain made again holds too)
+    uint64_t rx_id = timed || vk_dlssg_active() || vk_fg_swapchain() || vk_ngxsc_on() ? 0 : vk_reflex_present_id(pt_id);
+    VkPresentIdKHR rx_pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &rx_id};
+    if (rx_id && vk_reflex_present_ids()) pi.pNext = &rx_pid;
+    vk_reflex_present_marker(rx_id, 0);
     VkResult r = vk_dlssg_active() ? vk_dlssg_present(vk_ctx()->gfx_queue, &pi)
                : vk_fg_swapchain() ? vk_fg_present(&pi)
                : vk_ngxsc_on()     ? vk_ngxsc_present(g_render_done[g_flip_idx], g_flip_idx)   // DLSS-G through NGX
                                    : vkQueuePresentKHR(vk_ctx()->gfx_queue, &pi);
+    vk_reflex_present_marker(rx_id, 1);
     vk_drv_urgent(-1);
     vk_queue_unlock();
     FT(FT_NOTE, 2, 0, 0);
@@ -558,10 +566,13 @@ static int create_swapchain_(void) {
         if (fmts[i].format == VK_FORMAT_R8G8B8A8_UNORM && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { sf = fmts[i]; found = 1; }
     uint32_t count = caps.minImageCount + 1;
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
-    if (count > 8) count = 8;
+    // AMD's frame generation swapchain refuses a real swapchain of more than 6 images
+    // (FFX_FRAME_INTERPOLATION_SWAP_CHAIN_MAX_BUFFER_COUNT), and frame generation would stay off for the run
+    if (count > (vk_fg_wanted() ? 6u : 8u)) count = vk_fg_wanted() ? 6 : 8;
 
     vk_queue_lock();
     vkDeviceWaitIdle(c->device);
+    vk_reflex_swapchain(VK_NULL_HANDLE);   // NVIDIA Reflex (vk_reflex.c) lets the old one go before any destroy
     VkSwapchainKHR old = g_sc;
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_surface, .minImageCount = count,
@@ -638,8 +649,10 @@ static int create_swapchain_(void) {
         int want_pt = c->has_present_timing;
         if (want_pt) ci.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
         // a window, not the display: full-screen exclusive disallowed where the driver has the choice
-        // (gfx_window_win.c gfx_window_swapchain_next)
-        ci.pNext = gfx_window_swapchain_next(c->has_fse);
+        // (gfx_window_win.c gfx_window_swapchain_next); NVIDIA Reflex's latency mode before it (vk_reflex.c)
+        VkSwapchainLatencyCreateInfoNV lat = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
+                                              .pNext = gfx_window_swapchain_next(c->has_fse), .latencyModeEnable = VK_TRUE};
+        ci.pNext = vk_reflex_on() ? &lat : lat.pNext;
         r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
         if (r != VK_SUCCESS && want_pt) {
             rt_log("gfx: swap chain with present timing refused (%d): without it", (int)r);
@@ -654,6 +667,7 @@ static int create_swapchain_(void) {
         }
         if (r == VK_SUCCESS && want_pt) pt_setup(c->device, g_sc);
         else pt_on = 0;
+        if (r == VK_SUCCESS && ci.pNext == &lat) vk_reflex_swapchain(g_sc);
     }
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
@@ -1175,8 +1189,11 @@ static int picture_into(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
             .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .srcOffsets = {{prect[0], prect[1], 0}, {prect[0] + cw, prect[1] + ch, 1}},
             .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstOffsets = {{to[0], to[1], 0}, {to[0] + to[2], to[1] + to[3], 1}}};
+        // REKARINA_UPSCALER=nearest: every pixel of the picture becomes a block of the window's, sharp at whole steps
+        // (720 on a 1440 window, 1080 on 2160); bilinear and FSR's fallback blend neighbours
+        VkFilter filter = strcmp(cfg_value("REKARINA_UPSCALER"), "nearest") ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         vkCmdBlitImage(cb, *psrc, general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, VK_FILTER_LINEAR);
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, filter);
         if (general)   // later submissions that write the source wait for the blit's read
             sync_barrier(cb, *psrc, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_TRANSFER_BIT, 0,
                          VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
@@ -1670,6 +1687,9 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
                         .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
+    VkLatencySubmissionPresentIdNV rx = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
+                                         .presentID = vk_reflex_submit_id()};   // NVIDIA Reflex (vk_reflex.c)
+    if (rx.presentID) si.pNext = &rx;
     vk_queue_lock();
     vk_drv_urgent(1);
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);
@@ -1753,7 +1773,7 @@ void gfx_window_release_vk(void) {
         if (vk_fg_swapchain()) vk_fg_release();   // AMD's contexts and swapchain (also one being made again)
         else if (vk_ngxsc_on()) vk_ngxsc_release();   // DLSS-G through NGX: its swapchain, images and presenter's objects
         else if (g_sc && vk_dlssg_active()) vk_dlssg_destroy_swapchain(c->device, g_sc);
-        else if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
+        else if (g_sc) vk_reflex_swapchain(VK_NULL_HANDLE), vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
@@ -1900,6 +1920,9 @@ void gfx_present_prep_frame(void) {
                         .pWaitSemaphoreInfos = &wait,
                         .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
+    VkLatencySubmissionPresentIdNV rx = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
+                                         .presentID = vk_reflex_submit_id()};   // NVIDIA Reflex (vk_reflex.c)
+    if (rx.presentID) si.pNext = &rx;
     vk_queue_lock();
     vk_drv_urgent(1);
     r = vkQueueSubmit2(c->gfx_queue, 1, &si, g_fence[slot]);

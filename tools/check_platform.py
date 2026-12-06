@@ -21,6 +21,7 @@ ALLOWED = {
     "vk_dlssg.c": "Streamline's totk_dlssg.dll under _WIN32; DLSS Frame Generation goes through NGX elsewhere",
     "vk_ffx.cpp": "amd_fidelityfx_loader_vk.dll (or amd_fidelityfx_vk.dll) under _WIN32; FSR is off elsewhere",
     "vk_fg.cpp": "windows.h under _WIN32 for the FidelityFX frame generation headers",
+    "vk_ffx_models.c": "loads and hooks AMD's amd_fidelityfx_upscaler_vk.dll under _WIN32 (FSR 4's Lite model); stubs elsewhere",
 }
 
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"](windows|winsock2|ws2tcpip|synchapi|memoryapi|processthreadsapi|'

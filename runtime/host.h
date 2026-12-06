@@ -26,6 +26,7 @@ void rt_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void rt_vlogf(const char *fmt, va_list ap);
 void rt_log_raw(const char *p, size_t n);
 const char *rt_log_path(void);                  // the log file, NULL when this run writes none
+int rt_log_user_folder(char *out, size_t n);    // the per-user logs folder used when the game folder's cannot be written
 enum { RT_TRACE_SVC = 1, RT_TRACE_HOSTCALL = 2, RT_TRACE_IPC = 4, RT_TRACE_FS = 8, RT_TRACE_GFX = 16, RT_TRACE_PERF = 32,
        RT_TRACE_SCHED = 64, RT_TRACE_AUDIO = 128, RT_TRACE_PRESENT = 256 };
 extern unsigned rt_trace;                       // from REKARINA_TRACE=svc,host,ipc,fs,gfx,perf,sched,audio,present (or all)
@@ -239,6 +240,8 @@ uint32_t vk_mem_cold_pools(uint64_t *lo, uint64_t *size, uint32_t max);
 void mem_heap_need(uint64_t a, uint64_t n);                // commits the heap's reserved regions over [a, a+n): before
                                                            // the kernel reads a guest buffer (a file write from it)
 void mem_heap_commit(uint64_t *committed, uint64_t *size); // the heap's committed bytes and its size
+int mem_guest_readable(uint64_t a, uint64_t n);            // [a, a+n) lies in committed heap or mapped alias memory
+                                                           // (no lock; the audio render thread asks)
 // GPU result watch (REKARINA_RESULT_WATCH=1, a diagnostic for running frames ahead of the GPU): the guest pages that hold a
 // result the GPU produces (counter reports, events) are made inaccessible when the replay records the command and
 // accessible again when the completion thread writes the value; the first access before that is logged with the
@@ -267,6 +270,9 @@ void mem_lazy_open(uint64_t addr, uint64_t n);
 void mem_result_guard(uint64_t addr, uint64_t n, uint64_t fence);
 void mem_result_set_wait(int (*wait)(uint64_t fence), int (*guest)(void));
 int kern_guest_thread(void);   // 1 on a guest thread (kernel.c)
+uint64_t kern_guest_tlr(void);   // the guest thread's TPIDRRO (the address the logs name it by), 0 on a host thread
+int kern_thread_describe(uint64_t tlr, char *buf, size_t n);   // what that guest thread does now, for a log line
+int kern_thread_waits_for(uint64_t tlr, uint64_t owner);   // 1: it waits for that thread (its mutex, or a word it signals)
 void mem_result_release(uint64_t addr, uint64_t n);                // completion thread, before writing the value
 void mem_result_log(uint64_t frame);                               // the readers seen so far, every few seconds
                                                            // regions frozen now; freezes and thaws since the last call
@@ -373,6 +379,11 @@ void kern_event_signal(uint32_t writable);
 void kern_bind_system_event(Cpu *c, uint64_t ev, int autoclear);   // guest thread only
 void kern_signal_system_event(uint64_t ev);                // any thread
 int kern_svc(Cpu *c, uint32_t imm);                        // thread/sync SVCs; 1 if handled
+// A guest thread's wait on a host word (oot_fps.c's barrier wait): its virtual core given up as for a sleep, back
+// when *w differs from expect, at a plat_addr_wake_all(w) or after timeout_ns; counted as a sleep of ask_ns. 0 when the
+// system has no address wait.
+int kern_wait_word(uint32_t *w, uint32_t expect, uint64_t timeout_ns, uint64_t ask_ns);
+int kern_sleep_yields(void);   // short sleeps yield the processor (at most 12 usable logical processors)
 enum { KERN_PAUSE_KEY = 1, KERN_PAUSE_BG = 2 };              // the reasons of a pause (kernel.c kern_pause_set)
 int kern_pause_set(int bit, int on);                         // 1: paused now (some reason left)
 int kern_pause_toggle(int bit);
@@ -464,7 +475,17 @@ uint64_t frame_step_ticks(void);                           // game time since th
 // compares the windows that are wholly A or wholly B).
 int rt_ab(void);
 int rt_knob(const char *name, const char *def);
+// perf.c: a benchmark window (oot_warp.c's tour): the frames shown between begin and end, as the frame-time summary
+// counts them; perf_bench_result gives it once the present thread closed it (0 until then).
+typedef struct { double secs, mean_fps, low1_fps, low01_fps; uint64_t frames, over25, over50; } PerfBench;
+void perf_bench_begin(void);
+void perf_bench_end(void);
+int perf_bench_result(PerfBench *out);
 #define RT_KNOB_ON(mode) ((mode) == 2 ? rt_ab() : (mode))
+// perf.c: on a Ryzen X3D with two CCDs (platform.h plat_cpu_cache_cores) the calling thread keeps to the CCD with the
+// 3D V-Cache (REKARINA_CACHE_CORES, default 1). who: 0 a game thread, 1 the presenting thread, 2 a replay chunk thread
+// (placed only where that cache serves 16 or more processors). 1 when placed.
+int rt_cache_cores(int who);
 void frame_step_present(uint64_t display_ns, int interval); // nvnQueuePresentTexture: the frame's display time and
                                                            // present interval (60 Hz ticks)
 // ---- boot (boot.c, main.c)

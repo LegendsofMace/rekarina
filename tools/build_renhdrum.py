@@ -1,10 +1,13 @@
-"""Build renhdrum.dll, RenHDrum's controller haptics library, from its source with a pinned Rust.
+"""Build renhdrum.dll (on Windows) or renhdrum.so (on Linux), RenHDrum's controller haptics library, from its source
+with a pinned Rust. On Linux --toolchain is the Linux release's llvm/ folder: the library links against its sysroot, so
+it asks for no newer glibc than the game, and --out defaults to build/oot/renhdrum.so, where
+tools/make_rekarina_release.py takes it for the Linux setup's bin/.
 
-    python tools/build_renhdrum.py --src <RenHDrum 0.6.1 tree> [--opus <libopus 1.5.2 tree>] [--cache <folder>]
+    python tools/build_renhdrum.py --src <RenHDrum 0.7.1 tree> [--opus <libopus 1.5.2 tree>] [--cache <folder>]
                                    [--toolchain <llvm-mingw folder>] [--out <dll>]
     python tools/build_renhdrum.py --check <dll>
 
-RenHDrum (https://github.com/trzz1214/RenHDrum, tag v0.6.1, commit e14181082a656c6193f61244fed7ba8f3fe22e6b; Copyright
+RenHDrum (https://github.com/trzz1214/RenHDrum, tag v0.7.1, commit 3ac5751ad5e033efb13e1f30433df767f19f992f; Copyright
 (c) 2026 Three-Dola, MIT OR Apache-2.0) turns the game's vibration values into what a DualSense's voice coils, an Xbox
 pad's four motors or a Switch Pro Controller's HD rumble play. runtime/rumble_rh.c loads it from beside the game by its
 full path; without it every controller keeps today's rumble. Its source stays outside this repository: --src names a
@@ -41,20 +44,34 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TRIPLE = 'x86_64-pc-windows-gnullvm'
+# On Linux the same build makes renhdrum.so: the pinned Rust for x86_64-unknown-linux-gnu, linked by the Linux
+# release's clang against its llvm/sysroot (the Steam Runtime SDK files the game itself links against, so the library
+# asks for no newer glibc than the game does). --toolchain names that llvm/ folder (bin/clang, sysroot/).
+LINUX = sys.platform.startswith('linux')
+TRIPLE = 'x86_64-unknown-linux-gnu' if LINUX else 'x86_64-pc-windows-gnullvm'
 RUST = '1.99.1'
 DIST = 'https://static.rust-lang.org/dist/'
 CRATES = 'https://static.crates.io/crates/'
-RUST_PARTS = {   # name: SHA-256 (the .sha256 files beside them on static.rust-lang.org)
-    f'rustc-{RUST}-{TRIPLE}': '00eb55f0c1fd330a0f7b82d288b32648b867bd523e55039d69c5914804dd7ad5',
-    f'cargo-{RUST}-{TRIPLE}': '44753601667a1b201c9e2e4233d8311e2e7d3321273d6041a07e3d4e7966025b',
-    f'rust-std-{RUST}-{TRIPLE}': '8ddc26705e13c46530c898524b0d2657b7d416a25e8d9ffe369a97b23a619bf6',
+RUST_PARTS_BY_TRIPLE = {   # name: SHA-256 (the .sha256 files beside them on static.rust-lang.org)
+    'x86_64-pc-windows-gnullvm': {
+        f'rustc-{RUST}-x86_64-pc-windows-gnullvm': '00eb55f0c1fd330a0f7b82d288b32648b867bd523e55039d69c5914804dd7ad5',
+        f'cargo-{RUST}-x86_64-pc-windows-gnullvm': '44753601667a1b201c9e2e4233d8311e2e7d3321273d6041a07e3d4e7966025b',
+        f'rust-std-{RUST}-x86_64-pc-windows-gnullvm': '8ddc26705e13c46530c898524b0d2657b7d416a25e8d9ffe369a97b23a619bf6',
+    },
+    'x86_64-unknown-linux-gnu': {
+        f'rustc-{RUST}-x86_64-unknown-linux-gnu': '2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f',
+        f'cargo-{RUST}-x86_64-unknown-linux-gnu': '53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a',
+        f'rust-std-{RUST}-x86_64-unknown-linux-gnu': '109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958',
+    },
 }
-RENHDRUM = '0.6.1'
+RUST_PARTS = RUST_PARTS_BY_TRIPLE[TRIPLE]
+LIB_NAME = 'renhdrum.so' if LINUX else 'renhdrum.dll'
+RENHDRUM = '0.7.1'
 # SHA-256 over "<path>\0<sha256 of the file with CRLF read as LF>\n" for Cargo.toml, Cargo.lock, build.rs,
 # include/renhdrum.h and every file under src/, sorted by path (source_tree)
-SOURCE_TREE = '0e069bc5b5c6e843ebebfecf20140d2309265740eceee79a2715575851964391'
-# The C ABI runtime/rumble_rh.c binds (RENHDRUM_VERSION 0x000500; 0.6.1, 0x000601, keeps every one of these)
+SOURCE_TREE = '82cda06f731abcda034d85fdf31d27bf986cdeab7a2a5f1f45e7e2b72d125e52'
+# The C ABI runtime/rumble_rh.c binds (RENHDRUM_VERSION 0x000500; 0.6.1, 0x000601, and 0.7.1, 0x000701, keep every one
+# of these)
 EXPORTS = tuple('renhdrum_' + n for n in (
     'version', 'set_nx2_mode', 'dualsense_dsp_create', 'dualsense_dsp_destroy', 'dualsense_dsp_set_half_target',
     'dualsense_dsp_fill_f32', 'dualsense_dsp_build_bt_report', 'dualsense_dsp_set_speaker',
@@ -120,9 +137,9 @@ def safe_extract(archive, into, mode):
 
 
 def toolchain(cache):
-    """The pinned Rust, unpacked once into cache/rust-<version> (each part's components merged as its install.sh
-    would lay them out): its bin/ folder"""
-    prefix = cache / f'rust-{RUST}'
+    """The pinned Rust, unpacked once into cache/rust-<version>-<triple> (each part's components merged as its
+    install.sh would lay them out): its bin/ folder"""
+    prefix = cache / f'rust-{RUST}-{TRIPLE}'
     done = prefix / '.complete'
     key = ''.join(RUST_PARTS[n] for n in sorted(RUST_PARTS))
     if done.is_file() and done.read_text(encoding='utf-8') == key:
@@ -226,9 +243,66 @@ def pe_facts(data):
     return machine, imports, exports
 
 
+def elf_facts(data):
+    """(machine, DT_NEEDED names, exported names, newest GLIBC_ version asked for) of an ELF64 shared library;
+    ValueError when it is not one"""
+    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1:
+        raise ValueError('not a little-endian ELF64 image')
+    machine = struct.unpack_from('<H', data, 18)[0]
+    shoff, = struct.unpack_from('<Q', data, 40)
+    shentsize, shnum = struct.unpack_from('<HH', data, 58)
+    secs = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+
+    def strz(sec, off):
+        o = sec[4] + off
+        return data[o:data.index(b'\0', o)].decode('ascii', 'replace')
+    exports, needed, glibc = [], [], (0, 0)
+    for s in secs:
+        if s[1] == 11:   # SHT_DYNSYM: the defined, global or weak, non-local symbols are the exports
+            strtab = secs[s[6]]
+            for i in range(1, s[5] // 24):
+                name, info, _other, shndx = struct.unpack_from('<IBBH', data, s[4] + i * 24)
+                if shndx != 0 and info >> 4 in (1, 2) and (info & 15) in (1, 2):
+                    exports.append(strz(strtab, name))
+        elif s[1] == 6:   # SHT_DYNAMIC
+            strtab = secs[s[6]]
+            for i in range(s[5] // 16):
+                tag, val = struct.unpack_from('<qQ', data, s[4] + i * 16)
+                if tag == 1:
+                    needed.append(strz(strtab, val))
+        elif s[1] == 0x6ffffffe:   # SHT_GNU_verneed: the symbol versions asked of each library
+            strtab, o = secs[s[6]], s[4]
+            for _ in range(s[7]):
+                _ver, cnt, _file, aux, nxt = struct.unpack_from('<HHIII', data, o)
+                a = o + aux
+                for _ in range(cnt):
+                    _h, _f, _o, vname, anext = struct.unpack_from('<IHHII', data, a)
+                    m = re.fullmatch(r'GLIBC_(\d+)\.(\d+)(?:\.\d+)?', strz(strtab, vname))
+                    if m:
+                        glibc = max(glibc, (int(m.group(1)), int(m.group(2))))
+                    a += anext
+                o += nxt
+    return machine, needed, exports, glibc
+
+
+# glibc's own libraries and GCC's unwinder, on every Linux the game runs on
+SYSTEM_SO = re.compile(r'^(libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-x86-64\.so\.2|libpthread\.so\.0|libdl\.so\.2|'
+                       r'librt\.so\.1|libutil\.so\.1)$')
+
+
 def problems(path):
+    data = Path(path).read_bytes()
+    if data[:4] == b'\x7fELF':
+        try:
+            machine, needed, exports, glibc = elf_facts(data)
+        except (ValueError, struct.error, IndexError) as e:
+            return [f'not a usable ELF library ({e})'], []
+        out = [] if machine == 62 else [f'machine {machine}, not x86-64']
+        out += [f'no export {n}' for n in EXPORTS if n not in exports]
+        out += [f'needs {n}, which is not part of the system' for n in needed if not SYSTEM_SO.match(n)]
+        return out, needed + ([f'GLIBC {glibc[0]}.{glibc[1]}'] if glibc != (0, 0) else [])
     try:
-        machine, imports, exports = pe_facts(Path(path).read_bytes())
+        machine, imports, exports = pe_facts(data)
     except (ValueError, struct.error, IndexError) as e:
         return [f'not a usable PE image ({e})'], []
     out = [] if machine == 0x8664 else [f'machine {machine:#x}, not x86-64']
@@ -253,11 +327,16 @@ def build(a):
         stop(f'{src} is not the pinned RenHDrum {RENHDRUM} source (tree {tree}); --any-source builds it anyway')
     opus = (a.opus or src / 'vendor' / 'opus').resolve()
     llvm = a.toolchain.resolve() / 'bin'
-    clang, ar = llvm / 'x86_64-w64-mingw32-clang.exe', llvm / 'llvm-ar.exe'
-    if not clang.is_file() or not ar.is_file():
-        stop(f'{llvm} has no x86_64-w64-mingw32-clang.exe and llvm-ar.exe: --toolchain names an llvm-mingw folder')
+    if LINUX:
+        clang, ar, sysroot = llvm / 'clang', llvm / 'llvm-ar', a.toolchain.resolve() / 'sysroot'
+        if not clang.is_file() or not ar.is_file() or not sysroot.is_dir():
+            stop(f'{a.toolchain} has no bin/clang, bin/llvm-ar and sysroot/: --toolchain names the Linux release\'s llvm/')
+    else:
+        clang, ar = llvm / 'x86_64-w64-mingw32-clang.exe', llvm / 'llvm-ar.exe'
+        if not clang.is_file() or not ar.is_file():
+            stop(f'{llvm} has no x86_64-w64-mingw32-clang.exe and llvm-ar.exe: --toolchain names an llvm-mingw folder')
     cache = (a.cache or ROOT / 'build' / 'renhdrum-cache').resolve()
-    out = (a.out or ROOT / 'build' / 'oot' / 'renhdrum.dll').resolve()
+    out = (a.out or ROOT / 'build' / 'oot' / LIB_NAME).resolve()
     rust = toolchain(cache)
     work = cache / 'work'   # one fixed folder, emptied first: the same source gives the same bytes
     shutil.rmtree(work, ignore_errors=True)
@@ -277,23 +356,31 @@ def build(a):
            if k.upper() not in ('RUSTUP_TOOLCHAIN', 'CARGO_BUILD_TARGET', 'CARGO_ENCODED_RUSTFLAGS', 'RUSTFLAGS', 'CC',
                                 'AR', 'CFLAGS', 'TARGET_CC', 'TARGET_AR', 'TARGET_CFLAGS', 'CRATE_CC_NO_DEFAULTS',
                                 'CARGO_HOME', 'CARGO_TARGET_DIR')}
+    exe = '' if LINUX else '.exe'
+    if LINUX:   # clang as the linker, against the release's sysroot, with lld; no build id or path of this machine
+        target = ['--target=x86_64-linux-gnu', f'--sysroot={sysroot}']
+        rustflags = (f'--remap-path-prefix={crate}=renhdrum ' + ' '.join(f'-C link-arg={x}' for x in target) +
+                     ' -C link-arg=-fuse-ld=lld -C link-arg=-Wl,--build-id=none')
+        cflags = ' '.join(target) + f' -fPIC -ffile-prefix-map={work}=renhdrum'
+    else:
+        rustflags = f'--remap-path-prefix={crate}=renhdrum -C target-feature=+crt-static -C link-arg=-Wl,--no-insert-timestamp'
+        cflags = f'-ffile-prefix-map={work}=renhdrum'
     env.update({
         'PATH': os.pathsep.join([str(rust), str(llvm), env.get('PATH', '')]),   # this process's children only
-        'RUSTC': str(rust / 'rustc.exe'),
+        'RUSTC': str(rust / ('rustc' + exe)),
         'CARGO_HOME': str(home),
         'CARGO_TARGET_DIR': str(work / 'target'),
         f'CARGO_TARGET_{under.upper()}_LINKER': str(clang),
-        'RUSTFLAGS': f'--remap-path-prefix={crate}=renhdrum -C target-feature=+crt-static '
-                     '-C link-arg=-Wl,--no-insert-timestamp',
+        'RUSTFLAGS': rustflags,
         f'CC_{under}': str(clang),
         f'AR_{under}': str(ar),
-        f'CFLAGS_{under}': f'-ffile-prefix-map={work}=renhdrum',
+        f'CFLAGS_{under}': cflags,
     })
-    cmd = [str(rust / 'cargo.exe'), 'build', '--release', '--locked', '--offline', '--lib', '--target', TRIPLE]
+    cmd = [str(rust / ('cargo' + exe)), 'build', '--release', '--locked', '--offline', '--lib', '--target', TRIPLE]
     say(f'cargo {" ".join(cmd[1:])} (Rust {RUST}, {clang})')
     if subprocess.run(cmd, cwd=crate, env=env).returncode:
         stop('cargo build failed')
-    built = work / 'target' / TRIPLE / 'release' / 'renhdrum.dll'
+    built = work / 'target' / TRIPLE / 'release' / ('librenhdrum.so' if LINUX else 'renhdrum.dll')
     if not built.is_file():
         stop(f'cargo made no {built}')
     bad, _ = problems(built)
@@ -333,8 +420,8 @@ def main():
         return check(a.check)
     if not a.src or not a.toolchain:
         ap.error('--src and --toolchain are needed to build')
-    if os.name != 'nt':
-        stop('builds the Windows library on Windows only')
+    if os.name != 'nt' and not LINUX:
+        stop('builds the Windows library on Windows and the Linux one on Linux only')
     return build(a)
 
 

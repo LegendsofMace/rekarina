@@ -26,5 +26,10 @@ bool ach_toast_waiting(void);   // an unlock waits for its toast or one shows: t
 // The game's faces into the font atlas (menu.cpp fonts_up, before the atlas is built); nothing for a CJK menu, whose
 // own fonts stay.
 void ach_page_fonts(ImFontAtlas *fa, float scale, const char *menu_lang);
-bool ach_page_fonts_stale(void);   // the faces were read after the atlas was made: make it again at the next opening
+// The faces, or the foes' words, were read after the atlas was made: make it again (behind a loading screen, or at the
+// next opening).
+bool ach_page_fonts_stale(void);
+// The foes' words (Japanese, Korean or Chinese) for the glyphs of the game language's system font (menu.cpp fonts_up,
+// once per atlas): the atlas is marked made with them or without.
+const char *ach_page_foe_words(void);
 void ach_page_vk_release(void);    // the textures go before the device does (menu.cpp menu_vk_release)

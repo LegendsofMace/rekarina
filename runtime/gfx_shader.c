@@ -929,8 +929,51 @@ enum { FROM_LOOSE, FROM_PACK, FROM_STORE };
 
 // A shader of res and spv (malloc'd, NUL after the last byte; taken over and freed on failure); NULL if either is
 // missing or malformed. iid: the input id, NULL when the caller sets it.
+// NVN2 fragment programs that ask for early depth and stencil tests (nvn_ctl.h nvn2_ctl_early_tests: control +0x5b, 746
+// of the 22,356 fragment programs of a 42,851-shader corpus, none of which writes depth). The runtime asked the
+// translator for the tests on NVN only (build_request's "early_fragment_tests"), so the cache holds these programs
+// without them, under keys that stay: the mode goes into the module as it is loaded (spirv_early_tests), the way
+// vk_hdr_shader_swap changes the in-memory copy, and the cache keeps its own. No program is translated again; the
+// driver builds the pipelines of these modules anew, at the boot prewarm for those pipeline-keys.bin names. A program
+// loaded by input id alone takes its answer from early-tests.bin (input_early_tests).
+// Without the tests a fragment program that stores to memory stores for the fragments the depth test then rejects. The
+// game's camera fade draws the hero into an 80x45 target (80x44 at 1440 lines) and then each object that may hide him,
+// whose fragments on the hero's pixels that pass the depth test it counts with atomics: a fence behind the hero counted
+// 32 of his 172 pixels at 1080 lines, the game faded it and drew it after the fog and the warp's light, sharp over the
+// glow. Longshot found the same (its issue 1463).
+#define EARLY_UNKNOWN (-1)   // shader_of's early: the caller has no control section, the stored inputs say
+static int input_early_tests(const uint8_t iid[32]);   // below, beside in_load
+static int early_of(int stage, const uint8_t *control, const uint8_t *code, uint64_t length);   // below, beside in_load
+
+// Writes OpExecutionMode <fragment entry point> EarlyFragmentTests after the module's entry points and modes, unless it
+// is there. 0 when the module was left as it was.
+static int spirv_early_tests(uint32_t **spirv, uint64_t *words) {
+    enum { OP_ENTRY_POINT = 15, OP_EXECUTION_MODE = 16, OP_EXECUTION_MODE_ID = 331, MODEL_FRAGMENT = 4, MODE_EARLY = 9 };
+    const uint32_t *w = *spirv;
+    uint64_t n = *words, i = 5, at = 0;
+    uint32_t fn = 0;
+    while (i < n) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > n) return 0;
+        if (op == OP_ENTRY_POINT && len >= 3 && w[i + 1] == MODEL_FRAGMENT) fn = w[i + 2];
+        if (op == OP_EXECUTION_MODE && len >= 3 && w[i + 1] == fn && w[i + 2] == MODE_EARLY) return 0;
+        if (op == OP_ENTRY_POINT || op == OP_EXECUTION_MODE || op == OP_EXECUTION_MODE_ID) at = i + len;
+        else if (at) break;   // past the entry points and their modes
+        i += len;
+    }
+    if (!fn || !at) return 0;
+    uint32_t *o = malloc((n + 3) * 4);
+    if (!o) return 0;
+    memcpy(o, w, at * 4);
+    o[at] = 3u << 16 | OP_EXECUTION_MODE, o[at + 1] = fn, o[at + 2] = MODE_EARLY;
+    memcpy(o + at + 3, w + at, (n - at) * 4);
+    free(*spirv);
+    *spirv = o, *words = n + 3;
+    return 1;
+}
+
 static GfxShader *shader_of(const uint8_t key[32], const uint8_t *iid, uint8_t *res, uint64_t res_size, uint8_t *spv,
-                            uint64_t spv_size) {
+                            uint64_t spv_size, int early) {
     static volatile int32_t n_bad;
     if (!res) return free(spv), NULL;
     if (!reflection_valid((const char *)res, res_size)) {
@@ -956,6 +999,11 @@ static GfxShader *shader_of(const uint8_t key[32], const uint8_t *iid, uint8_t *
     s->reflection = (char *)res;
     s->reflection_size = res_size;
     reflect(s);
+    if (s->stage == GFX_STAGE_FS && (early == EARLY_UNKNOWN ? iid && input_early_tests(iid) : early)) {
+        static volatile int32_t n_early;
+        if (spirv_early_tests(&s->spirv, &s->words) && plat_inc32(&n_early) == 1)
+            rt_log("gfx_shader: NVN2 fragment programs that ask for early depth and stencil tests get them in their module");
+    }
     if (s->stage == GFX_STAGE_FS) vk_hdr_shader_swap(&s->spirv, &s->words);   // the in-memory copy; the cache keeps its own
     ndc_twin_make(s);   // DEBUG-DEPTHNDC
     return s;
@@ -1054,8 +1102,55 @@ const GfxShader *gfx_shader_meshc_vs(const GfxShader *s) {
     return v;
 }
 
+// A translation that reads global memory through the memory pool table (a .res.json sbuf at cb_slot 255) made before
+// translator patch 0048 (one table lookup per wide load) lacks its "gmem_rev": 3 (tools/xlate/Program.cs; 2 was 0048
+// with patch 0049, made by test builds only). Every other shader translates byte for byte as the build before it did, so
+// the translator keeps its identity (tools/build_xlate.py SAME_AS) and the few that use the table, about one in twenty,
+// are taken for missing and translated again: still right as they were, but slower (OoT's foliage mesh shaders looked
+// the table up 496 times). What the translator has just written is not judged (fresh_read): when it binds the table
+// without the mark, the translator is one from before them, and cached translations stay as they are from then on.
+// The count is of lookups that found no usable copy anywhere (disk_load): a player's pack keeps the earlier copy after
+// the new one went into the store, and the store's copy is used then.
+#define GMEM_REV 3
+static __thread int fresh_read, stale_seen;
+static volatile int gmem_rev_off;
+static volatile int64_t n_gmem_stale;
+// -1: the shader does not bind the pool table; else its "gmem_rev" (0 without one)
+static int gmem_rev_of(const char *res) {
+    for (const char *p = res; (p = strstr(p, "\"cb_slot\"")); ) {
+        p += 9;
+        while (*p == ' ' || *p == ':') p++;
+        if (strtol(p, NULL, 10) != 255) continue;
+        const char *g = strstr(res, "\"gmem_rev\"");
+        if (!g) return 0;
+        g += 10;
+        while (*g == ' ' || *g == ':') g++;
+        return (int)strtol(g, NULL, 10);
+    }
+    return -1;
+}
+static int gmem_rev_stale(const char *res) {
+    if (__atomic_load_n(&gmem_rev_off, __ATOMIC_RELAXED)) return 0;
+    int rev = gmem_rev_of(res);
+    if (rev < 0 || rev >= GMEM_REV) return 0;
+    stale_seen = 1;
+    return 1;
+}
+static void gmem_rev_count(void) {   // a lookup that found only copies from before the patches: translated again
+    int64_t n = plat_inc64(&n_gmem_stale);
+    if (n <= 1 || !(n & (n - 1)))
+        rt_log("gfx_shader: %lld cached translations read the memory pool table the earlier way: translated again (the "
+               "faster table lookups of translator patch 0048)", (long long)n);
+}
+static void gmem_rev_fresh(const char *res) {   // a translation the translator has just written
+    int rev = gmem_rev_of(res);
+    if (rev < 0 || rev >= GMEM_REV || __atomic_exchange_n(&gmem_rev_off, 1, __ATOMIC_RELAXED)) return;
+    rt_log("gfx_shader: the translator does not mark its pool table lookups (\"gmem_rev\" %d, %d wanted): one from before "
+           "patch 0048; cached translations that use the table are kept as they are", rev, GMEM_REV);
+}
+
 // <key>.spv and <key>.res.json from the pack, the store or the loose files; NULL if either is missing or malformed.
-static GfxShader *disk_load_from(const uint8_t key[32], const uint8_t *iid, int from) {
+static GfxShader *disk_load_from(const uint8_t key[32], const uint8_t *iid, int from, int early) {
     uint64_t spv_size = 0, res_size = 0;
     uint8_t *res, *spv;
     if (from == FROM_PACK) {
@@ -1070,15 +1165,22 @@ static GfxShader *disk_load_from(const uint8_t key[32], const uint8_t *iid, int 
         res = loose_read(0, hex, ".res.json", &res_size);
         spv = res ? loose_read(0, hex, ".spv", &spv_size) : NULL;
     }
-    return shader_of(key, iid, res, res_size, spv, spv_size);
+#ifdef GAME_NS2
+    if (res && spv && fresh_read) gmem_rev_fresh((const char *)res);
+    else if (res && spv && gmem_rev_stale((const char *)res)) return free(res), free(spv), NULL;
+#endif
+    return shader_of(key, iid, res, res_size, spv, spv_size, early);
 }
 
 // The pack, then the store, then the loose files (a newer translation of a key an earlier place holds a bad copy of);
-// NULL when none has a valid pair (the caller translates again).
-static GfxShader *disk_load(const uint8_t key[32], const uint8_t *iid) {
-    GfxShader *s = pack_n ? disk_load_from(key, iid, FROM_PACK) : NULL;
-    if (!s && store_on) s = disk_load_from(key, iid, FROM_STORE);
-    return s ? s : disk_load_from(key, iid, FROM_LOOSE);
+// NULL when none has a valid pair (the caller translates again). early: as shader_of's.
+static GfxShader *disk_load(const uint8_t key[32], const uint8_t *iid, int early) {
+    stale_seen = 0;
+    GfxShader *s = pack_n ? disk_load_from(key, iid, FROM_PACK, early) : NULL;
+    if (!s && store_on) s = disk_load_from(key, iid, FROM_STORE, early);
+    if (!s) s = disk_load_from(key, iid, FROM_LOOSE, early);
+    if (!s && stale_seen) gmem_rev_count();
+    return s;
 }
 
 // ---- request building
@@ -2125,6 +2227,74 @@ static int strict_fmul_on(void) {
     }
     return on;
 }
+// Grass distance (REKARINA_GRASS_DISTANCE 1-4, read at start): how far the short grass blades reach, times the game's.
+// A compute program picks the blade patches around the hero within word 75 of its scene buffer c3 (22 m), and where it
+// does not run the game's GPU culling hands them out within the same word (30 m there); the task stage of the programs
+// that draw the blades then thins them by distance with words 46 and 47 of its c3, reciprocals giving a fade from 12 to
+// about 20 m. At n times the reach the radius is read n times as large and the fades n times as far (spv_scale.c, in
+// those modules only; the game's buffers stay as they are). The programs and words are the ones the Longshot project's
+// grass mod scales (game/mods/grass, GPL-3.0; read for behaviour). GRASS_KEYS holds our cache keys of those modules
+// (the first 8 bytes, in the order the logs and the cache's names print them): the two compute programs found with
+// DEBUG-LSKEY, and the eight task modules that read words 46 and 47 of c3 among the same 104 words: DEBUG-C3PROBE saw
+// one of them (25fd2f2a...) draw with the 1,792-byte scene buffer that holds the 22 m, and the others are variants of
+// it. A key the list misses keeps the game's reach.
+static const struct {
+    uint64_t key;
+    int radius;   // 1: the radius program (word 75), 0: a drawing program (the fades, words 46 and 47)
+} GRASS_KEYS[] = {
+    {0x12ab89547139afa6ull, 1},
+    {0x10604665df66859aull, 1},
+    {0x25fd2f2afe003428ull, 0},
+    {0x077659ef53a26902ull, 0},
+    {0x2001b13c78a831b7ull, 0},
+    {0x3160799841f1da28ull, 0},
+    {0x523ceace3b0240e3ull, 0},
+    {0x830b736cb818ba72ull, 0},
+    {0xe4c51ebd4d7399f3ull, 0},
+    {0xfd368cd488c7ea12ull, 0},
+};
+
+static int grass_reach(void) {
+    static int n = -1;
+    if (n < 0) {
+        const char *e = cfg_get("REKARINA_GRASS_DISTANCE");
+        n = e && *e ? atoi(e) : 1;
+        if (n < 1 || n > 4) n = 1;
+        if (n > 1) rt_log("gfx_shader: grass distance %dx (REKARINA_GRASS_DISTANCE)", n);
+    }
+    return n;
+}
+
+static void grass_scale(GfxShader *s) {
+    int n = grass_reach();
+    if (n <= 1) return;
+    uint64_t k = 0;
+    for (int i = 0; i < 8; i++) k = k << 8 | s->key[i];   // the key's first 8 bytes in the logs' order
+    for (size_t i = 0; i < sizeof GRASS_KEYS / sizeof *GRASS_KEYS; i++) {
+        if (GRASS_KEYS[i].key != k) continue;
+        GfxSpvWord radius[] = {{75, (float)n}}, fades[] = {{46, 1.0f / (float)n}, {47, 1.0f / (float)n}};
+        int got = GRASS_KEYS[i].radius ? gfx_spv_scale_words(&s->spirv, &s->words, 3, radius, 1)
+                                       : gfx_spv_scale_words(&s->spirv, &s->words, 3, fades, 2);
+        rt_log("gfx_shader: grass shader %016llx: %d reads of its %s scaled", (unsigned long long)k, got,
+               GRASS_KEYS[i].radius ? "radius" : "fades");
+        return;
+    }
+}
+
+// gfx_spv_private_shrink on every module (REKARINA_PRIVATE_SHRINK=0 turns it off). On an RTX 5070 the driver held
+// 435 MiB after the entry step with it against 650 without, and about 230 MiB less in play (the 4 GB tour's footprint
+// lines, 2026-12-04): one mesh shader's 4 KiB array set the driver's local memory to 4,128 bytes a thread, reserved for
+// every thread the GPU holds (48 SMs x 1,536 threads x the 2,960 bytes over the next shader's 1,168 is 208 MiB). A card
+// with fewer SMs saves proportionally less. Only the modules with such an array change, so only their pipelines are built
+// again by the driver once.
+static int private_shrink_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = cfg_get("REKARINA_PRIVATE_SHRINK");
+        on = e && *e ? atoi(e) != 0 : 1;
+    }
+    return on;
+}
 static void patch_strict_fmul(GfxShader *s) {
     enum { OP_EXT_INST_IMPORT = 11, OP_EXT_INST = 12, OP_MEMORY_MODEL = 14, OP_CONSTANT = 43, OP_FUNCTION = 54,
            OP_FMUL = 133, DEC_NO_CONTRACTION = 42, GLSL_FMA = 50 };
@@ -2232,6 +2402,14 @@ static void reflect(GfxShader *s) {
         no_pool = 0;
     }
     patch_nonuniform(s);
+    if (private_shrink_on()) {   // spv_private.c: the guest's local memory array cut to the words the shader reaches
+        uint32_t from[16], to[16];
+        int c = gfx_spv_private_shrink(&s->spirv, &s->words, from, to);
+        static volatile int32_t n_cut;
+        if (c && plat_inc32(&n_cut) <= 4)
+            rt_log("gfx_shader: a local memory array cut from %u to %u words (REKARINA_PRIVATE_SHRINK)", from[0], to[0]);
+    }
+    grass_scale(s);
 #ifdef GAME_NS2
     if ((s->stage == GFX_STAGE_MSC || s->stage == GFX_STAGE_TSC) && strict_fmul_on()) patch_strict_fmul(s);
 #endif
@@ -2895,8 +3073,11 @@ static char *ns2_request(char *o, const char *stage, const uint8_t *control) {
 #endif
 
 // out: the folder the translator writes <hex>.spv and <hex>.res.json into (the request's "out").
+// nvn2_early: an NVN2 fragment program that asks for early depth and stencil tests (nvn2_ctl_early_tests, which needs the
+// code and so is found by the caller).
 static size_t build_request(char *o0, const char *hex, const char *stage, const char *code_path, const uint8_t *c1,
-                            uint32_t c1_len, const GfxShaderAnswers *a, const uint8_t *control, const char *out) {
+                            uint32_t c1_len, const GfxShaderAnswers *a, const uint8_t *control, const char *out,
+                            int nvn2_early) {
     char *o = o0;
     o += sprintf(o, "{\"job\":{\"key\":\"");
     json_esc(&o, hex);
@@ -2939,8 +3120,13 @@ static size_t build_request(char *o0, const char *hex, const char *stage, const 
     }
     /* Control byte +0x718 of a fragment shader: early fragment tests (the NVN driver's early-Z-force, MacNativeGames
        ae8f4f4). Without it a shader that stores to memory is depth-tested late, and the G-buffer draws' EQUAL test
-       after the depth prepass fails along contour lines. Already part of the code hash (the whole control section). */
-    if (!strcmp(stage, "ps") && !nvn2_ctl(control) && (control[0x718] & 1)) o += sprintf(o, ",\"early_fragment_tests\":true");
+       after the depth prepass fails along contour lines. Already part of the code hash (the whole control section).
+       NVN2 keeps the flag at +0x5b (nvn2_early). Without it the fade-count passes (the hero drawn into an 80x45 target,
+       then each object that may hide the hero, counting with atomics its fragments on the hero's pixels that pass the
+       depth test) counted the fragments of a fence behind the hero too: at 1080 lines 32 of the hero's 172 pixels, so
+       the game faded that fence and drew it after the fog and the warp's light, sharp over the glow. */
+    if (!strcmp(stage, "ps") && (nvn2_ctl(control) ? nvn2_early : (control[0x718] & 1)))
+        o += sprintf(o, ",\"early_fragment_tests\":true");
 #ifdef GAME_NS2
     o = ns2_request(o, stage, control);
 #endif
@@ -3066,15 +3252,67 @@ static const GfxShader *get_one(const Req *r, int stage, const uint8_t *control,
     if (s) return plat_inc64(&n_hits), s;
     paths();
     if (!cache_dir[0]) return fail("no cache directory", NULL);
-    if (r->final && (s = disk_load(r->key, r->iid))) return plat_inc64(&n_hits), mem_insert(s);
+    if (r->final && (s = disk_load(r->key, r->iid, early_of(stage, control, code, r->length))))
+        return plat_inc64(&n_hits), mem_insert(s);
     return translate(r, stage, control, code, a);
+}
+
+// DEBUG-LSKEY: REKARINA_LSKEY_LOG=<hex>[,<hex>...]: our key of each shader whose Longshot program key (FNV-1a over the
+// raw control section's first 0xd8 bytes, then over the code area's +0x44 bytes) is listed, logged once a pair.
+static uint64_t lskey_want[16];
+static int lskey_n = -1;
+static uint64_t lskey_of(const uint8_t *control, const uint8_t *code, uint64_t code_size) {
+    if (lskey_n < 0) {
+        int n = 0;
+        const char *e = cfg_env("REKARINA_LSKEY_LOG");
+        while (e && *e && n < 16) {
+            char *end;
+            uint64_t v = strtoull(e, &end, 16);
+            if (end == e) break;
+            lskey_want[n++] = v;
+            e = *end ? end + 1 : end;
+        }
+        lskey_n = n;
+    }
+    if (!lskey_n || !control || !code || !nvn2_ctl(control)) return 0;
+    static _Thread_local struct { const uint8_t *c; uint64_t h; } seen[1024];
+    uint32_t j = (uint32_t)(((uintptr_t)control >> 4) * 0x9E3779B97F4A7C15ull >> 54);
+    if (seen[j].c == control) return seen[j].h;
+    uint32_t end = nvn_ctl_u32(control, 0x44);
+    uint64_t h = 0;
+    if (end <= code_size) {
+        uint64_t f = 0xcbf29ce484222325ull;
+        for (uint32_t i = 0; i < 0xd8; i++) f = (f ^ control[i]) * 0x100000001b3ull;
+        for (uint32_t i = 0; i < end; i++) f = (f ^ code[i]) * 0x100000001b3ull;
+        for (int i = 0; i < lskey_n; i++)
+            if (lskey_want[i] == f) h = f;
+    }
+    seen[j].c = control, seen[j].h = h;
+    return h;
+}
+static void lskey_note(uint64_t ls, int stage, const uint8_t key[32]) {
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    static struct { uint64_t ls; uint8_t k[32]; } logged[64];
+    static int n;
+    int fresh = 1;
+    plat_mutex_lock(&lock);
+    for (int i = 0; i < n; i++)
+        if (logged[i].ls == ls && !memcmp(logged[i].k, key, 32)) fresh = 0;
+    if (fresh && n < 64) logged[n].ls = ls, memcpy(logged[n].k, key, 32), n++;
+    plat_mutex_unlock(&lock);
+    if (!fresh) return;
+    char hex[65];
+    key_hex(key, hex);
+    rt_log("gfx_shader: LSKEY %016llx is our %s (stage %d)", (unsigned long long)ls, hex, stage);
 }
 
 const GfxShader *gfx_shader_get(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                 const uint8_t *c1, const GfxShaderAnswers *a) {
+    uint64_t lskey = lskey_of(control, code, code_size);   // DEBUG-LSKEY
     CTL_NORM(control);
     Req r;
     if (!req_init(&r, stage, control, code, code_size, c1, a)) return NULL;
+    if (lskey) lskey_note(lskey, stage, r.key);   // DEBUG-LSKEY
     const GfxShader *s = get_one(&r, stage, control, code, a);
     if (s) ans_note(&r, stage, control, code, a, s);
     return s;
@@ -3093,6 +3331,12 @@ typedef struct {
     const uint8_t *control, *code, *c1;
     GfxShaderAnswers a;
 } Inputs;
+
+// shader_of's early for a program whose control section and code the caller has (0 on NVN, whose request asks the
+// translator itself)
+static int early_of(int stage, const uint8_t *control, const uint8_t *code, uint64_t length) {
+    return stage == GFX_STAGE_FS && nvn2_ctl_early_tests(control, code, length);
+}
 
 // Stores the inputs of a translation unless they are stored already; the file appears whole (written, then renamed).
 static void in_store(const uint8_t iid[32], int stage, const uint8_t *control, const uint8_t *code, const Req *r,
@@ -3142,6 +3386,121 @@ static int in_load(const uint8_t iid[32], Inputs *in) {
     return 1;
 }
 
+// ---- the early-tests answers, <cache>/early-tests.bin
+// shader_of's early for a fragment program loaded by input id alone (the boot prewarm, the library prebuild) comes from
+// its stored inputs: a read and an unpack of the whole input per program, which made the boot prewarm of 8,387 shaders
+// 185 ms longer on 16 threads with the file cache warm, at every start, and costs a seek each on a hard disk. The answer
+// goes into this log once per input id, and later starts take it from there: an input id is a hash of the control section
+// and the code, so its answer never changes. 40-byte records (EarlyRec) checked the mask log's way (use-masks.bin): one
+// that fails its check (a write cut short by a crash) is skipped byte by byte up to the next one that passes. Other
+// processes (the launcher's background build) may append at the same time; an id twice is harmless.
+typedef struct { uint8_t iid[32]; uint32_t early, check; } EarlyRec;
+_Static_assert(sizeof(EarlyRec) == 40, "early-tests.bin record layout");
+#define EARLY_MAGIC 0x52454654u                            // "TFER"
+static PlatMutex early_lock = PLAT_MUTEX_INIT;             // the table, the log handle
+static uint64_t *early_tab;   // open addressing on the id's first 8 bytes with bit 0 cleared, the answer in bit 0; 0 free
+static uint32_t early_cap, early_n;
+static int early_read, early_log_failed;
+static PlatAppend *early_log;
+
+static uint32_t early_rec_check(const EarlyRec *r) {       // FNV-1a over the record's first 36 bytes, seeded with the magic
+    const uint8_t *p = (const uint8_t *)r;
+    uint32_t h = 2166136261u ^ EARLY_MAGIC;
+    for (size_t i = 0; i < offsetof(EarlyRec, check); i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+static uint64_t early_tag(const uint8_t iid[32]) {
+    uint64_t h;
+    memcpy(&h, iid, 8);
+    h &= ~1ull;
+    return h ? h : 2;
+}
+
+// The answer for tag, -1 when the table has none. Caller holds early_lock.
+static int early_find(uint64_t tag) {
+    if (!early_cap) return -1;
+    for (uint32_t j = (uint32_t)(tag >> 8) & (early_cap - 1); early_tab[j]; j = (j + 1) & (early_cap - 1))
+        if ((early_tab[j] & ~1ull) == tag) return (int)(early_tab[j] & 1);
+    return -1;
+}
+
+// Caller holds early_lock and found no answer for tag. Without memory to grow the answer is not kept (asked again).
+static void early_insert(uint64_t tag, int early) {
+    if ((early_n + 1) * 2 > early_cap) {
+        uint32_t cap = early_cap ? early_cap * 2 : 16384;
+        uint64_t *t = calloc(cap, sizeof *t);
+        if (!t) return;
+        for (uint32_t i = 0; i < early_cap; i++) {
+            if (!early_tab[i]) continue;
+            uint32_t j = (uint32_t)(early_tab[i] >> 8) & (cap - 1);
+            while (t[j]) j = (j + 1) & (cap - 1);
+            t[j] = early_tab[i];
+        }
+        free(early_tab);
+        early_tab = t, early_cap = cap;
+    }
+    uint32_t j = (uint32_t)(tag >> 8) & (early_cap - 1);
+    while (early_tab[j]) j = (j + 1) & (early_cap - 1);
+    early_tab[j] = tag | (early ? 1 : 0), early_n++;
+}
+
+// The log's answers into the table, at the first question of the run. Caller holds early_lock.
+static void early_load(void) {
+    early_read = 1;
+    char p[PATH_CAP + 32];
+    snprintf(p, sizeof p, "%s/early-tests.bin", cache_dir);
+    uint64_t len = 0, skipped = 0;
+    uint8_t *f = read_file(p, &len);
+    for (uint64_t o = 0; f && o + sizeof(EarlyRec) <= len;) {
+        EarlyRec r;
+        memcpy(&r, f + o, sizeof r);
+        if (r.check != early_rec_check(&r) || r.early > 1) {
+            skipped++, o++;
+            continue;
+        }
+        uint64_t tag = early_tag(r.iid);
+        if (early_find(tag) < 0) early_insert(tag, (int)r.early);
+        o += sizeof r;
+    }
+    free(f);
+    rt_log("gfx_shader: early-tests.bin: %u fragment programs' answers%s", early_n,
+           skipped ? " (bytes without a valid record skipped)" : "");
+}
+
+// shader_of's early for a program loaded by input id alone: the log's answer, else from its stored inputs (then logged);
+// 0 when they are not stored.
+static int input_early_tests(const uint8_t iid[32]) {
+    uint64_t tag = early_tag(iid);
+    plat_mutex_lock(&early_lock);
+    if (!early_read) early_load();
+    int e = early_find(tag);
+    plat_mutex_unlock(&early_lock);
+    if (e >= 0) return e;
+    Inputs in;
+    if (!in_load(iid, &in)) return 0;
+    e = early_of(in.stage, in.control, in.code, in.length);
+    free(in.buf);
+    EarlyRec r = {.early = (uint32_t)e};
+    memcpy(r.iid, iid, 32);
+    r.check = early_rec_check(&r);
+    plat_mutex_lock(&early_lock);
+    if (early_find(tag) < 0) {
+        early_insert(tag, e);
+        if (!early_log && !early_log_failed) {
+            char p[PATH_CAP + 32];
+            snprintf(p, sizeof p, "%s/early-tests.bin", cache_dir);
+            if (!(early_log = plat_append_shared(p))) {
+                early_log_failed = 1;
+                rt_log("gfx_shader: cannot open %s for writing: the next start reads the inputs again", p);
+            }
+        }
+        if (early_log && !plat_append_write(early_log, &r, sizeof r)) early_log_failed = 1;
+    }
+    plat_mutex_unlock(&early_lock);
+    return e;
+}
+
 // ---- translation
 
 // Keys the translator answered but could not translate (an error reply, or output disk_load rejects): not asked again
@@ -3189,7 +3548,11 @@ static GfxShader *translated_into_store(const Req *r, const GfxShaderAnswers *a,
     // (vk_hdr_shader_swap) while the cache keeps the translator's
     uint8_t *spv_kept = res && spv ? malloc(spv_size) : NULL, *res_kept = spv_kept ? malloc(res_size) : NULL;
     if (res_kept) memcpy(spv_kept, spv, spv_size), memcpy(res_kept, res, res_size);
-    GfxShader *s = res_kept ? shader_of(r->key, r->iid, res, res_size, spv, spv_size) : (free(res), free(spv), NULL);
+#ifdef GAME_NS2
+    if (res_kept && strlen((const char *)res) == res_size) gmem_rev_fresh((const char *)res);   // (NUL after the last byte)
+#endif
+    // (0: a translation made now has the tests if its request asked for them, build_request)
+    GfxShader *s = res_kept ? shader_of(r->key, r->iid, res, res_size, spv, spv_size, 0) : (free(res), free(spv), NULL);
     if (!s) return free(spv_kept), free(res_kept), NULL;
     UseMask m;
     uint8_t mk[32], miid[32];
@@ -3226,7 +3589,7 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
     const uint8_t *look = r->final ? key : NULL, *look_iid = r->iid;
     if (!r->final && use_find(r->code_hash, &m)) build_key(r->code_hash, a, &m, mk, miid), look = mk, look_iid = miid;
     if (look && (s = mem_find(look))) return plat_inc64(&n_hits), s;
-    if (look && (s = disk_load(look, look_iid))) return plat_inc64(&n_hits), mem_insert(s);
+    if (look && (s = disk_load(look, look_iid, early_of(stage, control, code, r->length)))) return plat_inc64(&n_hits), mem_insert(s);
     if (failed_has(key)) return NULL;   // failed before in this run (fail_keep)
 
 #ifndef GAME_NS2
@@ -3254,7 +3617,8 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
     size_t cap = 2 * PATH_CAP * 6 + 2 * r->c1_len + 8192;
     char *req = malloc(cap), reply[LINE_MAX_LEN];
     if (!req) return plat_file_delete(code_path), fail("out of memory", hex);
-    build_request(req, hex, r->stage_name, code_path, r->c1, r->c1_len, a, control, dir);
+    build_request(req, hex, r->stage_name, code_path, r->c1, r->c1_len, a, control, dir,
+                  early_of(stage, control, code, r->length));
     int ok = svc_request(req, reply, sizeof reply);
     // REKARINA_XLATE_KEEP=1: a last-frame variant's job stays as <key>.job (one request line) with its code, to run the
     // translator on by hand (totk_xlate --serve < <key>.job)
@@ -3281,7 +3645,10 @@ static const GfxShader *translate_one(const Req *r, int stage, const uint8_t *co
         return mem_insert(s);
     }
     if (cache_flush) plat_file_flush(spv_path), plat_file_flush(res_path);   // the translator wrote them: on disk first
-    if (!(s = disk_load(key, r->iid))) return fail_keep(key, "translator output missing or malformed", hex);
+    fresh_read = 1;   // the loose files it just wrote, not an older copy in the pack (gmem_rev_stale)
+    s = disk_load_from(key, r->iid, FROM_LOOSE, 0);   // (0: as translated_into_store)
+    fresh_read = 0;
+    if (!s) return fail_keep(key, "translator output missing or malformed", hex);
     if (!r->final) {                                       // name the files after the cache key, remember the mask
         m = use_of(s);
         build_key(r->code_hash, a, &m, mk, miid);
@@ -3385,9 +3752,11 @@ static void xlate_worker(void *arg) {
 const GfxShader *gfx_shader_get_async(int stage, const uint8_t *control, const uint8_t *code, uint64_t code_size,
                                       const GfxShaderAnswers *a, int *pending) {
     *pending = 0;
+    uint64_t lskey = lskey_of(control, code, code_size);   // DEBUG-LSKEY
     CTL_NORM(control);
     Req r;
     if (!req_init(&r, stage, control, code, code_size, NULL, a)) return NULL;
+    if (lskey) lskey_note(lskey, stage, r.key);   // DEBUG-LSKEY
     const GfxShader *s = get_async_one(r, stage, control, code, a, pending);
     if (s) ans_note(&r, stage, control, code, a, s);
     return s;
@@ -3404,7 +3773,7 @@ static const GfxShader *get_async_one(Req r, int stage, const uint8_t *control, 
     if (w) return *pending = !failed, NULL;
     paths();
     if (!cache_dir[0]) return fail("no cache directory", NULL);
-    if (r.final && (s = disk_load(r.key, r.iid))) return plat_inc64(&n_hits), mem_insert(s);
+    if (r.final && (s = disk_load(r.key, r.iid, early_of(stage, control, code, r.length)))) return plat_inc64(&n_hits), mem_insert(s);
 
     XJob *j = calloc(1, sizeof *j);
     XWait *e = calloc(1, sizeof *e);
@@ -3484,7 +3853,7 @@ const GfxShader *gfx_shader_load_input(const uint8_t iid[32], int xlate) {
     key_of_input(iid, key);
     GfxShader *s = mem_find(key);
     if (s) return s;
-    if ((s = disk_load(key, iid))) return mem_insert(s);
+    if ((s = disk_load(key, iid, EARLY_UNKNOWN))) return mem_insert(s);
     Inputs in;
     if (!xlate || !in_load(iid, &in)) return NULL;
     const GfxShader *t = gfx_shader_get(in.stage, in.control, in.code, in.length, in.c1, &in.a);
@@ -3503,7 +3872,7 @@ const GfxShader *gfx_shader_load_private(const uint8_t iid[32], int *owned) {
     key_of_input(iid, key);
     GfxShader *s = mem_find(key);
     if (s) return s;
-    if ((s = disk_load(key, iid))) *owned = 1;
+    if ((s = disk_load(key, iid, EARLY_UNKNOWN))) *owned = 1;
     return s;
 }
 
@@ -4199,14 +4568,37 @@ int gfx_shader_prepare_seed(const char *dir, int threads, int procs) {
     return ok ? 0 : 1;
 }
 
+// The setup writes the prepared list into the game folder, beside pipeline-keys.bin and pipeline-cache.bin. A player
+// who moved the caches elsewhere (rekarina.ini pipeline_cache and shader_cache) left it there: the runs looked for it in
+// the new folder only, so neither the launcher's background build nor the game's entry step built a prepared variant's
+// library, and every one waited for its first draw (a GTX 1650 after a driver change, 2026-12-04: draws held 4 s each
+// at an arrival). The cache folder's own copy wins; the game folder's, which the setup's updates keep current, follows.
+void gfx_shader_prepared_path(const char *dir, char *out, size_t cap) {
+    snprintf(out, cap, "%s/shader-prepared.bin", dir);
+    if (plat_file_exists(out)) return;
+    char exe[PATH_CAP];
+    if (!plat_exe_path(exe, sizeof exe)) return;
+    char *cut = plat_last_sep(exe);
+    if (!cut) return;
+    *cut = 0;
+    char alt[PATH_CAP + 32];
+    snprintf(alt, sizeof alt, "%s/shader-prepared.bin", exe);
+    if (!plat_file_exists(alt)) return;
+    static int said;
+    if (!__atomic_exchange_n(&said, 1, __ATOMIC_RELAXED))
+        rt_log("gfx_shader: no shader-prepared.bin in %s: the game folder's is read (the caches were moved)", dir);
+    snprintf(out, cap, "%s", alt);
+}
+
 // The variants the boot prebuild warms, most likely first: every input id play recorded (shader-answers.bin, priority
 // 0), then the prepared ones (shader-prepared.bin, priority 1 + their list priority). One entry per input id.
 size_t gfx_shader_warm_list(GfxWarmEnt **out) {
     *out = NULL;
     if (!RC.on) return 0;
-    char prp[PATH_CAP + 32];
-    snprintf(prp, sizeof prp, "%.*sshader-prepared.bin", (int)(strlen(RC.ans_path) - strlen("shader-answers.bin")),
-             RC.ans_path);
+    char prp[PATH_CAP + 32], adir[PATH_CAP];
+    size_t al = strlen(RC.ans_path) - strlen("shader-answers.bin");   // its folder with the separator, or nothing
+    snprintf(adir, sizeof adir, "%.*s", al ? (int)al - 1 : 1, al ? RC.ans_path : ".");
+    gfx_shader_prepared_path(adir, prp, sizeof prp);
     uint8_t *ab = NULL, *pb = NULL;
     size_t an = 0, pn = 0;
     plat_mutex_lock(&rec_io);                      // no append meanwhile

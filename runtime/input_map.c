@@ -499,8 +499,13 @@ int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[
     return edge;
 }
 
-// Both stick clicks held together step the performance overlay as F10 does (a gamepad has no F10: the Steam Deck in
-// Game Mode). The same latch as the menu's above; the game sees neither click while it holds.
-int input_overlay_gate(int *held, uint64_t *buttons) {
-    return chord(held, buttons, 1ull << B_STICK_L | 1ull << B_STICK_R);
+// Both of the gamepad's stick clicks held together step the performance overlay as F10 does (a gamepad has no F10: the
+// Steam Deck in Game Mode). pad: the gamepad's own buttons; the keys bound to the clicks (Left Ctrl and C by default) do
+// not count, or Ctrl+C stepped the overlay (a player, 2.0.10-rc.23), and the keyboard has F10. The same latch as the
+// menu's above; the game sees neither click while it holds.
+int input_overlay_gate(int *held, uint64_t *buttons, uint64_t pad) {
+    const uint64_t combo = 1ull << B_STICK_L | 1ull << B_STICK_R;
+    int edge = chord(held, &pad, combo);
+    if (*held) *buttons &= ~combo;
+    return edge;
 }

@@ -589,11 +589,19 @@ static void commit_main(void *arg) {
     return;
 }
 
+// Set while the game's saves must not be written (oot_warp.c: the benchmark's tour): a commit is answered as done and
+// its working copy dropped at exit, so the newest save stays as it was.
+volatile int32_t fs_save_hold;
+
 static uint32_t save_commit(void) {
     save_wait_commit();   // the previous Commit
-    static int quiet;
+    static int quiet, held;
     if (!plat_cas32(&save_dirty, 0, 0)) {
         if (!quiet++) rt_log("fs commit save: nothing changed (logged once)");
+        return 0;
+    }
+    if (__atomic_load_n(&fs_save_hold, __ATOMIC_ACQUIRE)) {
+        if (held++ < 4) rt_log("fs commit save: held (the benchmark runs): the newest save stays as it was");
         return 0;
     }
     plat_inc32(&save_writers);   // fs_save_busy until the thread is done

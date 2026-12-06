@@ -24,8 +24,8 @@ recomplauncher.json and the folders below, nothing else.
                             and deps/: headers, import libraries and DLLs of SDL3, Opus, libvpx, Vulkan and VMA
                             (toolchain/deps-mingw)
     recomp/, tools/, installer/, THIRD_PARTY_NOTICES.md, LICENSE, VERSION
-    recomplauncher.json     the repository's, for RecompLauncher: at the top of the zip and the tarball (their one top
-                            folder is unwrapped) and at the AppImage's root, where it reads it (its docs/DEVELOPERS.md)
+    recomplauncher.json     the repository's, for RecompLauncher: at the top of the zip and at the AppImage's root, where
+                            it reads it (its docs/DEVELOPERS.md), and at the top of the tarball's one folder
     data/pgo-oot.profdata   the execution profile the exe is compiled with (build/pgo; counts per lifted function, no
                             game bytes), when there is one
 
@@ -42,7 +42,8 @@ setup's components step from their vendors (installer/components.py), and a copy
 left out here (VENDOR_DLLS).
 
 --dist writes what a release of the launcher's update (installer/update.py) expects into a folder:
-Rekarina-Setup-<version>-windows.zip (the version is the VERSION file's) and SHA256SUMS with a line for it and for
+Rekarina-Setup-<version>-windows.zip (the version is the VERSION file's; the folder's files at its top, no folder
+around them, the way --zip writes it) and SHA256SUMS with a line for it and for
 every other file already in that folder (a --single program written there, for one). --sign <key file> adds
 SHA256SUMS.sig (tools/release_sign.py: the launcher takes an update only with it once installer/update.py names the
 public key). --site-url <address> adds latest.json, the record the launcher reads from the project's own site: the
@@ -130,7 +131,7 @@ def dlssg_version_problem(dll):
     return None
 
 
-def linux_release(base, out, appimage=None):
+def linux_release(base, out, appimage=None, renhdrum=None):
     """The Linux folder (see the module text), from the folder tools/make_release_linux.py made. 0 when complete."""
     need = [base / 'python' / 'bin' / 'python3', base / 'llvm' / 'bin' / 'clang', base / 'llvm' / 'sysroot',
             base / 'bin' / 'ninja', base / 'bin' / 'totk_xlate', base / 'bin' / 'libSDL3.so.0', base / 'runtime' / 'deps' / 'include',
@@ -152,6 +153,40 @@ def linux_release(base, out, appimage=None):
                      ('libSDL3.so.0', 'libSDL3.so.0')):
         if (base / 'bin' / src).is_file():
             shutil.copy2(base / 'bin' / src, out / 'bin' / dst)
+    # RenHDrum's library for the DualSense's voice coils and speaker, Xbox and Pro Controller rumble (tools/build_renhdrum.py
+    # on Linux makes build/oot/renhdrum.so); the components step puts it beside the game. Without it the setup still works
+    # and every controller keeps its own rumble.
+    haptics = renhdrum or ROOT / 'build' / 'oot' / 'renhdrum.so'
+    if haptics.is_file():
+        import build_renhdrum
+        bad, _ = build_renhdrum.problems(haptics)
+        if bad:
+            sys.exit(f'make_rekarina_release: {haptics} is not usable: ' + '; '.join(bad))
+        shutil.copy2(haptics, out / 'bin' / 'renhdrum.so')
+        rh_lic = haptics.parent / 'renhdrum-licenses'
+        if not rh_lic.is_dir():
+            sys.exit(f'make_rekarina_release: {rh_lic} is missing: the library goes nowhere without its licences')
+        print(f'make_rekarina_release: RenHDrum: {haptics}')
+    else:
+        rh_lic = None
+        print('make_rekarina_release: no renhdrum.so: the Linux release goes without RenHDrum')
+    # AMD FSR 3.1 frame generation for Linux (tools/build_ffx_linux.py makes build/oot/libamd_fidelityfx_vk.so from the
+    # FidelityFX SDK 1.1.4 sources); the components step puts it beside the game. Without it the setup still works and
+    # the menu offers no AMD frame generation (runtime/vk_fg.cpp vk_fg_offered).
+    ffx = ROOT / 'build' / 'oot' / 'libamd_fidelityfx_vk.so'
+    ffx_lic = None
+    if ffx.is_file():
+        import build_ffx_linux
+        bad = build_ffx_linux.problems(ffx)
+        if bad:
+            sys.exit(f'make_rekarina_release: {ffx} is not usable: ' + '; '.join(bad))
+        ffx_lic = ffx.parent / 'ffx-linux-licenses'
+        if not ffx_lic.is_dir():
+            sys.exit(f'make_rekarina_release: {ffx_lic} is missing: the library goes nowhere without its licences')
+        shutil.copy2(ffx, out / 'bin' / ffx.name)
+        print(f'make_rekarina_release: AMD frame generation for Linux: {ffx}')
+    else:
+        print('make_rekarina_release: no libamd_fidelityfx_vk.so: the Linux release goes without AMD frame generation')
     counts['runtime'] = copy_tree(ROOT / 'runtime', out / 'runtime')
     counts['deps'] = copy_tree(base / 'runtime' / 'deps', out / 'runtime' / 'deps', whole=True)
     counts['recomp'] = copy_tree(ROOT / 'recomp', out / 'recomp')
@@ -159,6 +194,14 @@ def linux_release(base, out, appimage=None):
     counts['installer'] = copy_tree(ROOT / 'installer', out / 'installer')
     if (base / 'licenses').is_dir():
         counts['licenses'] = copy_tree(base / 'licenses', out / 'licenses')
+    if ffx_lic:   # AMD's MIT licence of the FidelityFX SDK and xplane-fsr3's
+        (out / 'licenses').mkdir(exist_ok=True)
+        for f in sorted(ffx_lic.glob('*.txt')):
+            shutil.copy2(f, out / 'licenses' / f.name)
+    if rh_lic:   # RenHDrum's MIT and Apache texts, its NOTICE and the libopus licence inside it
+        (out / 'licenses').mkdir(exist_ok=True)
+        for f in sorted(rh_lic.glob('*.txt')):
+            shutil.copy2(f, out / 'licenses' / f.name)
     for name in ('THIRD_PARTY_NOTICES.md', 'LICENSE', 'VERSION', 'recomplauncher.json'):
         if (ROOT / name).is_file():
             shutil.copy2(ROOT / name, out / name)
@@ -196,11 +239,15 @@ def players(name):
 
 
 def write_zip(out, path):
+    """The folder's files at the top of the zip, without the folder: RecompLauncher's catalog takes recomplauncher.json
+    only from the top of a release zip (until 2.0.10-rc.26 it sat in the zip's one folder, and the catalog's health check
+    said the file was only in the repository). The launcher's update unpacks either layout (installer/update.py stage,
+    which drops a single top folder only when everything is inside it)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for f in sorted(out.rglob('*')):
             if f.is_file() and not players(f.relative_to(out).parts[0]):
-                z.write(f, Path(out.name) / f.relative_to(out))
+                z.write(f, f.relative_to(out))
     print(f'make_rekarina_release: {path}: {path.stat().st_size / 2**20:.0f} MiB')
 
 
@@ -331,7 +378,8 @@ def main():
     a = ap.parse_args()
     base, out = a.base.resolve(), a.out.resolve()
     if (base / 'python' / 'bin' / 'python3').is_file():   # the Linux toolchain folder
-        return linux_release(base, out, a.appimage.resolve() if a.appimage else None)
+        return linux_release(base, out, a.appimage.resolve() if a.appimage else None,
+                             a.renhdrum.resolve() if a.renhdrum and not a.no_renhdrum else None)
     if a.only_single:
         if not a.single or not (out / 'Rekarina-Launcher.exe').is_file():
             sys.exit('--only-single needs --single and a finished --out folder')

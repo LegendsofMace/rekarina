@@ -46,7 +46,7 @@ void input_menu(int open);
 // Minus+Plus combo and the neutral pad while the menu is open (input_map.c, window-system free): *held is the caller's memory
 // of the combo, sticks are lx, ly, rx, ry. Returns 1 in the poll where the combo goes down (toggle the menu once).
 int input_menu_gate(int *held, int menu_open, uint64_t *buttons, int32_t sticks[4]);
-int input_overlay_gate(int *held, uint64_t *buttons);   // L3+R3: 1 in the poll both go down
+int input_overlay_gate(int *held, uint64_t *buttons, uint64_t pad);   // the pad's L3+R3: 1 in the poll both go down
 int input_pad_read(uint64_t *buttons, int32_t *lx, int32_t *ly);
 // The gamepad layout in effect (PAD_LAYOUT_*, input_map.h; REKARINA_PAD_LAYOUT, live); -1 without a gamepad. Any thread.
 int input_pad_layout(void);
@@ -94,6 +94,10 @@ int input_capture(int reset, int *id);
 uint32_t input_key_char(int key);
 // F8, the flight recorder's key (no KEY_ id), held while the game window is in front.
 int input_flight_key(void);
+// Fast forward's hold (frame_rate.c): how = a key id (input_map.h KEY_*), counted with the game window in front, or
+// INPUT_FF_TRIGGERS, the gamepad's two triggers together; 0 off. Never while the menu or a text entry has the input.
+#define INPUT_FF_TRIGGERS (-1)
+int input_fast_forward_held(int how);
 
 // Mouse camera and cursor (input_win.c, Win32 window thread). The window procedure calls input_window_msg first for raw
 // mouse input, cursor hiding and confinement; it returns 1 with *res set when the message is handled. input_cursor_suspend(1)

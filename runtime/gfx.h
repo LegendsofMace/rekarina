@@ -76,6 +76,16 @@ extern uint32_t gfx_shader_mesh_subgroup;
 // Texture array accesses decorated NonUniform at load (gfx_shader.c patch_nonuniform): 0 none, 1 those whose index
 // depends on a per-invocation value, 2 every computed index. vk_device.c sets it (REKARINA_NONUNIFORM).
 extern int gfx_shader_nonuniform;
+// spv_private.c: a module's Private arrays of guest local memory declared again as long as its accesses reach; returns
+// how many were cut (*words and *nwords replaced then), with each one's old and new length in from[] and to[] (16).
+int gfx_spv_private_shrink(uint32_t **words, uint64_t *nwords, uint32_t *from, uint32_t *to);
+// spv_scale.c: every read with constant indices of a listed word of constant buffer cbuf multiplied by its factor in the
+// module (*words replaced); returns the reads scaled, 0 leaving the module as it was.
+typedef struct {
+    int word;       // the 32-bit word in the buffer
+    float factor;
+} GfxSpvWord;
+int gfx_spv_scale_words(uint32_t **words, uint64_t *nwords, int cbuf, const GfxSpvWord *list, int nlist);
 const uint8_t *gfx_shader_key(const GfxShader *s);          // the 32-byte cache key (stable while the translator is)
 const uint8_t *gfx_shader_input_id(const GfxShader *s);     // the 32-byte input id (stable across translators)
 // By input id from memory or disk; xlate 1 also translates it from its stored inputs. NULL if absent.
@@ -92,6 +102,8 @@ void gfx_shader_prepare_recorded(int threads, int procs);
 // rekarina.exe --prepare-shaders: translates <dir>/seed-answers.bin + seed-programs.bin (tools/prepare_shaders.py) and
 // writes <dir>/shader-prepared.bin (stage, priority, input id per variant). 0 on success.
 int gfx_shader_prepare_seed(const char *dir, int threads, int procs);
+// The prepared list a run reads: <dir>/shader-prepared.bin, or the game folder's when <dir> has none (caches moved).
+void gfx_shader_prepared_path(const char *dir, char *out, size_t cap);
 typedef struct { uint8_t iid[32]; uint8_t stage, prio; } GfxWarmEnt;   // prio 0: met in play; 1..3: prepared
 void gfx_shader_cache_flush(int on);                       // 0: the cache's files are not flushed as written (preparation)
 size_t gfx_shader_warm_list(GfxWarmEnt **out);              // malloc'd; recorded first, then prepared; needs recording on

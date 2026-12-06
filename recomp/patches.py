@@ -5,6 +5,7 @@ Lifted code cannot be byte-patched when the game runs, so a patch is applied whe
 
   set  <name> <env> <default>               a patch set: a run-time switch <env>=0/1, <default> when it is unset
   site <set> <module> <address> <original> <replacement> [<replacement> ...]
+  site <set> <module> <address> <original> cave <cave address> <word> [<word> ...]
 
   spin <module> <head> <back-edge> [<back-edge> ...]
 
@@ -24,6 +25,14 @@ first set in file order wins. The original may be any instruction but br, blr an
 a bl (lifted with the site's return address), a b or b.cond / cbz / tbz (its target joins the function's labels when
 inside it) or a ret; earlier words must not branch. Every alternative of a site writes the same flags. The generator
 writes patches.h (set names, switches, the page address) next to layout.h for the runtime.
+
+A `cave` site runs a block of code in place of the original instruction, as a cheat that writes a code cave into the
+module's padding and a b to it at the site does (tools/cheats.py): its words are lifted at their own addresses from
+<cave address> on (a module offset), so adrp, literal loads and branches inside the block keep their meaning. A branch
+to a word of the block is a jump inside it; any other branch target leaves it (the cave's last word, a b back to
+<address> + 4 or a ret, always does) and joins the function's labels when inside the function. bl calls from anywhere in
+the block. The block reads and writes the CPU flags as the guest does: at such a site every alternative, the original
+included, sees the flags packed in c->nzcv and leaves them there (recomp/gen.py Emitter.patch).
 
 A `spin` line names a spin wait found by tools/spin_waits.py: a loop with head <head> that only another thread can end,
 and the direct branches back to it (module offsets). Each back-edge (checked: a b, b.cond, cbz / cbnz or tbz / tbnz to
@@ -47,6 +56,14 @@ def adrp(pc, target, rd):
     return 0x90000000 | (imm & 3) << 29 | (imm >> 2) << 5 | rd
 
 
+class Cave(list):
+    """The words of a cave site (module offset base, or the absolute address once Table.for_module resolved it)."""
+
+    def __init__(self, base, words):
+        super().__init__(words)
+        self.base = base
+
+
 class Table:
     """sets: [(name, env, default)]; sites: {module: {offset: [(set index, [word | ('page', reg)], original)]}} (the
     alternatives of a site in file order); page."""
@@ -66,7 +83,8 @@ class Table:
         out = {}
         for off, alts in self.sites.get(name, {}).items():
             a = base + off
-            out[a] = [(k, [adrp(a, self.page, w[1]) if isinstance(w, tuple) else w for w in repl])
+            out[a] = [(k, Cave(base + repl.base, repl) if isinstance(repl, Cave) else
+                       [adrp(a, self.page, w[1]) if isinstance(w, tuple) else w for w in repl])
                       for k, repl, _ in alts]
         return out
 
@@ -92,7 +110,13 @@ def load(path, mods):
                 raise PatchError(f'{where}: module {f[2]} not in the layout')
             off, orig = int(f[3], 16), int(f[4], 16)
             repl = []
-            for w in f[5:]:
+            if f[5] == 'cave':
+                if len(f) < 8:
+                    raise PatchError(f'{where}: a cave site needs the cave address and its words')
+                repl = Cave(int(f[6], 16), [int(w, 16) for w in f[7:]])
+                if repl.base % 4 or not 0 <= repl.base < bases[f[2]][1]:
+                    raise PatchError(f'{where}: cave {f[2]}+{repl.base:#x} is outside the module')
+            for w in ([] if isinstance(repl, Cave) else f[5:]):
                 if w.startswith('@page:x'):
                     repl.append(('page', int(w[7:])))
                 else:

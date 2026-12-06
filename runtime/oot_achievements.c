@@ -35,6 +35,7 @@
 // before it counts, so a read in the middle of a save's load cannot unlock anything; what a newly loaded save brings
 // at once is logged and stored but shown as one event, not as a toast each.
 #ifdef GAME_OOT
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,7 @@
 #include "host_sound.h"
 #include "oot_achievements.h"
 #include "oot_game_art.h"
+#include "ov.h"
 #include "ui_text.h"
 #include "platform/platform.h"
 
@@ -106,6 +108,16 @@ static int gd_value(uint64_t rec, const GdType *t, int64_t *out) {
     uint32_t v;
     if (!rd(rec + t->at, &v, 4)) return 0;
     *out = t->is_signed ? (int64_t)(int32_t)v : (int64_t)v;
+    return 1;
+}
+
+// One 32-bit integer of the game data by its key hash, by memory reads alone, from any thread (oot_warp.c
+// game_pad_light asks it 50 times a second from the gamepad thread): 1 when read.
+int oot_game_int_now(uint32_t hash, int *out) {
+    uint64_t mgr = oot_game_data();
+    int64_t v;
+    if (!mgr || !gd_value(gd_record(mgr, &GD_INT, hash), &GD_INT, &v)) return 0;
+    *out = (int)v;
     return 1;
 }
 
@@ -554,6 +566,49 @@ static void test_toasts(uint64_t now_ms) {
            stat_defs[best].what);
 }
 
+// ---- the foes' words for the menu's font atlas
+// The atlas holds only the glyphs it is told of, and for Japanese, Korean and Chinese it is a system font cut to the
+// menu's own words: a letter of a foe's name or caption that none of them used was drawn as "?" (2026-12-04: two
+// syllables of a Korean foe's name in its toast; XARIM). Every foe's name and caption of the game's message archive (no
+// counter check: a superset of the hall), read as soon as the RomFS is up, so the atlas made at the next loading screen
+// holds them (ui/menu.cpp fonts_up). Only for those languages: the menu font's base ranges cover the others.
+typedef struct {
+    char *b;
+    size_t n, cap;
+    int k;
+} Words;
+static _Atomic(const char *) foe_words;   // set once, never freed
+
+static void words_add(const char *label, const char *text, void *ctx) {
+    Words *w = (Words *)ctx;
+    size_t n = strlen(label), t = strlen(text);
+    int name = n > 5 && !strcmp(label + n - 5, "_Name"), caption = n > 11 && !strcmp(label + n - 11, "_Caption_00");
+    if ((!name && !caption) || strncmp(label, "Enemy", 5)) return;
+    if (w->n + t + 2 > w->cap) {
+        size_t c = w->cap ? w->cap : 16384;
+        while (c < w->n + t + 2) c *= 2;
+        char *b = realloc(w->b, c);
+        if (!b) return;
+        w->b = b, w->cap = c;
+    }
+    memcpy(w->b + w->n, text, t);
+    w->n += t;
+    w->b[w->n++] = '\n';
+    w->b[w->n] = 0;
+    w->k++;
+}
+
+static void words_load(void) {
+    const char *lang = ov_language();
+    if (!lang || (strcmp(lang, "ja") && strcmp(lang, "ko") && strncmp(lang, "zh", 2))) return;
+    Words w = {0};
+    oot_messages("ActorMsg/Enemy.msbt", 1, words_add, &w, "the menu font keeps the menu's own letters");
+    if (w.b) atomic_store(&foe_words, w.b);
+    rt_log("achievements: the letters of %d foe names and captions go into the menu font (%zu bytes)", w.k, w.n);
+}
+
+const char *ach_foe_words(void) { return atomic_load(&foe_words); }
+
 static void ach_main(void *arg) {
     (void)arg;
     int said_off = 0, saved = 0, was_in_play = 0, loaded_got = 0;
@@ -565,7 +620,8 @@ static void ach_main(void *arg) {
         if (!art_done) {   // the sounds and the art as soon as the RomFS is up: before the first map, the menu's first
                            // font atlas can then take the game's faces at the first loading screen (menu.cpp)
             uint64_t n = 0;
-            if (romfs_read_part("Pack/ZsDic.pack.zs", 0, NULL, 0, &n) && n) art_done = 1, sounds_load(), art_load();
+            if (romfs_read_part("Pack/ZsDic.pack.zs", 0, NULL, 0, &n) && n)
+                art_done = 1, sounds_load(), art_load(), words_load();
         }
         if (!ach_on()) {
             if (!said_off) rt_log("achievements: off (achievements = 0); nothing is read");

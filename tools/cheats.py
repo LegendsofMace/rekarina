@@ -22,13 +22,19 @@ hash: the same over the cheat's words, so the runtime sees an edited cheat that 
   code       instruction writes, a patch set
   key        instruction writes while buttons are held (8 mask / writes / 21 else / the original words / 20): a patch
              set the runtime switches on while the cheat is on and <buttons> (hex HidNpadButton mask) are held
+  mixed      unconditional instruction writes beside data opcodes (a flag the code reads, written under button
+             conditions): a patch set switched with the cheat, and the data opcodes in the runtime's cheat VM, which
+             skips the instruction writes
   master     a {master} cheat with instruction writes: a set that is always on
   restore    writes only the original instructions (switching a cheat off restores them): nothing to do
   heading    no opcodes (a title or a group label)
   data       no instruction writes: the runtime's cheat VM
   unsupported <note> says why
 A code cheat that calls or jumps into a code cave it writes (words where main has zeros) gets the cave's body inlined
-at the call site; a conditional skip of one store in the body (cbz wN, +8; str wN, ...) is dropped.
+at the call site; a conditional skip of one store in the body (cbz wN, +8; str wN, ...) is dropped. A cave jumped to
+(b) whose body branches or uses pc-relative words (adrp, literal loads) instead becomes a `cave` site
+(recomp/patches.py): the block from the cave's start to the b back after the hooked instruction, lifted at its own
+addresses, with its own branches and flags.
 
 Standard library and recomp/ only.
 """
@@ -39,10 +45,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'recomp'))
 import flags  # noqa: E402
+from layout import layout  # noqa: E402
 from lifter import Lifter  # noqa: E402
 from nso import Nso  # noqa: E402
 
 BASE = 0x7000000000   # main's base in the layout (recomp/layout.py); only pc-relative decoding sees it
+# The modules the game ships, the ones the port's own build lifts (recomp/gen.py --modules). Any other subsdk in the
+# ExeFS folder is a mod's own code module (exefs/subsdk9 by custom), which a mod's installer may translate into the game
+# itself; it lands where a console's loader puts it (recomp/layout.py), so the mod's jumps into it keep their targets.
+GAME_MODULES = ('main', 'subsdk0', 'sdk')
 NOP = 0xD503201F
 RET = 0xD65F03C0
 
@@ -173,9 +184,21 @@ class Main:
         self.text = n.text   # (offset, size)
         self.code_end = n.rodata[0]   # .text and its padding up to .rodata, where code caves go
         self.lifter = Lifter(BASE, 'c')
+        # [(name, start, end)]: the code of the mods' own modules in the ExeFS folder, as offsets from main's base
+        self.mod_code = []
+        exefs = Path(path).parent
+        mods = layout(exefs)
+        for name, base, _ in mods:
+            if name not in GAME_MODULES:
+                lo, size = Nso(str(exefs / name)).text
+                self.mod_code.append((name, base - mods[0][1] + lo, base - mods[0][1] + lo + size))
 
     def in_text(self, off):
         return self.text[0] <= off < self.text[0] + self.text[1] and off % 4 == 0
+
+    def mod_module(self, off):
+        """The mod's own code module (GAME_MODULES) whose code holds off, or None."""
+        return next((name for name, lo, hi in self.mod_code if lo <= off < hi and off % 4 == 0), None)
 
     def in_code(self, off):
         return self.text[0] <= off < self.code_end and off % 4 == 0
@@ -254,8 +277,46 @@ def cave_body(writes, caves, start, back, call):
             raise ValueError('a code cave of more than 64 instructions')
 
 
+class CaveSite(list):
+    """The words of a `cave` site (recomp/patches.py), from main+base on."""
+
+    def __init__(self, base, words):
+        super().__init__(words)
+        self.base = base
+
+
+def cave_block(writes, caves, start, back):
+    """The words of the code cave at start that a b at back - 4 jumps to, up to the first b back (or ret) that no
+    branch of the block jumps past, as a CaveSite."""
+    words, a = [], start
+    while a in caves and len(words) < 256:
+        words.append(writes[a])
+        a += 4
+    reach = start   # the farthest target inside the run of a branch seen so far
+    for j, w in enumerate(words):
+        at = start + 4 * j
+        t = flow_target(w, at)
+        if t is not None and start <= t < start + 4 * len(words):
+            reach = max(reach, t)
+        b = branch(w, at)
+        if (w == RET or (b and b[0] == 'b' and b[1] == back)) and reach <= at:
+            return CaveSite(start, words[:j + 1])
+    raise ValueError(f'the code cave at main+{start:X} does not end in a b back to main+{back:X}')
+
+
+def flow_target(w, a):
+    """Target of a b, b.cond, cbz / cbnz or tbz / tbnz at a, else None."""
+    if w & 0xFC000000 == 0x14000000:
+        return a + ((((w & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) << 2)
+    if w & 0xFF000010 == 0x54000000 or w & 0x7E000000 == 0x34000000:
+        return a + (((((w >> 5) & 0x7FFFF) ^ 0x40000) - 0x40000) << 2)
+    if w & 0x7E000000 == 0x36000000:
+        return a + (((((w >> 5) & 0x3FFF) ^ 0x2000) - 0x2000) << 2)
+    return None
+
+
 def convert(main, writes):
-    """{offset: [replacement words]} of a set of instruction writes; ValueError when it cannot."""
+    """{offset: [replacement words] or a CaveSite} of a set of instruction writes; ValueError when it cannot."""
     caves = {a for a in writes if main.word(a) == 0}
     sites = {}
     for a, w in sorted(writes.items()):
@@ -265,23 +326,39 @@ def convert(main, writes):
             raise ValueError(f'main+{a:X} is past the end of the code')
         b = branch(w, a)
         if b and b[1] in caves:
-            body = cave_body(writes, caves, b[1], a + 4, b[0] == 'bl')
+            body = cave_body(writes, caves, b[1], a + 4, b[0] == 'bl') if b[0] == 'bl' else None
+            if body is None:
+                try:
+                    body = cave_body(writes, caves, b[1], a + 4, False)
+                except ValueError:
+                    body = None
             out = []
-            for i, x in enumerate(body):
+            for i, x in enumerate(body or []):
                 if skip_store(body, i):
                     continue
                 if pc_relative(x):
-                    raise ValueError(f'the code cave at main+{b[1]:X} has a branch or pc-relative instruction')
+                    out = None
+                    break
                 out.append(x)
+            if out is None or body is None:
+                if b[0] == 'bl':
+                    raise ValueError(f'the code cave at main+{b[1]:X} has a branch or pc-relative instruction')
+                if main.lift(main.word(a), a).kind != 'op':
+                    raise ValueError(f'main+{a:X} jumps to a code cave from a branch, which a patch cannot replace')
+                sites[a] = cave_block(writes, caves, b[1], a + 4)
+                continue
             repl = out or [NOP]
         else:
             # A b / bl out of main's code goes to code the file does not hold: a mod that patches calls into its own
-            # code module (exefs/subsdk9, loaded by a console's mod loader), which the game cannot load. Built in, the
-            # call went to a place the lifted code has no function for and the game stopped at its start (rt_dispatch:
-            # no function at sdk+0x1720; a player's ExeFS mod, 2026-12-03).
-            if b and not main.in_text(b[1]):
+            # code module (exefs/subsdk9, loaded by a console's mod loader). The port's own build has no such module:
+            # built in, the call went to a place the lifted code has no function for and the game stopped at its start
+            # (rt_dispatch: no function at sdk+0x1720; a player's ExeFS mod, 2026-12-03). A mod installer that
+            # translates the module into the game puts it in the ExeFS folder, where the jump keeps its target (a
+            # player's installer of that same mod, 2026-12-03: refused here, its build never ran).
+            if b and not main.in_text(b[1]) and not main.mod_module(b[1]):
                 raise ValueError(f'main+{a:X} branches to main+{b[1]:X}, outside the game\'s code: that code comes '
-                                 'from a code module of the mod (such as exefs/subsdk9), which the game cannot load')
+                                 'from a code module of the mod (such as exefs/subsdk9), which is not in the ExeFS folder '
+                                 'the game is built from')
             repl = [w]
         orig = main.word(a)
         kind = main.lift(orig, a).kind
@@ -301,6 +378,19 @@ def convert(main, writes):
                 raise ValueError(f'main+{a:X}: the cheat changes the CPU flags differently from the game')
         sites[a] = repl
     return sites
+
+
+def depths(os_):
+    """The condition depth each opcode runs at: 1 and 8 open a condition block, 20000000 ends one (21000000, else,
+    stays inside it)."""
+    out, d = [], 0
+    for t, w in os_:
+        if t == 2 and (w[0] >> 24) & 0xF == 0:
+            d = max(d - 1, 0)
+        out.append(d)
+        if t in (1, 8):
+            d += 1
+    return out
 
 
 def classify(main, c):
@@ -340,7 +430,20 @@ def classify(main, c):
             if set(off) == set(on) and all(main.word(a) == w for a, w in off.items()):
                 c.sites, c.kind, c.buttons = convert(main, on), 'key', os_[0][1][0] & 0x0FFFFFFF
                 return
-        raise ValueError('it mixes instruction writes with other cheat opcodes')
+        # instruction writes outside any condition, the rest data opcodes the VM runs (a cheat that writes a code cave
+        # and the flags it reads, some of them while buttons are held)
+        d = depths(os_)
+        if all(x is None or d[i] == 0 for i, x in enumerate(cw)):
+            bad = next((r for x, o in zip(cw, os_) if x is None for r in [vm_ok(o)] if r), None)
+            if bad:
+                raise ValueError(bad)
+            writes = {k: v for x in cw if x is not None for k, v in x.items()}
+            if all(main.word(a) == w for a, w in writes.items()):
+                c.kind = 'data'   # the writes restore the original words: only the data opcodes do anything
+                return
+            c.sites, c.kind = convert(main, writes), 'mixed'
+            return
+        raise ValueError('it writes instructions under a condition beside other cheat opcodes')
     except ValueError as e:
         c.kind, c.note, c.sites = 'unsupported', str(e), {}
 
@@ -366,7 +469,8 @@ def main():
             label = c.name.encode('ascii', 'replace').decode()   # recomp/patches.py reads the file as ASCII
             sets.append(f'set {name} REKARINA_CHEAT_{c.key} {1 if c.kind == "master" else 0}   # {label}')
             for a, repl in sorted(c.sites.items()):
-                sites.append(f'site {name} main {a:x} {m.word(a):08x} {" ".join(f"{w:08x}" for w in repl)}')
+                cave = f'cave {repl.base:x} ' if isinstance(repl, CaveSite) else ''
+                sites.append(f'site {name} main {a:x} {m.word(a):08x} {cave}{" ".join(f"{w:08x}" for w in repl)}')
         content = fnv(' '.join(f'{w:08X}' for w in c.words).encode())
         note = c.note.replace('\t', ' ')
         status.append(f'{c.key}\t{content}\t{c.kind}\t{c.buttons:X}\t{note}')
