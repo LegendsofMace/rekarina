@@ -77,7 +77,8 @@ int opt_text_choice(const char *id, UiTextId label, const char *value, const cha
 bool opt_toggle_text(const char *id, const char *label, const char *desc, bool on, const char *value = nullptr);
 void opt_group_text(const char *title);
 void opt_text_str(const char *text, bool warn = false);
-// lo..hi in steps of step (left and right held for a second go ten times as fast); fmt formats the value ("%.0f %%").
+// lo..hi in steps of step, the finest change the row offers: a tap of left or right moves one step, the mouse sets any
+// step on the bar, and held keys speed up to round values (opt_slider); fmt formats the value ("%.0f %%").
 // note: a short line under the value in place of the "default" mark (NULL: none). fallback: the setting that applies
 // while key is unset; the row shows its value then, and a change sets key. A key with no table default of its own takes
 // the "default" mark from the fallback's default, and a step onto the fallback's value unsets key again. log_scale: the
