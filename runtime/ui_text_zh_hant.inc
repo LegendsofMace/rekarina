@@ -639,4 +639,7 @@
     [UI_MENU_HUD_SCALE_DESC] = "調整此 HUD 群組的大小。",
     [UI_MENU_HUD_RESET] = "重設 HUD 位置",
     [UI_MENU_HUD_RESET_DESC] = "將三個 HUD 群組恢復為預設位置與大小。",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "自訂", [UI_MENU_FPS_CUSTOM_LIMIT] = "自訂上限",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "30 到 240 之間的任意幀率。螢幕未使用可變更新率（G-Sync、FreeSync）時，能整除螢幕更新率的幀率最流暢：144 Hz 時為 72 或 48，240 Hz 時為 80 或 60。",
     [UI_PREP_LEFT_LT1] = "剩餘不到一分鐘",

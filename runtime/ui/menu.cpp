@@ -1090,25 +1090,43 @@ static void row_voice_lang(void) {
 }
 #endif
 
-// The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
+// The frame limit (frame_rate.c limit_parse): the monitor's rate, or Custom with a slider for any whole rate from 30 to
+// 240 (a fixed list of 30, 60, 120 ... left the rates between out, 72 or 141 on a 144 Hz monitor). The first row is
+// "##fps_mode", so the slider keeps the setting's own key (the Mods tab's frame limit button goes to "fps_mode").
 static void row_fps_limit() {
-    // 40 and 45: the Steam Deck's screen runs at 40 to 60 Hz (the OLED to 90); 40 divides 40 and 120 Hz evenly
-    // 240: the most the game's physics takes (frame_rate.c LIMIT_MAX_HZ), "no limit" for every monitor up to 240 Hz
-    static const char *const vals[] = {"30", "40", "45", "60", "90", "120", "144", "240", "display"};
-    static const UiTextId ids[] = {UI_MENU_FPS_30,  UI_MENU_FPS_40,  UI_MENU_FPS_45,       UI_MENU_FPS_60,     UI_MENU_FPS_90,
-                                   UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_UNLIMITED, UI_MENU_FPS_DISPLAY};
-    enum { N = sizeof vals / sizeof *vals };
-    const char *names[N];
-    for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
-    static char display[64];
-    double hz = gfx_window_refresh_hz();
-    if (hz > 0) {
-        snprintf(display, sizeof display, menu_text(UI_MENU_FPS_DISPLAY_HZ), hz);
-        names[N - 1] = display;
-    }
+#ifndef GAME_OOT   // TotK: unset with the older fps60 = 0 is a limit of 30; written as such, the limit stays the same
     const char *set = cfg_get("REKARINA_FPS_LIMIT"), *old = cfg_get("REKARINA_FPS60");
-    int cur = (!set || !*set) && old && !strcmp(old, "0") ? 0 : -1;
-    opt_choice_list("REKARINA_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, N, UI_MENU_FPS_LIMIT_DESC, cur);
+    if ((!set || !*set) && old && !strcmp(old, "0")) cfg_set("REKARINA_FPS_LIMIT", "30");
+#endif
+    static int last_custom;   // the slider's value when Monitor was chosen, for a way back to it this session
+    const bool custom = strcmp(cfg_value("REKARINA_FPS_LIMIT"), "display") != 0;
+    static char monitor[64];
+    const double hz = gfx_window_refresh_hz();
+    if (hz > 0) snprintf(monitor, sizeof monitor, menu_text(UI_MENU_FPS_DISPLAY_HZ), hz);
+    else snprintf(monitor, sizeof monitor, "%s", menu_text(UI_MENU_FPS_DISPLAY));
+    static char env_note[96];   // the slider below is greyed out by its own key; this row is not a setting's row
+    snprintf(env_note, sizeof env_note, "%s REKARINA_FPS_LIMIT", menu_text(UI_MENU_SET_BY_ENV));
+    if (cfg_from_env("REKARINA_FPS_LIMIT")) opt_disable_next_text(env_note);
+    const int step = opt_text_choice("##fps_mode", UI_MENU_FPS_LIMIT, custom ? menu_text(UI_MENU_FPS_CUSTOM) : monitor,
+                                     nullptr, UI_MENU_FPS_LIMIT_DESC);
+    const bool want = step == 2 ? !custom : step ? step > 0 : custom;   // Monitor, Custom: left / right stop at the ends
+    if (want != custom) {
+        char rate[16];
+        if (want) {   // Custom starts at the rate the monitor gave, so the limit does not jump, or where it was left
+            const int from_monitor = hz >= 30 ? (int)fmin(240, floor(hz + 0.5)) : 60;
+            snprintf(rate, sizeof rate, "%d", last_custom ? last_custom : from_monitor);
+        } else {
+            last_custom = (int)fmin(240, fmax(30, cfg_double("REKARINA_FPS_LIMIT")));
+            snprintf(rate, sizeof rate, "display");
+        }
+        cfg_set("REKARINA_FPS_LIMIT", rate);
+        opt_save_soon();
+        return;   // the slider shows from the next frame on
+    }
+    if (!custom) return;
+    opt_slider("REKARINA_FPS_LIMIT", UI_MENU_FPS_CUSTOM_LIMIT, 30, 240, UI_MENU_FPS_CUSTOM_LIMIT_DESC, 1, "%.0f FPS");
+    // Back to the default (Y, Delete) is the monitor's rate in OoT: the slider goes, the cursor goes to the row above
+    if (!strcmp(cfg_value("REKARINA_FPS_LIMIT"), "display")) opt_focus_key("fps_mode");
 }
 
 // The menu's name of a REKARINA_VK_PRESENT mode (gfx_window_present_mode); NULL for another.
@@ -2130,7 +2148,7 @@ static void mods_builtin_rows(void) {
     const char *lim = cfg_value("REKARINA_FPS_LIMIT");
     if (!strcmp(lim, "display")) snprintf(fps, sizeof fps, "%s", menu_text(UI_MENU_FPS_DISPLAY));
     else snprintf(fps, sizeof fps, "%s FPS", lim);
-    if (opt_button("##mods_fps60", UI_MENU_MODS_FPS60, UI_MENU_MODS_FPS60_DESC, fps)) go_to(TAB_GAME, "REKARINA_FPS_LIMIT");
+    if (opt_button("##mods_fps60", UI_MENU_MODS_FPS60, UI_MENU_MODS_FPS60_DESC, fps)) go_to(TAB_GAME, "fps_mode");
 #ifdef GAME_OOT   // OoT: the real-time step is its only built-in patch with a switch
     (void)res;
     opt_toggle("REKARINA_REALTIME", UI_MENU_REALTIME, UI_MENU_REALTIME_DESC);

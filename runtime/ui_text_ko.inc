@@ -648,4 +648,7 @@
     [UI_MENU_HUD_SCALE_DESC] = "이 HUD 그룹의 크기를 조절합니다.",
     [UI_MENU_HUD_RESET] = "HUD 배치 초기화",
     [UI_MENU_HUD_RESET_DESC] = "세 HUD 그룹을 기본 위치와 크기로 되돌립니다.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "사용자 지정", [UI_MENU_FPS_CUSTOM_LIMIT] = "사용자 지정 제한",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "초당 30~240 프레임 중 원하는 값을 고를 수 있습니다. 모니터가 가변 주사율(G-Sync, FreeSync)로 동작하지 않으면 모니터 주사율이 나누어떨어지는 값이 가장 부드럽습니다. 144 Hz에서는 72나 48, 240 Hz에서는 80이나 60입니다.",
     [UI_PREP_LEFT_LT1] = "1분 미만 남음",

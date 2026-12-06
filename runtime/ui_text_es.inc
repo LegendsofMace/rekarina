@@ -667,4 +667,10 @@
     [UI_MENU_HUD_SCALE_DESC] = "Cambia el tamaño de este grupo del HUD.",
     [UI_MENU_HUD_RESET] = "Restablecer posición del HUD",
     [UI_MENU_HUD_RESET_DESC] = "Devuelve los tres grupos del HUD a sus posiciones y tamaños predeterminados.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Personalizado", [UI_MENU_FPS_CUSTOM_LIMIT] = "Límite personalizado",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Cualquier valor de 30 a 240 fotogramas por segundo. Si el monitor no usa "
+                                      "frecuencia de actualización variable (G-Sync, FreeSync), lo más fluido es un "
+                                      "valor que divida exactamente su frecuencia: 72 o 48 a 144 Hz, 80 o 60 a 240 "
+                                      "Hz.",
     [UI_PREP_LEFT_LT1] = "queda menos de un minuto",

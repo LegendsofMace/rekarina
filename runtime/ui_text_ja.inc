@@ -644,4 +644,7 @@
     [UI_MENU_HUD_SCALE_DESC] = "この HUD グループのサイズを変更します。",
     [UI_MENU_HUD_RESET] = "HUD 配置をリセット",
     [UI_MENU_HUD_RESET_DESC] = "3 つの HUD グループを既定の位置とサイズに戻します。",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "カスタム", [UI_MENU_FPS_CUSTOM_LIMIT] = "カスタム上限",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "30〜240 の任意のフレームレートを選べます。モニターが可変リフレッシュレート（G-Sync、FreeSync）で動作していない場合は、リフレッシュレートを割り切れる値が最もなめらかです。144 Hz なら 72 か 48、240 Hz なら 80 か 60 です。",
     [UI_PREP_LEFT_LT1] = "残り1分未満",

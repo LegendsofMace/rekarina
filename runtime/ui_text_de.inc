@@ -669,4 +669,10 @@
     [UI_MENU_HUD_SCALE_DESC] = "Größe dieser HUD-Gruppe anpassen.",
     [UI_MENU_HUD_RESET] = "HUD-Anordnung zurücksetzen",
     [UI_MENU_HUD_RESET_DESC] = "Setzt die drei HUD-Gruppen auf Standardposition und -größe zurück.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Eigenes", [UI_MENU_FPS_CUSTOM_LIMIT] = "Eigenes Limit",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Jede Bildrate von 30 bis 240 Bildern pro Sekunde. Ohne variable "
+                                      "Bildwiederholrate (G-Sync, FreeSync) läuft eine Rate am flüssigsten, die die "
+                                      "Bildwiederholrate des Monitors ohne Rest teilt: 72 oder 48 bei 144 Hz, 80 oder "
+                                      "60 bei 240 Hz.",
     [UI_PREP_LEFT_LT1] = "noch unter einer Minute",

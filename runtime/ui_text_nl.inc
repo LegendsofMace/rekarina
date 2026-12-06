@@ -667,4 +667,10 @@
     [UI_MENU_HUD_SCALE_DESC] = "Pas de grootte van deze HUD-groep aan.",
     [UI_MENU_HUD_RESET] = "HUD-positie herstellen",
     [UI_MENU_HUD_RESET_DESC] = "Herstel de drie HUD-groepen naar de standaardposities en -groottes.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Aangepast", [UI_MENU_FPS_CUSTOM_LIMIT] = "Eigen limiet",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Elke waarde van 30 tot 240 beelden per seconde. Zonder variabele "
+                                      "verversingssnelheid (G-Sync, FreeSync) loopt een waarde het vloeiendst die de "
+                                      "verversingssnelheid van de monitor precies deelt: 72 of 48 bij 144 Hz, 80 of "
+                                      "60 bij 240 Hz.",
     [UI_PREP_LEFT_LT1] = "nog minder dan een minuut",

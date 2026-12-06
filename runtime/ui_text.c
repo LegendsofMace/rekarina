@@ -753,6 +753,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_SCALE_DESC] = "Resize this HUD group.",
     [UI_MENU_HUD_RESET] = "Reset HUD placement",
     [UI_MENU_HUD_RESET_DESC] = "Restore the three HUD groups to their default positions and sizes.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Custom", [UI_MENU_FPS_CUSTOM_LIMIT] = "Custom limit",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Any rate from 30 to 240 frames per second. Unless the monitor runs with "
+                                      "variable refresh (G-Sync, FreeSync), a rate that divides its refresh rate is "
+                                      "the smoothest: 72 or 48 on 144 Hz, 80 or 60 on 240 Hz.",
     [UI_PREP_LEFT_LT1] = "under a minute left",
 };
 
@@ -1427,6 +1432,12 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_SCALE_DESC] = "Изменяет размер этой группы HUD.",
     [UI_MENU_HUD_RESET] = "Сбросить расположение HUD",
     [UI_MENU_HUD_RESET_DESC] = "Вернуть все три группы HUD к стандартным положениям и размерам.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Своё", [UI_MENU_FPS_CUSTOM_LIMIT] = "Своё ограничение",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Любая частота от 30 до 240 кадров в секунду. Если монитор работает без "
+                                      "переменной частоты обновления (G-Sync, FreeSync), плавнее всего частота, на "
+                                      "которую нацело делится частота монитора: 72 или 48 при 144 Гц, 80 или 60 при "
+                                      "240 Гц.",
     [UI_PREP_LEFT_LT1] = "осталось меньше минуты",
 };
 
@@ -2134,6 +2145,11 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_SCALE_DESC] = "Redimensiona este grupo do HUD.",
     [UI_MENU_HUD_RESET] = "Redefinir posição do HUD",
     [UI_MENU_HUD_RESET_DESC] = "Restaura os três grupos do HUD para as posições e tamanhos padrão.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Personalizado", [UI_MENU_FPS_CUSTOM_LIMIT] = "Limite personalizado",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Qualquer taxa de 30 a 240 quadros por segundo. Se o monitor não usa taxa de "
+                                      "atualização variável (G-Sync, FreeSync), a mais suave é uma taxa que divide "
+                                      "exatamente a do monitor: 72 ou 48 em 144 Hz, 80 ou 60 em 240 Hz.",
     [UI_PREP_LEFT_LT1] = "falta menos de um minuto",
 };
 
@@ -2910,6 +2926,9 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_HUD_SCALE_DESC] = "调整此 HUD 分组的大小。",
     [UI_MENU_HUD_RESET] = "重置 HUD 位置",
     [UI_MENU_HUD_RESET_DESC] = "将三个 HUD 分组恢复为默认位置与大小。",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "自定义", [UI_MENU_FPS_CUSTOM_LIMIT] = "自定义上限",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "30 到 240 之间的任意帧率。显示器未使用可变刷新率（G-Sync、FreeSync）时，能整除显示器刷新率的帧率最流畅：144 Hz 下为 72 或 48，240 Hz 下为 80 或 60。",
     [UI_PREP_LEFT_LT1] = "剩余不到一分钟",
 };
 

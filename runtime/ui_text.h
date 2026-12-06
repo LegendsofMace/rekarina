@@ -321,7 +321,9 @@ typedef enum {
     UI_MENU_HUD_MINIMAP_X, UI_MENU_HUD_MINIMAP_Y, UI_MENU_HUD_MINIMAP_SCALE,
     UI_MENU_HUD_POS_X_DESC, UI_MENU_HUD_POS_Y_DESC, UI_MENU_HUD_SCALE_DESC,
     UI_MENU_HUD_RESET, UI_MENU_HUD_RESET_DESC,
-    UI_MENU_LAST_ID = UI_MENU_HUD_RESET_DESC,
+    // The frame limit at any whole rate (ui/menu.cpp row_fps_limit): Custom beside the monitor's rate, and its slider
+    UI_MENU_FPS_CUSTOM, UI_MENU_FPS_CUSTOM_LIMIT, UI_MENU_FPS_CUSTOM_LIMIT_DESC,
+    UI_MENU_LAST_ID = UI_MENU_FPS_CUSTOM_LIMIT_DESC,
     // The entry step's progress picture (ui/prep_screen.cpp, before the game's first frame): a text in every catalog language
     UI_PREP_TITLE,            // the step's name
     UI_PREP_COUNT,            // "%s of %s": done and total

@@ -82,7 +82,8 @@ static const char *const kPad[] = {"REKARINA_PAD_LAYOUT", "REKARINA_PAD_FOLLOW",
 static const char *const kKeys[] = {"REKARINA_MOUSE_SENS", "REKARINA_MOUSE_SENS_Y", "REKARINA_MOUSE_INVERT_Y",
                                     "REKARINA_MOUSE_RAW", "REKARINA_WALK_KEY", "REKARINA_WALK_SCALE",
                                     "REKARINA_CURSOR_HIDE", nullptr};
-static const char *const kPerf[] = {"REKARINA_PERF_OVERLAY", "REKARINA_FPS_LIMIT", "REKARINA_VK_PRESENT", nullptr};
+static const char *const kPerf[] = {"REKARINA_PERF_OVERLAY", "##fps_mode", "REKARINA_FPS_LIMIT", "REKARINA_VK_PRESENT",
+                                    nullptr};   // ##fps_mode: the frame limit's Monitor / Custom row (menu.cpp row_fps_limit)
 static const char *const kSystem[] = {"REKARINA_GPU_INDEX", "##copy_info", "REKARINA_TEX_QUALITY", nullptr};
 
 MenuPicture menu_picture_for(const char *key) {
