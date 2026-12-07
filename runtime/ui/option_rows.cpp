@@ -41,7 +41,7 @@ static const ImU32 kGrey = IM_COL32(111, 108, 92, 255);   // the value not chose
 static float g_scale = 1;
 static bool g_focus_req, g_take_first;   // opt_focus_first: requested / this page's first row takes it
 static char g_focus_key[64];             // opt_focus_key: the row that takes the cursor when it is next drawn
-static bool g_held;                      // the last row's left / right has been held a while (steppers go faster)
+static float g_held_for;                 // seconds the last row's left / right has been held (sliders go faster); 0 none
 static float g_bottom;                   // opt_reserve_bottom: kept free under the panes
 static bool g_disable_next;              // opt_disable_next: the next row is greyed out with g_disable_note
 static const char *g_disable_note;
@@ -239,7 +239,7 @@ static int row_text(const char *key, const char *label, const char *desc, const 
     bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible;
     if (foc) g_cursor_now = ImGui::GetItemID(), g_row_at[0] = ImGui::GetItemRectMin(), g_row_at[1] = ImGui::GetItemRectMax();
     int step = clicked && !off ? 2 : 0;
-    g_held = false;
+    g_held_for = 0;
     if (foc && !off) {
         // the left stick arrives as the D-pad (menu.cpp pad_events)
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) step = -1;
@@ -247,7 +247,7 @@ static int row_text(const char *key, const char *label, const char *desc, const 
         static const ImGuiKey steps[] = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_LeftArrow,
                                          ImGuiKey_RightArrow};
         for (ImGuiKey k : steps) {
-            if (ImGui::GetKeyData(k)->DownDuration > 1.0f) g_held = true;
+            g_held_for = fmaxf(g_held_for, ImGui::GetKeyData(k)->DownDuration);   // -1 while up
             // left and right belong to the row (navigation would otherwise move sideways into the description pane)
             ImGui::SetKeyOwner(k, ImGui::GetItemID());
         }
@@ -430,6 +430,10 @@ static void apply(const char *key, const char *value) {
 }
 
 void opt_save_soon(void) { __atomic_store_n(&g_save_at, plat_now_ns() + 400000000ull, __ATOMIC_RELEASE); }
+
+int opt_text_choice(const char *id, UiTextId label, const char *value, const char *note, UiTextId desc) {
+    return row(id, label, desc, RowView{value, false, true, note, ROW_STEP});
+}
 
 int opt_save_pending(void) { return __atomic_load_n(&g_save_at, __ATOMIC_ACQUIRE) != 0; }
 
@@ -664,7 +668,7 @@ bool opt_choice(const char *key, UiTextId label, const UiTextId *names, int n, U
 }
 
 // The place of x on a slider's bar, 0..1, and the value at a place; a logarithmic bar spreads from log_lo (the bottom
-// of its log part: lo when lo > 0, else twice the step) to hi, and keeps the first 2 % for lo itself (0 = off).
+// of its log part: lo when lo > 0, else a hundredth of hi) to hi, and keeps the first 2 % for lo itself (0 = off).
 static double slider_fill(double x, double lo, double hi, double log_lo, bool log_scale) {
     if (!log_scale) return hi > lo ? (x - lo) / (hi - lo) : 0;
     if (x <= log_lo) return lo < log_lo && x <= lo ? 0 : 0.02;
@@ -686,7 +690,8 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
     char step_text[32];
     snprintf(step_text, sizeof step_text, "%.6g", (double)step_f);
     const double step = strtod(step_text, NULL);
-    const double log_lo = lo > 0 ? lo : step * 2;
+    // Not from the step: the mouse speed's bar (0..10) keeps its log part from 0.1 whatever its step
+    const double log_lo = lo > 0 ? lo : hi / 100;
     const char *set = cfg_get(key);
     const char *src = fallback && !(set && *set) ? fallback : key;   // unset: show the value in effect, the fallback's
     const CfgMeta *m = cfg_meta(src);
@@ -710,11 +715,16 @@ bool opt_slider(const char *key, UiTextId label, float lo, float hi, UiTextId de
         n = round(slider_value(g_drag, lo, hi, log_lo, log_scale) / step) * step;
     } else {
         if (!s) return false;
-        int steps = g_held && (hi - lo) > 40 * step ? 10 : 1;   // held: ten steps at a time over a long range
-        // From a value off the step grid (a default such as 203 with steps of 5, a profile's 0.95) the first step lands
-        // on the next grid point in that direction rather than one beyond the rounded value.
-        double up = floor(v / step + 1e-6) * step, down = ceil(v / step - 1e-6) * step;
-        n = s == 2 ? up + step : s < 0 ? down - step * steps : up + step * steps;
+        // A tap moves one step, the finest change the row offers. Held, left / right go ten steps at a time after a
+        // second over a range of more than 40 steps, a hundred after two and a half seconds over more than 1000 (the
+        // peak brightness in nits), so the far end is a few seconds away whatever the step.
+        const double span = (hi - lo) / step;
+        int steps = s == 2 ? 1 : g_held_for > 2.5f && span > 1000 ? 100 : g_held_for > 1.0f && span > 40 ? 10 : 1;
+        // Each move lands on the grid of its own size: off it (a default such as 203, a profile's 0.95, 103 when the
+        // speed-up starts) the first move goes to the next grid point that way, then 110, 120, ... rather than 113, 123.
+        const double big = step * steps;
+        double up = floor(v / big + 1e-6) * big, down = ceil(v / big - 1e-6) * big;
+        n = s < 0 ? down - big : up + big;
         if (s == 2 && n > hi + step * 0.01) n = lo;   // A past the top goes round; left / right stop at the ends
     }
     n = n < lo ? lo : n > hi ? hi : n;

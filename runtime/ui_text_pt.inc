@@ -717,4 +717,30 @@
     [UI_PREP_NOTE] = "Prepara antes de começar tudo o que o jogo vai desenhar, para que nunca pare durante o jogo. Só demora na primeira vez e após atualizar o controlador gráfico.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "faltam cerca de %d min",
+    [UI_MENU_HUD_LAYOUT] = "Disposição do HUD",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Onde fica o HUD em jogo. Bordas do ecrã coloca corações, botões e minimapa nas laterais "
+                                "em ecrãs ultrawide. Personalizado parte das bordas e permite mover e redimensionar cada "
+                                "grupo. Aplica imediatamente.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Bordas do ecrã",
+    [UI_MENU_HUD_CENTER] = "Centro 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Personalizado",
+    [UI_MENU_HUD_HEALTH_X] = "Corações e magia horizontal",
+    [UI_MENU_HUD_HEALTH_Y] = "Corações e magia vertical",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Tamanho de corações e magia",
+    [UI_MENU_HUD_BUTTONS_X] = "Botões de ação e itens horizontal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Botões de ação e itens vertical",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Tamanho dos botões de ação e itens",
+    [UI_MENU_HUD_MINIMAP_X] = "Minimapa horizontal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minimapa vertical",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Tamanho do minimapa",
+    [UI_MENU_HUD_POS_X_DESC] = "Move para a esquerda ou direita em percentagem da largura da imagem.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Move para baixo ou para cima em percentagem da altura da imagem.",
+    [UI_MENU_HUD_SCALE_DESC] = "Redimensiona este grupo do HUD.",
+    [UI_MENU_HUD_RESET] = "Repor posição do HUD",
+    [UI_MENU_HUD_RESET_DESC] = "Repõe os três grupos do HUD nas posições e tamanhos predefinidos.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Personalizado", [UI_MENU_FPS_CUSTOM_LIMIT] = "Limite personalizado",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Qualquer valor de 30 a 240 fotogramas por segundo. Se o monitor não usar taxa "
+                                      "de atualização variável (G-Sync, FreeSync), o mais fluido é um valor que "
+                                      "divida exatamente a taxa do monitor: 72 ou 48 a 144 Hz, 80 ou 60 a 240 Hz.",
     [UI_PREP_LEFT_LT1] = "falta menos de um minuto",

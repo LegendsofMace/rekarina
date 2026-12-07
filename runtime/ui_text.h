@@ -340,7 +340,16 @@ typedef enum {
     UI_ACH_S_FISH, UI_ACH_S_FISH_DESC, UI_ACH_S_GRASS, UI_ACH_S_GRASS_DESC, UI_ACH_S_POTS, UI_ACH_S_POTS_DESC,
     UI_ACH_S_SONGS, UI_ACH_S_SONGS_DESC, UI_MENU_ACH, UI_MENU_ACH_DESC, UI_MENU_ACH_TOASTS, UI_MENU_ACH_TOASTS_DESC,
     UI_MENU_ACH_SOUND, UI_MENU_ACH_SOUND_DESC,
-    UI_MENU_LAST_ID = UI_MENU_ACH_SOUND_DESC,
+    // The frame limit at any whole rate (ui/menu.cpp row_fps_limit): Custom beside the monitor's rate, and its slider
+    UI_MENU_FPS_CUSTOM, UI_MENU_FPS_CUSTOM_LIMIT, UI_MENU_FPS_CUSTOM_LIMIT_DESC,
+    // Ultrawide HUD placement and custom HUD layout (wide_ui.c, ui/menu.cpp)
+    UI_MENU_HUD_LAYOUT, UI_MENU_HUD_LAYOUT_DESC, UI_MENU_HUD_LAYOUT_EDGES, UI_MENU_HUD_CENTER, UI_MENU_HUD_CUSTOM,
+    UI_MENU_HUD_HEALTH_X, UI_MENU_HUD_HEALTH_Y, UI_MENU_HUD_HEALTH_SCALE,
+    UI_MENU_HUD_BUTTONS_X, UI_MENU_HUD_BUTTONS_Y, UI_MENU_HUD_BUTTONS_SCALE,
+    UI_MENU_HUD_MINIMAP_X, UI_MENU_HUD_MINIMAP_Y, UI_MENU_HUD_MINIMAP_SCALE,
+    UI_MENU_HUD_POS_X_DESC, UI_MENU_HUD_POS_Y_DESC, UI_MENU_HUD_SCALE_DESC,
+    UI_MENU_HUD_RESET, UI_MENU_HUD_RESET_DESC,
+    UI_MENU_LAST_ID = UI_MENU_HUD_RESET_DESC,
     // The entry step's progress picture (ui/prep_screen.cpp, before the game's first frame): a text in every catalog language
     UI_PREP_TITLE,            // the step's name
     UI_PREP_COUNT,            // "%s of %s": done and total

@@ -716,4 +716,31 @@
     [UI_PREP_NOTE] = "Prepara antes de empezar todo lo que el juego va a dibujar, para que nunca se detenga durante la partida. Solo tarda la primera vez y tras actualizar el controlador gráfico.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "quedan unos %d min",
+    [UI_MENU_HUD_LAYOUT] = "Disposición del HUD",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Dónde se sitúa el HUD en partida. Bordes de la pantalla coloca corazones, botones y "
+                                "minimapa en los laterales en pantallas ultrapanorámicas. Personalizado parte de los "
+                                "bordes y permite mover y escalar cada grupo. Se aplica al momento.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Bordes de la pantalla",
+    [UI_MENU_HUD_CENTER] = "Centro 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Personalizado",
+    [UI_MENU_HUD_HEALTH_X] = "Corazones y magia horizontal",
+    [UI_MENU_HUD_HEALTH_Y] = "Corazones y magia vertical",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Tamaño de corazones y magia",
+    [UI_MENU_HUD_BUTTONS_X] = "Botones de acción y objetos horizontal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Botones de acción y objetos vertical",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Tamaño de botones de acción y objetos",
+    [UI_MENU_HUD_MINIMAP_X] = "Minimapa horizontal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minimapa vertical",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Tamaño del minimapa",
+    [UI_MENU_HUD_POS_X_DESC] = "Mueve a izquierda o derecha como porcentaje del ancho de la imagen.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Mueve abajo o arriba como porcentaje del alto de la imagen.",
+    [UI_MENU_HUD_SCALE_DESC] = "Cambia el tamaño de este grupo del HUD.",
+    [UI_MENU_HUD_RESET] = "Restablecer posición del HUD",
+    [UI_MENU_HUD_RESET_DESC] = "Devuelve los tres grupos del HUD a sus posiciones y tamaños predeterminados.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Personalizado", [UI_MENU_FPS_CUSTOM_LIMIT] = "Límite personalizado",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Cualquier valor de 30 a 240 fotogramas por segundo. Si el monitor no usa "
+                                      "frecuencia de actualización variable (G-Sync, FreeSync), lo más fluido es un "
+                                      "valor que divida exactamente su frecuencia: 72 o 48 a 144 Hz, 80 o 60 a 240 "
+                                      "Hz.",
     [UI_PREP_LEFT_LT1] = "queda menos de un minuto",

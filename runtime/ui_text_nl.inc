@@ -717,4 +717,31 @@
     [UI_PREP_NOTE] = "Bouwt vóór het spelen alles wat het spel gaat tekenen, zodat het tijdens het spelen nooit stilstaat. Alleen de eerste keer en na een update van het grafische stuurprogramma duurt dit lang.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "nog ongeveer %d min",
+    [UI_MENU_HUD_LAYOUT] = "HUD-indeling",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Waar de spel-HUD staat. Schermranden plaatst hartjes, knoppen en minikaart aan de "
+                                "zijkanten op ultrawide-schermen. Aangepast begint aan de randen en laat elke groep "
+                                "verplaatsen en schalen. Werkt direct.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Schermranden",
+    [UI_MENU_HUD_CENTER] = "Midden 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Aangepast",
+    [UI_MENU_HUD_HEALTH_X] = "Hartjes en magie horizontaal",
+    [UI_MENU_HUD_HEALTH_Y] = "Hartjes en magie verticaal",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Grootte hartjes en magie",
+    [UI_MENU_HUD_BUTTONS_X] = "Actie- en voorwerpknoppen horizontaal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Actie- en voorwerpknoppen verticaal",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Grootte actie- en voorwerpknoppen",
+    [UI_MENU_HUD_MINIMAP_X] = "Minikaart horizontaal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minikaart verticaal",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Grootte minikaart",
+    [UI_MENU_HUD_POS_X_DESC] = "Verplaats naar links of rechts als percentage van de beeldbreedte.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Verplaats naar onder of boven als percentage van de beeldhoogte.",
+    [UI_MENU_HUD_SCALE_DESC] = "Pas de grootte van deze HUD-groep aan.",
+    [UI_MENU_HUD_RESET] = "HUD-positie herstellen",
+    [UI_MENU_HUD_RESET_DESC] = "Herstel de drie HUD-groepen naar de standaardposities en -groottes.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Aangepast", [UI_MENU_FPS_CUSTOM_LIMIT] = "Eigen limiet",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Elke waarde van 30 tot 240 beelden per seconde. Zonder variabele "
+                                      "verversingssnelheid (G-Sync, FreeSync) loopt een waarde het vloeiendst die de "
+                                      "verversingssnelheid van de monitor precies deelt: 72 of 48 bij 144 Hz, 80 of "
+                                      "60 bij 240 Hz.",
     [UI_PREP_LEFT_LT1] = "nog minder dan een minuut",

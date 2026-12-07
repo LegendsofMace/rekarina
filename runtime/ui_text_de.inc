@@ -717,4 +717,31 @@
     [UI_PREP_NOTE] = "Erstellt vor Spielbeginn alles, was das Spiel zeichnen wird, damit es beim Spielen nie dafür anhält. Lange dauert das nur beim ersten Mal und nach einem Grafiktreiber-Update.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "noch etwa %d Min.",
+    [UI_MENU_HUD_LAYOUT] = "HUD-Anordnung",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Wo das Spiel-HUD sitzt. Bildschirmränder verankert Herzen, Tasten und Minikarte auf "
+                                "Ultrawide-Bildschirmen an den Seiten. Benutzerdefiniert startet an den Rändern und "
+                                "lässt jede Gruppe verschieben und skalieren. Wirkt sofort.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Bildschirmränder",
+    [UI_MENU_HUD_CENTER] = "Mitte 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Benutzerdefiniert",
+    [UI_MENU_HUD_HEALTH_X] = "Herzen und Magie horizontal",
+    [UI_MENU_HUD_HEALTH_Y] = "Herzen und Magie vertikal",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Herzen und Magie Größe",
+    [UI_MENU_HUD_BUTTONS_X] = "Aktions- und Gegenstandstasten horizontal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Aktions- und Gegenstandstasten vertikal",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Aktions- und Gegenstandstasten Größe",
+    [UI_MENU_HUD_MINIMAP_X] = "Minikarte horizontal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minikarte vertikal",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Minikarte Größe",
+    [UI_MENU_HUD_POS_X_DESC] = "Nach links oder rechts in Prozent der Bildbreite verschieben.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Nach unten oder oben in Prozent der Bildhöhe verschieben.",
+    [UI_MENU_HUD_SCALE_DESC] = "Größe dieser HUD-Gruppe anpassen.",
+    [UI_MENU_HUD_RESET] = "HUD-Anordnung zurücksetzen",
+    [UI_MENU_HUD_RESET_DESC] = "Setzt die drei HUD-Gruppen auf Standardposition und -größe zurück.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Eigenes", [UI_MENU_FPS_CUSTOM_LIMIT] = "Eigenes Limit",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Jede Bildrate von 30 bis 240 Bildern pro Sekunde. Ohne variable "
+                                      "Bildwiederholrate (G-Sync, FreeSync) läuft eine Rate am flüssigsten, die die "
+                                      "Bildwiederholrate des Monitors ohne Rest teilt: 72 oder 48 bei 144 Hz, 80 oder "
+                                      "60 bei 240 Hz.",
     [UI_PREP_LEFT_LT1] = "noch unter einer Minute",

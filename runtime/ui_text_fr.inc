@@ -720,4 +720,31 @@
     [UI_PREP_NOTE] = "Prépare avant le début de la partie tout ce que le jeu va dessiner, pour qu'il ne s'arrête jamais en cours de jeu. Ce n'est long que la première fois et après une mise à jour du pilote graphique.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "environ %d min restantes",
+    [UI_MENU_HUD_LAYOUT] = "Disposition du HUD",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Position de l'interface en jeu. Bords de l'écran place cœurs, boutons et minicarte sur "
+                                "les bords en format ultra-large. Personnalisé part des bords et permet de déplacer et "
+                                "redimensionner chaque groupe. S'applique immédiatement.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Bords de l'écran",
+    [UI_MENU_HUD_CENTER] = "Centre 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Personnalisé",
+    [UI_MENU_HUD_HEALTH_X] = "Cœurs et magie horizontal",
+    [UI_MENU_HUD_HEALTH_Y] = "Cœurs et magie vertical",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Taille cœurs et magie",
+    [UI_MENU_HUD_BUTTONS_X] = "Boutons d'action et objets horizontal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Boutons d'action et objets vertical",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Taille boutons d'action et objets",
+    [UI_MENU_HUD_MINIMAP_X] = "Minicarte horizontal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minicarte vertical",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Taille de la minicarte",
+    [UI_MENU_HUD_POS_X_DESC] = "Déplace à gauche ou à droite en pourcentage de la largeur de l'image.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Déplace en bas ou en haut en pourcentage de la hauteur de l'image.",
+    [UI_MENU_HUD_SCALE_DESC] = "Redimensionne ce groupe du HUD.",
+    [UI_MENU_HUD_RESET] = "Réinitialiser la position du HUD",
+    [UI_MENU_HUD_RESET_DESC] = "Rétablit les positions et tailles par défaut des trois groupes du HUD.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Personnalisée", [UI_MENU_FPS_CUSTOM_LIMIT] = "Limite personnalisée",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "N'importe quelle valeur de 30 à 240 images par seconde. Si l'écran ne "
+                                      "fonctionne pas en fréquence variable (G-Sync, FreeSync), la plus fluide est "
+                                      "une valeur qui divise exactement sa fréquence : 72 ou 48 à 144 Hz, 80 ou 60 à "
+                                      "240 Hz.",
     [UI_PREP_LEFT_LT1] = "moins d'une minute restante",
