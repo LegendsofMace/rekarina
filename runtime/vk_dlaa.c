@@ -5061,7 +5061,13 @@ static void vk_dlaa_pass_(VkExec *ex) {
 // (sharpen_out), and the present leaves it alone.
 int vk_dlaa_sharpens(void) {
     static int on = -1;
-    if (on < 0) on = rt_knob("DLAA_SHARPEN", "1");
+    if (on < 0) {
+        // The CPU projection jitter (scene_projection_enabled) gives DLSS real sub-pixel samples, so the standing-camera
+        // softness this sharpening evens out is gone and the 1:1 RCAS only over-sharpens DLSS's picture (crunchy grass,
+        // shimmer). Unset, it is off while that jitter runs; REKARINA_DLAA_SHARPEN=1 or 0 still decides when given.
+        const char *set = cfg_get("REKARINA_DLAA_SHARPEN");
+        on = set && *set ? rt_knob("DLAA_SHARPEN", "1") : !scene_projection_enabled();
+    }
     // FSR 1 runs its own RCAS (vk_fsr_scene); past the game's scaler sharpen_out does (out_sharpness)
     return on && dl_active() && !fsr3() && !fsr1() && vk_dlaa_up_sharpness() < 0 && !past_on();
 }
