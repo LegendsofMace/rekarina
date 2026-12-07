@@ -45,6 +45,7 @@ static int save_ok = 1;                         // the last cfg_save_to wrote (o
 // Every name the runtime reads (and the patch sets in generated/), without the prefix. A file key outside this list is
 // logged as unknown. A new variable goes here too, or its ini key logs a harmless "unknown key" line.
 static const char *const known[] = {
+    "SKIN_MOTION", "MOTION_GUARD_DEGREES",   // docs/skin-motion.md
     "AB", "ACHIEVEMENTS", "ACHIEVEMENT_SOUND", "ACHIEVEMENT_TEST", "ACHIEVEMENT_TOASTS", "AMIIBO_DIR", "AMIIBO_KEY", "AMIIBO_LAST", "ANISO", "ARRIVE_HOLD", "ARRIVE_HOLD_MS", "ARRIVE_MIN_MS", "ARRIVE_FADE_MS", "ARRIVE_TRACE", "ARRIVE_POOL_MS", "TPOOL_CHECK_EVERY", "APP_POOL", "ASPECT", "ASPECT_PATCH", "ASSUME_FOCUS", "ASTC", "ASTC_BC", "ASTC_TIME", "TEX_CACHE", "TEX_CACHE_MB", "ASYNC_PREEMPT", "AUDIO", "AUDIO_CHANNELS", "AUDIO_OFF", "AUDIO_PREFILL_MS", "AUDIO_RAMP",
     "BACKGROUND_WINDOW", "BENCHMARK", "BIND_A", "BIND_B", "BIND_DOWN", "BIND_L", "BIND_LCLICK", "BIND_LEFT", "BIND_LSTICK_DOWN", "BIND_LSTICK_LEFT",
     "BIND_LSTICK_RIGHT", "BIND_LSTICK_UP", "BIND_MINUS",
@@ -105,6 +106,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"HDR_BLOOM", "display"}, {"HDR_LOCAL_EXPOSURE", "display"},
     {"HDR_ADAPTATION_TARGET", "display"}, {"HDR_ADAPTATION_MIN_STOPS", "display"}, {"HDR_ADAPTATION_MAX_STOPS", "display"},
     {"SHADOW_RES", "display"}, {"SUN_SHADOW", "display"}, {"FAR_SHADOW", "display"}, {"GRASS_DISTANCE", "display"},
+    {"SKIN_MOTION", "display"}, {"MOTION_GUARD_DEGREES", "display"},
     {"DLAA", "display"}, {"DLSS", "display"}, {"DLSS_INTERFACE_RECOMPOSITION", "diagnostics"}, {"DLSS_PREBLOOM", "display"}, {"DLSS_PREDOF", "display"}, {"DOF_FOCUS_INTERPOLATION", "display"}, {"DLSS_PRESET", "display"}, {"DLSS5", "display"}, {"DLSS5_SCALE", "display"}, {"DLSS5_DETAIL", "display"}, {"DLSS5_COLOR", "display"}, {"DLSS5_GUARD", "display"}, {"DLSS5_STYLE", "display"}, {"DLSS5_INTENSITY", "display"}, {"DLSS5_STRUCTURE", "display"}, {"DLSS5_TONE", "display"}, {"DLSS5_SKIN", "display"}, {"FSR_VERSION", "display"}, {"FSR_LIB", "display"}, {"DLSS_CHAR_MASK", "display"}, {"FXAA", "display"},
     {"TAA", "display"}, {"FRAMEGEN", "display"}, {"FRAMEGEN_MULT", "display"}, {"REFLEX", "display"}, {"ANTILAG", "display"}, {"GAME_ASPECT", "display"}, {"GAME_RES", "display"}, {"HUD_EDGES", "display"},
     {"HUD_LAYOUT", "display"}, {"HUD_HEALTH_X", "display"}, {"HUD_HEALTH_Y", "display"}, {"HUD_HEALTH_SCALE", "display"},
@@ -166,6 +168,8 @@ static const CfgMeta metas[] = {
     {"PLAIN_SCALER", "auto", "auto|0|1", LIVE},   // vk_dlaa.c plain_wanted, plain_dispatch
     {"DLAA", "0", "0|1", RESTART}, {"DLSS", "dlaa", "dlaa|quality|balanced|performance|ultra_performance", LIVE},
 #ifdef GAME_OOT
+    {"SKIN_MOTION", "0", "0|1", RESTART},   // docs/skin-motion.md: skinned draws get their own motion vectors (OoT)
+    {"MOTION_GUARD_DEGREES", "60", "35|45|60", RESTART},   // vk_skin_motion.inc: parts turning past this are depth-checked
     {"DLSS_PREBLOOM", "1", "0|1", RESTART},   // patches.c: checked reconstruction before the guest bloom
     {"DLSS_PREDOF", "0", "0|1", RESTART},     // patches.c: opt-in reconstruction before guest depth of field
     {"DOF_FOCUS_INTERPOLATION", "1", "0|1", LIVE},
