@@ -119,6 +119,19 @@ void vk_mvprev_draw(VkExec *ex);   // vk_mvprev.c: notes the scene draw's object
 int vk_mvobj_execute(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth, VkFormat depth_fmt, uint32_t w,
                      uint32_t h);
 int vk_dlaa_prev_camera(VkDescriptorBufferInfo *out, float jitter[2]);
+// REKARINA_SKIN_MOTION (docs/skin-motion.md; adapted from arnaudcouturier/rekarina 269486e/c3e6f9c, GPL-3.0, after
+// ShortFuse's NX2navi, MIT): skinned OoT draws get their own motion over the camera's. Off by default; then none of
+// these is reached from a frame's path. vk_fg_pose_prepare (vk_exec_draw.c) resolves the frame's skinned draws against
+// last frame's; vk_mvobj_execute_tok records the paired ones (only those, for that projection token) through
+// vk_mvobj_execute; vk_dlaa_pose_depth: last frame's view distances and its jitter and clip.w terms (model_motion.frag).
+#include "motion_vectors.h"
+#include "scene_projection.h"
+int vk_dlaa_fg_only(void);
+int vk_dlaa_pose_depth(uint64_t frame, uint32_t w, uint32_t h, VkDescriptorImageInfo *out, float history[4]);
+const SceneProjection *vk_dlaa_previous_projection(uint64_t frame);
+int vk_fg_pose_prepare(VkExec *ex, uint64_t cam, VkImage depth, uint32_t w, uint32_t h, uint64_t token);
+int vk_mvobj_execute_tok(VkExec *ex, uint64_t cam, VkImageView mv, VkImageView depth, VkFormat depth_fmt, uint32_t w,
+                         uint32_t h, uint64_t token);
 // vk_mvcheck.c (REKARINA_MV_CHECK, test): mv_pass hands it the motion image after the camera pass and, after the object
 // pass, the motion image again and the scene light target it ran on; it measures how well the vectors fit the picture.
 void vk_mvcheck_camera(VkCommandBuffer cb, VkImage mv, uint32_t w, uint32_t h, float jx, float jy);

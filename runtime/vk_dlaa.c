@@ -5572,3 +5572,56 @@ void vk_ngxfg_release(void) {
 }
 
 #include "vk_dlss5.inc"
+
+// ---- REKARINA_SKIN_MOTION (docs/skin-motion.md): the model motion controls the skinned motion pass reads.
+// Adapted from arnaudcouturier/rekarina 269486e/c3e6f9c (GPL-3.0), after ShortFuse's NX2navi (MIT). Off by default:
+// vk_dlaa_model_motion is 0 and nothing below changes a frame.
+static int skin_motion_setting(void) {
+    static int on = -1;
+    if (on < 0) on = cfg_bool("REKARINA_SKIN_MOTION");
+    return on;
+}
+static MotionVectorsMode skin_mv_mode = MOTION_VECTORS_HYBRID;
+static int skin_reverse_only;
+MotionVectorsMode vk_dlaa_motion_vectors(void) { return __atomic_load_n(&skin_mv_mode, __ATOMIC_RELAXED); }
+void vk_dlaa_set_motion_vectors(MotionVectorsMode mode) {
+    if (mode >= MOTION_VECTORS_OFF && mode <= MOTION_VECTORS_HYBRID) __atomic_store_n(&skin_mv_mode, mode, __ATOMIC_RELAXED);
+}
+int vk_dlaa_model_motion(void) { return skin_motion_setting() && motion_vectors_models(vk_dlaa_motion_vectors()); }
+int vk_dlaa_record_model_motion(void) { return vk_dlaa_model_motion() && dl_active() && !fsr1(); }
+int vk_dlaa_reverse_only_requested(void) { return __atomic_load_n(&skin_reverse_only, __ATOMIC_RELAXED); }
+void vk_dlaa_set_reverse_only(int enabled) { __atomic_store_n(&skin_reverse_only, !!enabled, __ATOMIC_RELAXED); }
+int vk_dlaa_reverse_only(void) { return vk_dlaa_reverse_only_requested(); }
+int vk_dlaa_fg_only(void) { return 0; }
+
+const SceneProjection *vk_dlaa_previous_projection(uint64_t frame) {
+    return frame && D.projection_history.token && D.projection_history_frame == frame - 1 ? &D.projection_history : NULL;
+}
+
+// Last frame's view distances (mv_pass's depth_out with REKARINA_DLAA_ZFIT) for the depth-guarded model motion
+// shader, noted by skin_pose_note at the end of mv_pass.
+static struct {
+    uint64_t frame;
+    uint32_t w, h;
+    VkImageView view;
+    float history[4];   // last frame's jitter, its projection's clip.w terms (view_to_clip[11], [15])
+    int valid;
+} SKP;
+
+static void skin_pose_note(const struct Size *e, int zfit, float jx, float jy) {
+    if (!skin_motion_setting()) return;
+    SKP.valid = zfit && D.fg_cam_ok;
+    SKP.frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    SKP.w = e->w, SKP.h = e->h;
+    SKP.view = e->dist_view[e->dist_cur ^ 1];   // after mv_pass's flip: the one it just wrote
+    SKP.history[0] = jx, SKP.history[1] = jy;
+    SKP.history[2] = D.fg_cam.view_to_clip[11], SKP.history[3] = D.fg_cam.view_to_clip[15];
+}
+
+int vk_dlaa_pose_depth(uint64_t frame, uint32_t w, uint32_t h, VkDescriptorImageInfo *image, float history[4]) {
+    if (!SKP.valid || !SKP.view || SKP.w != w || SKP.h != h || !frame || SKP.frame != frame - 1 ||
+        fabsf(SKP.history[2]) < 1e-6f) return 0;
+    *image = (VkDescriptorImageInfo){D.mv_samp, SKP.view, VK_IMAGE_LAYOUT_GENERAL};
+    memcpy(history, SKP.history, sizeof SKP.history);
+    return 1;
+}

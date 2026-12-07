@@ -11,6 +11,7 @@
 #include <string.h>
 #include "nvn.h"
 #include "scene_projection.h"
+#include "tracked_model.h"
 
 #define MAGIC(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define FITS(T, H) _Static_assert(sizeof(T) <= sizeof(H), #T " exceeds the reserved size of " #H)
@@ -147,6 +148,7 @@ enum {
     OP_PUSH_CONST, OP_DRAW_MESH, OP_DRAW_MESH_IND, OP_FENCE_SYNC, OP_COPY_IMAGE_STRIDE,   // NVN2 (nvn_api_ns2.c)
 #endif
     OP_SCENE_PROJECTION,
+    OP_MODEL_SCOPE,   // REKARINA_SKIN_MOTION: p_model_scope, host-only (nvn_api_cmd.c inline_recording)
     OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
@@ -176,6 +178,11 @@ typedef struct {
     p_bind_buf bind;
     p_scene_projection scene;
 } p_projection_bind;
+// Tracked model scope emitted around a CallCommands block of a model work entry (OP_MODEL_SCOPE, REKARINA_SKIN_MOTION).
+typedef struct {
+    TrackedModelSample model;
+    uint64_t bytes;
+} p_model_scope;
 // src: NVN 55 *Deferred binds keep the game's handle array pointer (read at submit into h, see hle_nvn.c resolve_deferred); 0 = immediate
 typedef struct { int32_t stage, first, n, pad_; uint64_t src; uint64_t h[32]; } p_bind_handles; // Separate texture / sampler handles
 typedef struct { int32_t face, value_mask, mask, ref, which; } p_stencil;  // which: 0 value mask 1 write mask 2 reference value

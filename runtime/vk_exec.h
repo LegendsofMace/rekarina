@@ -109,6 +109,9 @@ typedef struct VkExec {
     NVNbufferRange vbuf[16];             // OP_BIND_VBUF
     p_bind_buf ubo[6][18], ssbo[6][16];  // OP_BIND_UBO / OP_BIND_SSBO per stage and index
     p_scene_projection scene_projection; // scene projection bound with stage 0 slot 0 (OP_BIND_UBO tail)
+    TrackedModelSample tracked_model;    // REKARINA_SKIN_MOTION: the tracked model sample of the current draw
+    const p_model_scope *work_scope;     // REKARINA_SKIN_MOTION: the active OP_MODEL_SCOPE record, NULL outside one
+    uintptr_t work_scope_end;            // byte address where work_scope expires
     uint64_t tex[6][128], samp[6][128], img[6][32];   // OP_BIND_TEX / OP_BIND_SAMP / OP_BIND_IMG handles per stage
 #ifdef GAME_OOT
     int hdr_meter_written;              // the pass records 32x18 eye adaptation samples for host readback
@@ -184,7 +187,9 @@ extern _Thread_local int vk_par_worker;
 extern int vk_par_walk;   // the replay thread walks a stretch: binds are stored, nothing is looked up yet
 extern PlatMutex vk_par_lock;
 void vk_exec_par_restart(VkExec *ex);
-void vk_exec_par_join(void);   // every chunk handed out is recorded (vk_sync_split calls it)
+void vk_exec_par_join(void);
+// vk_exec.c: the draw's place in the command stream, the same on the replay thread and the chunk workers.
+uint64_t vk_exec_stream_pos(void);   // every chunk handed out is recorded (vk_sync_split calls it)
 // vk_exec_draw.c: what the draws of a stretch read is made on the replay thread before the chunks are handed out (the
 // stand-ins, the limits, the global memory table and write log of the submission).
 void vk_exec_draw_par_prepare(VkExec *ex);

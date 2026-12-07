@@ -59,6 +59,11 @@ static int nfw;
 
 static _Thread_local uint64_t par_fence;   // this thread records a chunk of the submission with this value (par_run)
 uint64_t vk_exec_recording_fence(void) { return x_here ? X.fence : par_fence; }
+// The draw's place in the command stream, the same on the replay thread and the chunk workers (REKARINA_SKIN_MOTION:
+// vk_skin_motion.inc numbers the draws of one model in that order). Adapted from arnaudcouturier/rekarina 269486e.
+static uint64_t x_stream_pos;
+static _Thread_local uint64_t tl_stream_pos;
+uint64_t vk_exec_stream_pos(void) { return tl_stream_pos; }
 
 // ---- Draw stretches on worker threads: the types (the comment and the code are at par_try)
 #define PAR_CHUNKS 12                    // chunks of one stretch, and chunk threads, at most
@@ -85,6 +90,7 @@ typedef struct {
     VkRenderingAttachmentInfo ca[8], da, sa;
     uint32_t crumb;                      // DEBUG-PARCRUMB: stretch serial * 16 + chunk; 0: no crumbs
     uint64_t asof;                       // vk_texture_asof_mark when the stretch was handed out: its lookups' limit
+    uint64_t pos0;                       // x_stream_pos at the chunk's start (vk_exec_stream_pos)
     uint32_t updn, useq;                 // inline uniform updates noted and snapshot drops by them at the handout
     uint32_t pass_step;                  // pass marks: the step of the stretch's pass in its submission
     uint16_t chunk, nchunks;             // pass marks: this chunk's place in the stretch, the chunks asked for
@@ -1673,6 +1679,7 @@ int vk_exec_op_quiet(uint32_t op) {
     case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
     case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_SET_RT:
     case OP_RENDER_ENABLE: case OP_RENDER_COND:
+    case OP_MODEL_SCOPE:   // REKARINA_SKIN_MOTION: host-only bookkeeping (state_op)
 #ifdef GAME_NS2
     case OP_DRAW_MESH: case OP_DRAW_MESH_IND: case OP_PUSH_CONST: case OP_COPY_IMAGE_STRIDE:
 #endif
@@ -1708,7 +1715,13 @@ static void bind_ubo_op(VkExec *ex, const op_hdr *h) {
 static int state_op(VkExec *ex, const op_hdr *h) {
     const void *a = nvn_op_payload(h);
     switch (h->op) {
-    case OP_BEGIN: break;
+    case OP_BEGIN: ex->work_scope = NULL; break;
+    case OP_MODEL_SCOPE:   // REKARINA_SKIN_MOTION: the model whose inlined work block follows, until work_scope_end
+        if (!ex->work_scope) {
+            ex->work_scope = a;
+            ex->work_scope_end = (uintptr_t)nvn_op_next(h) + ex->work_scope->bytes;
+        }
+        break;
     case OP_VIEWPORTS: {
         const p_viewports *v = a;
         for (int i = 0; i < v->n && v->first + i < 16; i++)
@@ -1936,9 +1949,11 @@ static void par_run(ParJob *j) {
             if ((uintptr_t)h < lim) break;
             _mm_pause();
         }
+        if (ex->work_scope && (uintptr_t)h >= ex->work_scope_end) ex->work_scope = NULL;
         const void *a = nvn_op_payload(h);
         uint32_t op = h->op;
         if (par_is_draw(op)) {
+            tl_stream_pos = j->pos0 + di + 1;
             if (PAR.cbst > 1) vk_sync_cbst(j->cst, VK_CBST_K_DRAW, 1u << VK_CBST_HANDED, -1, -1, who);   // before its binds and draw
             vk_exec_oq_worker_slot(j->slot[di++]);
             vk_exec_op_draw(ex, op, a);
@@ -2485,7 +2500,7 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
                      (int32_t)(serial << 4 | (uint32_t)(k & 15)), "the replay thread");                                     \
         j->st = *ex, j->from = (first_op), j->to = NULL, j->cb = cbs[k];                                                    \
         j->crumb = crumb0 ? crumb0 | (uint32_t)(k & 15) : 0;                                                                \
-        j->asof = asof_mark, j->updn = upd_mark, j->useq = useq_mark;                                                       \
+        j->asof = asof_mark, j->updn = upd_mark, j->useq = useq_mark, j->pos0 = x_stream_pos;                                                     \
         j->pass_step = pstep, j->chunk = (uint16_t)k, j->nchunks = (uint16_t)want, j->begin = (uint8_t)pbegin;            \
         j->slot = PAR.slots + PAR.nslots, j->cond = PAR.conds + PAR.nconds;                                                 \
         memcpy(j->ca, PAR.ca, sizeof j->ca), j->da = PAR.da, j->sa = PAR.sa, j->ri = PAR.ri;                                \
@@ -2502,9 +2517,11 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
     PAR_JOB_OUT(h);
     PfCur pf = {0};
     for (const op_hdr *o = h; o != e; pf.n--, o = nvn_op_next(o)) {
+        if (ex->work_scope && (uintptr_t)o >= ex->work_scope_end) ex->work_scope = NULL;
         uint32_t op = o->op;
         pf_step(&pf, o);
         if (par_is_draw(op)) {
+            x_stream_pos++;
             vk_exec_frame.draws_seen++;
 #ifdef GAME_NS2
             // An emulated mesh draw that runs (as vk_exec_draw.c mesh_emulate decides, from the same state) ends the
@@ -2626,9 +2643,11 @@ static const op_hdr *exec_op_(VkExec *ex, const op_hdr *h, int depth, int holdab
             if (after) return after;
         }
         if (h->op != OP_JUMP && !vk_exec_op_quiet(h->op)) vk_exec_op_window++;
+        if (ex->work_scope && (uintptr_t)h >= ex->work_scope_end) ex->work_scope = NULL;
         switch (h->op) {
-        case OP_END: *stop = 1; return h;
-        case OP_BEGIN: break;
+        case OP_END: ex->work_scope = NULL; *stop = 1; return h;
+        case OP_BEGIN: ex->work_scope = NULL; break;
+        case OP_MODEL_SCOPE: state_op(ex, h); break;   // REKARINA_SKIN_MOTION
         case OP_JUMP: return (const op_hdr *)(uintptr_t)((const p_jump *)a)->target;
         case OP_CALL:
             if (depth >= CALL_DEPTH) rt_fatal("vk: command buffer calls nested deeper than %d", CALL_DEPTH);
@@ -2652,6 +2671,7 @@ static const op_hdr *exec_op_(VkExec *ex, const op_hdr *h, int depth, int holdab
             bind_ubo_op(ex, h);
             break;
         case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_UPDATE_UB: case OP_DRAW_IDX_IND: case OP_DISPATCH_IND:
+            if (h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) tl_stream_pos = ++x_stream_pos;
             if (h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) vk_exec_frame.draws_seen++, split_draws++;
             if (h->op == OP_DISPATCH || h->op == OP_DISPATCH_IND) vk_exec_frame.dispatches++, split_draws++;
         case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:

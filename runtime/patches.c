@@ -87,3 +87,4 @@ void *rt_patch_page(void) {
 }
 
 #include "scene_projection_impl.h"
+#include "tracked_model_cpu_impl.h"   // REKARINA_SKIN_MOTION (set tracked_models)

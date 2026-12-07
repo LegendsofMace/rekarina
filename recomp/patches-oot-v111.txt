@@ -831,3 +831,13 @@ site wide_ui main 152cd98 ad4207e0 ad4207e0 94e5cf86                            
 site wide_ui main 152cdd4 b9403008 b9403008 94e5cf73                               # parent transform: ldr w8, [x0, #0x30]; bl page+0xba0
 site wide_ui main 152ce64 fc04c263 fc04c263 94e5cf4b                               # translation stored: stur d3, [x19, #0x4c]; bl page+0xb90
 site wide_ui main 152ac40 2d4b0400 2d4b0400 94e5d7d0                               # drawn size: ldp s0, s1, [x0, #0x58]; bl page+0xb80
+
+# Tracked model pose hooks (runtime/tracked_model_cpu_impl.h, adapted from arnaudcouturier/rekarina 269486e, GPL-3.0,
+# after ShortFuse's NX2navi, MIT). Records FMDL model lifetimes and skeleton buffer rings so the skinned motion pass
+# (runtime/vk_skin_motion.inc) can pair each draw with its exact previous-frame joint palette. Off by default
+# (REKARINA_SKIN_MOTION=0): the game runs its original instructions. Arnaud's fork uses page slots 0xd60..0xd80, which
+# v2.0.10 hooks already hold here, so these take the free slots 0xb90, 0xba0 and 0xbb0.
+set tracked_models REKARINA_SKIN_MOTION 0
+site tracked_models main 4f7a30 94000b54 9526a458     # bl main+0x4fa780 -> bl page+0xb90 (model_destroy_hook)
+site tracked_models main 4fc9ac 940005bd 9526907d     # bl main+0x4fe0a0 -> bl page+0xba0 (model_construct_hook)
+site tracked_models main 4fcb78 97fffd82 9526900e     # bl main+0x4fc180 -> bl page+0xbb0 (model_buffers_hook)
