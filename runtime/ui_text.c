@@ -585,6 +585,8 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                  " In play it also names the place you are in, in the game's own words, your age and your hearts.",
 
     [UI_MENU_ADV_WARNING] = "These settings are for testing and troubleshooting. Change them only when you know why.",
+    [UI_MENU_DLSSG_UI_RECONSTRUCTION] = "DLSSG UI Reconstruction",
+    [UI_MENU_DLSSG_UI_RECONSTRUCTION_DESC] = "Keeps the HUD and overlay separate from the scene for DLSS Frame Generation. Requires a supported scene and Streamline bridge.",
     [UI_MENU_GROUP_SCHED] = "Scheduling", [UI_MENU_GROUP_SHADERS] = "Shaders and pipelines",
     [UI_MENU_GROUP_TEXMEM] = "Textures and memory", [UI_MENU_GROUP_FIXES] = "Render fixes",
     [UI_MENU_GROUP_VULKAN] = "Vulkan", [UI_MENU_GROUP_DIAG] = "Diagnostics",

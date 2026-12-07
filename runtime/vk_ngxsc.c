@@ -429,7 +429,8 @@ VkResult vk_ngxsc_acquire(uint64_t timeout, uint32_t *idx) {
 }
 
 void vk_ngxsc_frame(VkCommandBuffer cb, uint32_t idx, VkImageLayout *last, VkPipelineStageFlags2 *stage,
-                    VkAccessFlags2 *write, VkImage hudless, VkImageView hudless_view, VkFormat hudless_fmt, int gen) {
+                    VkAccessFlags2 *write, VkImage hudless, VkImageView hudless_view, VkFormat hudless_fmt,
+                    VkImage ui_alpha, VkImageView ui_alpha_view, int gen) {
     if (idx >= SC_FRAMES) return;
     ScImage *f = &X.frame[idx];
     barrier(cb, f->img, *last, VK_IMAGE_LAYOUT_GENERAL, *stage, *write, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -444,6 +445,7 @@ void vk_ngxsc_frame(VkCommandBuffer cb, uint32_t idx, VkImageLayout *last, VkPip
         int want = mult - 1 < SC_GEN ? mult - 1 : SC_GEN;
         VkNgxImage fr = {f->img, f->view, X.fmt, X.ext.width, X.ext.height};
         VkNgxImage hl = {hudless, hudless_view, hudless_fmt, X.ext.width, X.ext.height};
+        VkNgxImage uia = {ui_alpha, ui_alpha_view, VK_FORMAT_R16_SFLOAT, X.ext.width, X.ext.height};
         VkNgxImage out[SC_GEN];
         for (int i = 0; i < SC_GEN; i++) {
             ScImage *g = &X.gen[set][i];
@@ -452,8 +454,9 @@ void vk_ngxsc_frame(VkCommandBuffer cb, uint32_t idx, VkImageLayout *last, VkPip
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
         }
         int hl_ok = hudless && hudless_view && hudless_fmt == X.fmt;
+        int uia_ok = hl_ok && ui_alpha && ui_alpha_view;
         uint64_t t0 = plat_now_ns();
-        made = vk_ngxfg_evaluate(cb, &fr, hl_ok ? &hl : NULL, out, want);
+        made = vk_ngxfg_evaluate(cb, &fr, hl_ok ? &hl : NULL, uia_ok ? &uia : NULL, out, want);
         uint64_t w = plat_now_ns() - t0;
         plat_mutex_lock(&X.m);
         X.ev_ns += w, X.evs++;

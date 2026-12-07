@@ -1486,6 +1486,7 @@ static void clear_color(VkExec *ex, const p_clear_color *c) {
         return;
     }
     const VkExecTarget *t = &ex->color[i];
+    vk_interface_coverage_write(t->image, t->img ? t->img->addr : 0);
     VkClearColorValue cv;
     memcpy(cv.float32, c->rgba, sizeof cv.float32);   // integer targets: the payload's bits as the front end stored them
     if (whole_target(ex, t)) {
@@ -2329,9 +2330,10 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
 #endif
         if (par_is_draw(op)) {
             unsigned role = op == OP_DRAW ? ((const p_draw *)nvn_op_payload(e))->draw_role :
-                            op == OP_DRAW_IDX ? ((const p_draw_idx *)nvn_op_payload(e))->draw_role : 0;
-            // Checked bloom, DOF, and tonemap draws publish ordered resource handoffs on the replay thread.
-            if (role & (DRAW_ROLE_SCENE_TONEMAP | DRAW_ROLE_DOF_MASK | VK_BLOOM_ROLE_MASK)) break;
+                            op == OP_DRAW_IDX ? ((const p_draw_idx *)nvn_op_payload(e))->draw_role :
+                            op == OP_DRAW_IDX_IND ? ((const p_draw_idx_ind *)nvn_op_payload(e))->draw_role : 0;
+            // Scene output, bloom, DOF, and checked interface draws publish ordered resource handoffs on the replay thread.
+            if ((role & ~DRAW_ROLE_INTERFACE) || (role && ex->interface_coverage)) break;
             nd++;
             continue;
         }
@@ -2367,7 +2369,7 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
         ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
         vk_exec_pass_begin(ex);
     }
-    if (ex->pass_noatt) {
+    if (ex->pass_noatt || vk_interface_coverage_serial_required(ex)) {
         par_short_note(OP_COUNT_ + 2, nd);
         return NULL;
     }
@@ -2619,7 +2621,7 @@ static const op_hdr *exec_op_(VkExec *ex, const op_hdr *h, int depth, int holdab
         const void *a = nvn_op_payload(h);
         vk_exec_cur_op = h;
         if (PAR.active && par_join_op(h->op)) par_why = 1 + (int)h->op, vk_exec_par_join();
-        if (!depth && par_is_draw(h->op) && x_here && par_on()) {
+        if (!depth && par_is_draw(h->op) && x_here && par_on() && !vk_interface_coverage_serial_required(ex)) {
             const op_hdr *after = par_try(ex, h);
             if (after) return after;
         }
@@ -3072,6 +3074,7 @@ uint64_t gfx_sync_fence(uint64_t f) {
             // this thread waits for it.
             vk_replay_flush_held();
         } else {
+            vk_present_drain();
             flush_req = 1;
             vk_sync_submit(NULL, 0);
             flush_req = 0;
@@ -3180,6 +3183,7 @@ static int exec_record_(VkCommandBuffer cb, const uint64_t *handles, int n, uint
     ex->relaxed_at = -1;
     ex->nfbl = 0;   // the previous command buffer ended with a full barrier: every image is in GENERAL
     ex->prebloom_tonemap = vk_dlaa_prebloom_enabled() && !vk_dlaa_fsr1();
+    ex->interface_coverage = vk_interface_coverage_enabled();
     vk_exec_frame.submits++;
     split_draws = part_start = 0;
     part_t0 = kern_now_ns();

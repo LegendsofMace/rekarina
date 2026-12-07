@@ -50,7 +50,14 @@ typedef struct VkExec {
     int in_pass;                         // inside vkCmdBeginRendering
     int pass_rec0;                       // recorded when the open pass began (vk_exec.c clear_after_draws)
     unsigned draw_role;                  // scoped to a checked postprocess draw
+    uint32_t direct_draw_source;
     unsigned scene_output_role;          // scoped to a checked scene output / tonemap draw
+    VkImage interface_copy_source;       // confirmed window-encode input, committed only after the draw is recorded
+    VkImageView interface_replay_view;
+    VkPipeline interface_replay_pipeline;
+    const VkPipeInfo *interface_replay_info;
+    int interface_draw;                  // this draw was recorded inside the guest interface renderer
+    int interface_coverage;              // DLSS-G UI reconstruction latched for this submission
     int prebloom_tonemap;                // checked pre-bloom tonemap routing enabled for this submission
     uint32_t dirty;                      // VK_EXEC_DIRTY_*
     // Pass marks (vk.h vk_pass_mark_begin): the open pass's record (NULL: none or marks off), vk_exec_frame.draws when

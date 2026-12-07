@@ -1223,7 +1223,7 @@ static int picture_into(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat
 // 80 by default), the colour profile or FSR's scaling applied to one of them alone differed over the whole scene.
 // full: the game's picture took the whole path (it was in GENERAL). REKARINA_FG_HUDLESS_PLAIN=1: the bilinear blit alone,
 // as before (test).
-static VkImage hudless_record(VkCommandBuffer cb, unsigned slot, int w, int h, const int rect[4], const int to[4], int full) {
+static VkImage hudless_record(uint64_t frame, VkCommandBuffer cb, unsigned slot, int w, int h, const int rect[4], const int to[4], int full) {
     VkImage pic;
     VkImageView pv;
     uint32_t pw, ph;
@@ -1231,7 +1231,7 @@ static VkImage hudless_record(VkCommandBuffer cb, unsigned slot, int w, int h, c
     if (!vk_fg_active() && !vk_dlssg_active() && !vk_ngxsc_on()) return VK_NULL_HANDLE;
     __atomic_store_n(&vk_dlaa_hl_want_w, (uint32_t)w, __ATOMIC_RELAXED);   // the size the replay's copy must have
     __atomic_store_n(&vk_dlaa_hl_want_h, (uint32_t)h, __ATOMIC_RELAXED);
-    if (!vk_dlaa_fg_hudless(&pic, &pv, &pw, &ph, &pf) || (int)pw != w || (int)ph != h) return VK_NULL_HANDLE;
+    if (!vk_dlaa_fg_hudless(frame, &pic, &pv, &pw, &ph, &pf) || (int)pw != w || (int)ph != h) return VK_NULL_HANDLE;
     VkCtx *c = vk_ctx();
     if (g_hl && (g_hl_w != g_sc_ext.width || g_hl_h != g_sc_ext.height || g_hl_fmt != g_sc_fmt)) {
         vk_queue_lock(), vkDeviceWaitIdle(c->device), vk_queue_unlock();
@@ -1437,7 +1437,8 @@ static VkResult acquire_image(VkCtx *c, unsigned slot, uint32_t *idx, int *sem_w
     return r;
 }
 
-static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer) {
+static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4], int defer) {
+    int tagged = 0;
     int general = layout == VK_IMAGE_LAYOUT_GENERAL;
     {   // DEBUG-FOCUS: REKARINA_TEST_FOCUS=<frame>,<frame>[,<period>]: the window "loses" the focus at the first frame and
         // gains it at the second (gfx_window_focus_changed), as an alt-tab would, for a script to repeat; with a period,
@@ -1624,7 +1625,7 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     }
     // frame generation's picture without the HUD, through the same path; after the menu's live picture, which reads the
     // colour adjustment's image that this makes again
-    VkImage hudless = src ? hudless_record(cb, slot, w, h, rect, to, general) : VK_NULL_HANDLE;
+    VkImage hudless = src ? hudless_record(bt_frame_next, cb, slot, w, h, rect, to, general) : VK_NULL_HANDLE;
     hlshot = hlshot && hudless && hlcap_buffer();
     if (hlshot) {   // DEBUG-HLSHOT
         sync_barrier(cb, hudless, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -1654,12 +1655,34 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
         VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext}, .layerCount = 1,
                               .colorAttachmentCount = 1, .pColorAttachments = &ca};
         vkCmdBeginRendering(cb, &ri);
-        menu_overlay_draw(cb);
+        menu_overlay_draw(cb, 0);
         vkCmdEndRendering(cb);
         if (menu_view) vk_hdr_ui_compose(cb, g_sc_view[idx], g_sc_fmt, g_sc_ext.width, g_sc_ext.height);
         last = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         last_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
         last_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    }
+    VkImage interface_coverage = VK_NULL_HANDLE;
+    VkImageView interface_coverage_view = VK_NULL_HANDLE;
+    if (hudless && g_hl_view && general && vk_interface_coverage_enabled()) {
+        VkImageView overlay_alpha = VK_NULL_HANDLE;
+        if (overlay && menu_overlay_can_replay()) {
+            overlay_alpha = vk_interface_coverage_overlay(cb, bt_frame_next, g_sc_ext,
+                                                          menu_view ? VK_FORMAT_R8G8B8A8_UNORM : g_sc_fmt);
+            if (overlay_alpha) {
+                VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                    .imageView = overlay_alpha, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext},
+                    .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca};
+                vkCmdBeginRendering(cb, &ri);
+                menu_overlay_draw(cb, 1);
+                vkCmdEndRendering(cb);
+            }
+        }
+        if (!overlay || overlay_alpha)
+            vk_interface_coverage_present(cb, bt_frame_next, src, (VkExtent2D){(uint32_t)w, (uint32_t)h},
+                                          g_sc_ext, rect, to, overlay_alpha, NULL, &interface_coverage, &interface_coverage_view);
     }
     if (cap || video) {
         sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, last_stage, last_write,
@@ -1686,9 +1709,10 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     }
     if (src) vk_fg_frame(cb, g_sc, g_sc_fmt, g_sc_ext, hudless, g_hl_view, to);   // frame generation: this frame's preparation
     if (src) output_rate();
-    if (src) vk_dlssg_frame(cb, g_sc_ext, hudless, g_hl_view, g_sc_fmt);                // DLSS Frame Generation: constants and tags (vk_dlssg.c)
+    if (src) tagged = vk_dlssg_frame(cb, g_sc_ext, hudless, g_hl_view, g_sc_fmt, interface_coverage, interface_coverage_view);                // DLSS Frame Generation: constants and tags (vk_dlssg.c)
     if (vk_ngxsc_on())   // DLSS Frame Generation through NGX: the pictures between the last frame and this one (vk_ngxsc.c)
-        vk_ngxsc_frame(cb, idx, &last, &last_stage, &last_write, hudless, g_hl_view, g_hl_fmt, src && !menu_is_open());
+        vk_ngxsc_frame(cb, idx, &last, &last_stage, &last_write, hudless, g_hl_view, g_hl_fmt,
+                       interface_coverage, interface_coverage_view, src && !menu_is_open());
     else
         sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vk_crumb(cb, VK_CRUMB_PRESENT_END, crumb);
@@ -1736,14 +1760,15 @@ static void present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w
     }
 out:
     plat_rmutex_unlock(&g_pl);
+    return tagged;
 }
 
 void vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
     present_image(src, layout, fmt, w, h, crop, 0);
 }
 
-void vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
-    present_image(src, layout, fmt, w, h, crop, 1);
+int vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]) {
+    return present_image(src, layout, fmt, w, h, crop, 1);
 }
 
 void vk_present_flip(void) {
@@ -1906,7 +1931,7 @@ void gfx_present_prep_frame(void) {
         VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, g_sc_ext}, .layerCount = 1,
                               .colorAttachmentCount = 1, .pColorAttachments = &ca};
         vkCmdBeginRendering(cb, &ri);
-        menu_overlay_draw(cb);
+        menu_overlay_draw(cb, 0);
         vkCmdEndRendering(cb);
         if (menu_view) vk_hdr_ui_compose(cb, g_sc_view[idx], g_sc_fmt, g_sc_ext.width, g_sc_ext.height);
         last = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1924,7 +1949,8 @@ void gfx_present_prep_frame(void) {
         last_write = 0;
     }
     if (vk_ngxsc_on())   // DLSS-G through NGX: no generated pictures for these, the image left for the presenter's copy
-        vk_ngxsc_frame(cb, idx, &last, &last_stage, &last_write, VK_NULL_HANDLE, VK_NULL_HANDLE, g_sc_fmt, 0);
+        vk_ngxsc_frame(cb, idx, &last, &last_stage, &last_write, VK_NULL_HANDLE, VK_NULL_HANDLE, g_sc_fmt,
+                       VK_NULL_HANDLE, VK_NULL_HANDLE, 0);
     else
         sync_barrier(cb, dst, last, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
     vkEndCommandBuffer(cb);

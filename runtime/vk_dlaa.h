@@ -29,7 +29,8 @@ int vk_dlaa_fg_views(VkImageView *depth, VkImageView *mv);
 extern int vk_dlaa_hudless_wanted;
 // The game picture's size at the present, which a HUD-less copy must have (gfx_present.c hudless_record sets it).
 extern uint32_t vk_dlaa_hl_want_w, vk_dlaa_hl_want_h;
-int vk_dlaa_fg_hudless(VkImage *img, VkImageView *view, uint32_t *w, uint32_t *h, VkFormat *fmt);
+int vk_dlaa_fg_hudless(uint64_t frame, VkImage *img, VkImageView *view, uint32_t *w, uint32_t *h, VkFormat *fmt);
+void vk_dlaa_seal_scene(uint64_t frame, VkImage guest, VkImage source, uint32_t serial);
 int vk_dlaa_fg_camera(VkDlaaCamera *c);     // ... and its temporal upscaler is AMD FSR 3.1 (REKARINA_TAA = fsr3) instead of DLSS
 // vk_device.c: NGX's instance and device extensions join the lists (room for max names); vk_dlaa_init after the
 // device exists brings NGX up and checks that DLSS is available.
@@ -55,7 +56,22 @@ int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, cons
 void vk_dlaa_bloom_finish(VkExec *execution, const VkExecTarget *guest_targets, int drew);
 int vk_dlaa_prebloom_tonemap(VkExec *execution, VkExecTarget *target);
 void vk_dlaa_prebloom_finish_tonemap(VkExec *execution, const VkExecTarget *guest_tonemap_target);
+void vk_dlaa_direct_draw(const VkExecTarget *target, uint32_t source, int encode);
 void vk_dlaa_dispatch_recorded(VkExec *execution);
+int vk_interface_coverage_enabled(void);
+int vk_interface_coverage_serial_required(const VkExec *execution);
+void vk_interface_coverage_release(void);
+int vk_interface_coverage_candidate(const struct VkExec *execution);
+VkImageView vk_interface_coverage_begin(struct VkExec *execution);
+void vk_interface_coverage_reject(const char *reason);
+void vk_interface_coverage_write(VkImage image, uint64_t address);
+void vk_interface_coverage_check_draw(struct VkExec *execution);
+int vk_interface_coverage_source(VkImage image);
+void vk_interface_coverage_copy(VkImage source, VkImage destination, uint64_t address, int full_copy);
+VkImageView vk_interface_coverage_overlay(VkCommandBuffer cb, uint64_t frame, VkExtent2D extent, VkFormat format);
+int vk_interface_coverage_present(VkCommandBuffer command_buffer, uint64_t frame, VkImage source, VkExtent2D source_extent,
+                                  VkExtent2D presentation_extent, const int rectangle[4], const int destination[4],
+                                  VkImageView overlay, const int preview[4], VkImage *image, VkImageView *view);
 // The menu: 1 when NVIDIA DLSS can run on this device (NGX's answer at start, else an RTX card with the model file);
 // where it cannot, taa = dlss or unset runs AMD FSR.
 int vk_dlaa_dlss_offered(void);
@@ -125,6 +141,6 @@ void vk_ngxfg_reset(void);   // the next generation starts without history (a re
 // vk_ngxsc.c, at the end of the present's command buffer once the frame's picture, HUD included, is in `frame`
 // (GENERAL): count generated pictures between the last call's frame and this one into out[0..count-1], in the order they
 // are shown. Returns the number made (0: none).
-int vk_ngxfg_evaluate(VkCommandBuffer cb, const VkNgxImage *frame, const VkNgxImage *hudless, const VkNgxImage *out,
-                      int count);
+int vk_ngxfg_evaluate(VkCommandBuffer cb, const VkNgxImage *frame, const VkNgxImage *hudless,
+                      const VkNgxImage *ui_alpha, const VkNgxImage *out, int count);
 void vk_ngxfg_release(void);   // vk_ngxsc.c vk_ngxsc_release, the device idle: the feature and its parameters go

@@ -1168,7 +1168,8 @@ NVN_API(nvnCommandBufferSetPolygonOffsetClamp) {
     *REC(cmd_of(c), OP_POLY_OFFSET, p_poly_offset) = (p_poly_offset){arg_s(c, 0), arg_s(c, 1), arg_s(c, 2)};
 }
 static unsigned recorded_draw_role(uint64_t return_address) {
-    return scene_bloom_draw_role(return_address) | scene_dof_draw_role(return_address) | scene_output_draw_role(return_address);
+    return scene_bloom_draw_role(return_address) | scene_dof_draw_role(return_address) | scene_output_draw_role(return_address) |
+           (scene_interface_draw_active() ? DRAW_ROLE_INTERFACE : 0);
 }
 
 // void nvnCommandBufferDrawArrays(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, int first, int count)
@@ -1208,7 +1209,8 @@ NVN_API(nvnCommandBufferDrawElementsInstanced) {
 // NVNbufferAddress indices, NVNbufferAddress indirect): the arguments at indirect are often GPU-written, so the replay
 // draws with vkCmdDrawIndexedIndirect from the pool buffer (nxnative hle_nvn.c, SavageWindRecomp cmdbuf.c)
 NVN_API(nvnCommandBufferDrawElementsIndirect) {
-    *REC(cmd_of(c), OP_DRAW_IDX_IND, p_draw_idx_ind) = (p_draw_idx_ind){(int)arg_x(c, 1), (int)arg_x(c, 2), arg_x(c, 3), arg_x(c, 4)};
+    *REC(cmd_of(c), OP_DRAW_IDX_IND, p_draw_idx_ind) = (p_draw_idx_ind){(int)arg_x(c, 1), (int)arg_x(c, 2), arg_x(c, 3), arg_x(c, 4),
+                                                                        scene_interface_draw_active() ? DRAW_ROLE_INTERFACE : 0};
 }
 // void nvnCommandBufferDispatchCompute(NVNcommandBuffer *cmd, int x, int y, int z): caller = the game's return address
 NVN_API(nvnCommandBufferDispatchCompute) {

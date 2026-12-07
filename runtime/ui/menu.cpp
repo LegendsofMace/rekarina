@@ -2301,6 +2301,9 @@ static void tab_advanced(float scale) {
     static ActionNote copy_note, log_note;
     opt_begin("##advanced", scale);
     opt_text(UI_MENU_ADV_WARNING, true);
+#ifdef GAME_OOT
+    opt_toggle("REKARINA_DLSS_INTERFACE_RECOMPOSITION", UI_MENU_DLSSG_UI_RECONSTRUCTION, UI_MENU_DLSSG_UI_RECONSTRUCTION_DESC);
+#endif
 
     opt_group(UI_MENU_GROUP_SCHED);
     static const UiTextId preempt[] = {UI_MENU_PREEMPT_OFF, UI_MENU_PREEMPT_ON, UI_MENU_PREEMPT_INHERIT};   // 0|1|2
@@ -3668,9 +3671,18 @@ extern "C" int menu_overlay_frame(uint64_t frame, const MenuTarget *t, const cha
     return ImGui::GetDrawData()->TotalVtxCount > 0;
 }
 
-extern "C" void menu_overlay_draw(VkCommandBuffer cb) {
-    uint64_t t0 = plat_now_ns();
+extern "C" int menu_overlay_can_replay(void) {
+    ImDrawData *data = ImGui::GetDrawData();
+    for (int i = 0; i < data->CmdListsCount; ++i)
+        for (const ImDrawCmd &draw : data->CmdLists[i]->CmdBuffer)
+            if (draw.UserCallback && draw.UserCallback != ImDrawCallback_ResetRenderState) return 0;
+    return 1;
+}
+
+extern "C" void menu_overlay_draw(VkCommandBuffer cb, int replay) {
+    uint64_t t0 = replay ? 0 : plat_now_ns();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cb);
+    if (replay) return;
     g_cost_ns += plat_now_ns() - t0;
     if (++g_cost_frames == 600) {
         rt_log("menu: %.3f ms CPU per open frame (layout and recording, mean of 600)", g_cost_ns / 600 / 1e6);

@@ -809,3 +809,8 @@ site prebloom_sr main 24c4c4 97ffeb4f 953151c7   # pyramid stage 3 -> bl page+0x
 set predof_sr REKARINA_DLSS_PREDOF 0
 site predof_sr main 260cb8 94001142 9530ffc6   # pyramid draw, w26 is the level -> bl page+0xbd0 (scene_dof_draw)
 site predof_sr main 261554 94000f1b 9530fd9f   # scene composite -> bl page+0xbd0
+
+# Mark draws recorded by the interface renderer without changing its rendering (Substep 30d, DLSS-G UI Reconstruction).
+# Relocated to free RT_PATCH_PAGE slot 0xbc0 (all v2.0.10 hooks live in 0xc30..0xff0, Substep 30c in 0xbd0..0xc20).
+set interface_draw_scope REKARINA_PATCH_INTERFACE_DRAW_SCOPE 1
+site interface_draw_scope main 154a95c 97ff6f59 94e55899   # bl main+0x15266c0 -> bl page+0xbc0 (scene_interface_draw)

@@ -53,7 +53,7 @@ static const char *const known[] = {
     "BIND_SKIP", "BIND_STATS", "BIND_UP", "BIND_X", "BIND_Y",
     "BIND_ZL", "BIND_ZR", "BLOCK_VIEWS_3D", "CLOTH_REALTIME", "COLOR_BRIGHTNESS", "COLOR_CONTRAST", "COLOR_GAMMA",
     "COLOR_PRESET", "COLOR_SATURATION", "CS_CONTRACT", "COLOR_VISION", "COLOR_VISION_STRENGTH", "CONTACT_DEBUG", "CONTACT_SHADOWS", "CORE_DIAG", "CRIT", "CRIT_OUT",
-    "DAYTIME", "DEFER_GRACE", "POOL_QUARANTINE", "DESC_TEMPLATE", "DEVICE_PROFILE", "DISCORD_APP_ID", "DISCORD_IMAGE", "DISCORD_RPC", "DLAA", "DLAA_JITTER", "DLAA_MV", "DLAA_MASKDEBUG", "DLAA_MVDEBUG", "DLAA_OBJMV", "DLAA_PJITTER", "DLAA_PJ_YS", "DLAA_SURVEY", "DLAA_TIMES", "DLSS", "DLSS_PREBLOOM", "DLSS_PREDOF", "DLSSG_UNAVAILABLE", "DLSS_CHAR_MASK", "DLSS_CUT", "DLSS_PRESET", "DLSS_REACTIVE", "DLSS5", "DLSS5_SCALE", "DLSS5_DETAIL", "DLSS5_COLOR", "DLSS5_GUARD", "DLSS5_STYLE", "DLSS5_INTENSITY", "DLSS5_STRUCTURE", "DLSS5_TONE", "DLSS5_SKIN", "DLSS5_DEBUG", "DLSS5_LINUX", "DOF_FOCUS_INTERPOLATION", "DUMP", "DUMP_BUF", "DUMP_DIR",
+    "DAYTIME", "DEFER_GRACE", "POOL_QUARANTINE", "DESC_TEMPLATE", "DEVICE_PROFILE", "DISCORD_APP_ID", "DISCORD_IMAGE", "DISCORD_RPC", "DLAA", "DLAA_JITTER", "DLAA_MV", "DLAA_MASKDEBUG", "DLAA_MVDEBUG", "DLAA_OBJMV", "DLAA_PJITTER", "DLAA_PJ_YS", "DLAA_SURVEY", "DLAA_TIMES", "DLSS", "DLSS_INTERFACE_RECOMPOSITION", "DLSS_PREBLOOM", "DLSS_PREDOF", "DLSSG_UNAVAILABLE", "DLSS_CHAR_MASK", "DLSS_CUT", "DLSS_PRESET", "DLSS_REACTIVE", "DLSS5", "DLSS5_SCALE", "DLSS5_DETAIL", "DLSS5_COLOR", "DLSS5_GUARD", "DLSS5_STYLE", "DLSS5_INTENSITY", "DLSS5_STRUCTURE", "DLSS5_TONE", "DLSS5_SKIN", "DLSS5_DEBUG", "DLSS5_LINUX", "DOF_FOCUS_INTERPOLATION", "DUMP", "DUMP_BUF", "DUMP_DIR",
     "DUMP_LOG", "DUMP_RETURN", "EDGE_AA", "EXEFS", "FEEDBACK", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FLIGHT_FRAMES",
     "FLIGHT_SPIKE_MS", "FLIGHT_THUMB", "FLIGHT_THUMBS", "PERFMON_GUARD_DIR", "ROOM_RELEASED_AGE", "TEX_MAKE_AHEAD_SHORT_MB", "FLUSH_SPAN", "FLUSH_UPLOAD", "TEX_EVICT", "FOLIAGE_SHADOW_CULL", "FOLIAGE_SHADOW_VRS", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FRAMETIMES", "FREEZE_IDLE", "FREEZE_WHOLE", "FREE_CORES",
     "FAST_FORWARD", "FAST_FORWARD_HOLD", "FAST_RETIRE", "FAST_FORWARD_SPEED", "FAST_TEXT", "FS_CONTRACT", "FULLSCREEN", "FXAA", "GMEM_NOINLINE", "GMEM_CACHE", "PIPE_EVICT_SECS", "PIPE_EVICT_LINE", "GPL", "GPL_DRAW_BUILD", "GPU", "GPU_INDEX", "GPU_NAME", "HDR", "HDR_ADAPTATION_MAX_STOPS", "HDR_ADAPTATION_MIN_STOPS", "HDR_ADAPTATION_TARGET", "HDR_BLOOM", "HDR_CONTRAST", "HDR_EXPOSURE", "HDR_GAME_NITS", "HDR_GAMMA", "HDR_HIGHLIGHTS", "HDR_HUE", "HDR_LOCAL_EXPOSURE", "HDR_MATCH_SLOPE", "HDR_MIDGRAY", "HDR_SATURATION", "HDR_SHADOWS", "HDR_TONEMAP", "HDR_TONE_SLOPE", "HEAP_COMMIT",
@@ -105,7 +105,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"HDR_BLOOM", "display"}, {"HDR_LOCAL_EXPOSURE", "display"},
     {"HDR_ADAPTATION_TARGET", "display"}, {"HDR_ADAPTATION_MIN_STOPS", "display"}, {"HDR_ADAPTATION_MAX_STOPS", "display"},
     {"SHADOW_RES", "display"}, {"SUN_SHADOW", "display"}, {"FAR_SHADOW", "display"}, {"GRASS_DISTANCE", "display"},
-    {"DLAA", "display"}, {"DLSS", "display"}, {"DLSS_PREBLOOM", "display"}, {"DLSS_PREDOF", "display"}, {"DOF_FOCUS_INTERPOLATION", "display"}, {"DLSS_PRESET", "display"}, {"DLSS5", "display"}, {"DLSS5_SCALE", "display"}, {"DLSS5_DETAIL", "display"}, {"DLSS5_COLOR", "display"}, {"DLSS5_GUARD", "display"}, {"DLSS5_STYLE", "display"}, {"DLSS5_INTENSITY", "display"}, {"DLSS5_STRUCTURE", "display"}, {"DLSS5_TONE", "display"}, {"DLSS5_SKIN", "display"}, {"FSR_VERSION", "display"}, {"FSR_LIB", "display"}, {"DLSS_CHAR_MASK", "display"}, {"FXAA", "display"},
+    {"DLAA", "display"}, {"DLSS", "display"}, {"DLSS_INTERFACE_RECOMPOSITION", "diagnostics"}, {"DLSS_PREBLOOM", "display"}, {"DLSS_PREDOF", "display"}, {"DOF_FOCUS_INTERPOLATION", "display"}, {"DLSS_PRESET", "display"}, {"DLSS5", "display"}, {"DLSS5_SCALE", "display"}, {"DLSS5_DETAIL", "display"}, {"DLSS5_COLOR", "display"}, {"DLSS5_GUARD", "display"}, {"DLSS5_STYLE", "display"}, {"DLSS5_INTENSITY", "display"}, {"DLSS5_STRUCTURE", "display"}, {"DLSS5_TONE", "display"}, {"DLSS5_SKIN", "display"}, {"FSR_VERSION", "display"}, {"FSR_LIB", "display"}, {"DLSS_CHAR_MASK", "display"}, {"FXAA", "display"},
     {"TAA", "display"}, {"FRAMEGEN", "display"}, {"FRAMEGEN_MULT", "display"}, {"REFLEX", "display"}, {"ANTILAG", "display"}, {"GAME_ASPECT", "display"}, {"GAME_RES", "display"}, {"HUD_EDGES", "display"},
     {"DEVICE_PROFILE", "display"}, {"ASSUME_FOCUS", "display"},
     {"ACHIEVEMENTS", "achievements"}, {"ACHIEVEMENT_TOASTS", "achievements"}, {"ACHIEVEMENT_SOUND", "achievements"},
@@ -166,6 +166,9 @@ static const CfgMeta metas[] = {
     {"DLSS_PREBLOOM", "1", "0|1", RESTART},   // patches.c: checked reconstruction before the guest bloom
     {"DLSS_PREDOF", "0", "0|1", RESTART},     // patches.c: opt-in reconstruction before guest depth of field
     {"DOF_FOCUS_INTERPOLATION", "1", "0|1", LIVE},
+    {"DLSS_INTERFACE_RECOMPOSITION", "1", "0|1", RESTART},
+#else
+    {"DLSS_INTERFACE_RECOMPOSITION", "0", "0|1", RESTART},
 #endif
     {"DLSS_PRESET", "default", "default|k|m|l|j|e", LIVE},   // vk_dlaa.c preset_value
     // DLSS 5 (vk_dlss5.inc dlss5_cfg): offered only with NVIDIA's model file; the defaults are Longshot's tuned ones

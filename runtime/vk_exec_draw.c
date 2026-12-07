@@ -3152,7 +3152,10 @@ static void tex_info_full(VkExec *ex, const GfxShaderRes *r, uint64_t h, int sto
             memcpy(fill, c, 4);
             filled = 1 + (img->format == VK_FORMAT_R8G8B8A8_SRGB);
         }
-        if (img && storage) vk_texture_storage_bound_locked(img);
+        if (img && storage) {
+            vk_interface_coverage_write(img->image, img->addr);
+            vk_texture_storage_bound_locked(img);
+        }
         if (img && !storage && ex->nfbl && in_fbl(ex, img->image)) layout = VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
         if (!storage && !separate) {
             // A depth texture sampled without a compare reads one texel on the Switch, whatever the sampler's filter:
@@ -4496,6 +4499,118 @@ static void readwatch(const VkExec *ex, int stage, const GfxShader *sh, const ch
     }
 }
 
+static int interface_shader_writes_storage(const GfxShader *shader) {
+    const GfxShaderRes *resources = NULL;
+    int count = gfx_shader_resources(shader, GFX_RES_SSBO, &resources);
+    for (int index = 0; index < count; ++index)
+        if (resources[index].flags & 1) return 1;
+    count = gfx_shader_resources(shader, GFX_RES_IMG, &resources);
+    for (int index = 0; index < count; ++index)
+        if (resources[index].flags & 4) return 1;
+    return 0;
+}
+
+static void interface_replay_state(VkPipeState *coverage) {
+    coverage->color_fmt[0] = NVN_FORMAT_RGBA8;
+    coverage->chmask.mask = 8;
+    coverage->blend[0].src_a = NVN_BLEND_FUNC_ONE;
+    coverage->blend[0].dst_a = NVN_BLEND_FUNC_ONE_MINUS_SRC_ALPHA;
+    coverage->blend[0].eq_a = NVN_BLEND_EQUATION_ADD;
+}
+
+static void interface_prepare_replay(VkExec *execution, const VkPipeState *state, uint32_t feedback) {
+    if (!vk_interface_coverage_candidate(execution)) return;
+    const VkExecTarget *target = &execution->color[0];
+    const blend_st *blend = &state->blend[0];
+    // Use shader alpha as best-effort coverage for non-source-over blends without changing the game's color blend.
+    if (feedback || execution->pass_ncolor != 1 || execution->pass_layers != 1 || execution->depth.image ||
+        target->level || target->base_layer || target->is3d || target->samples != 1 || state->raster_discard ||
+        state->ms.a2c || state->ms.cov2color_en || state->color.logic_op != NVN_LOGIC_OP_COPY ||
+        state->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS || !(state->color.blend_en & 1) || !state->fs ||
+        vk_pipeline_target_wmask(state, 0) != 15 || interface_shader_writes_storage(state->fs)) {
+        static unsigned logged;
+        if (logged++ < 4)
+            rt_log("interface coverage: unsupported draw: feedback=%#x colors=%u layers=%u depth=%d samples=%u format=%d "
+                   "alpha-test=%u logic=%u blend=%u equation=%u source=%u destination=%u mask=%u "
+                   "level=%u layer=%u discard=%u alpha-to-coverage=%u coverage-to-color=%u storage-writes=%d", feedback,
+                   execution->pass_ncolor, execution->pass_layers, execution->depth.image != VK_NULL_HANDLE, target->samples,
+                   target->format, state->color.alpha_func, state->color.logic_op, state->color.blend_en,
+                   blend->eq_rgb, blend->src_rgb, blend->dst_rgb, vk_pipeline_target_wmask(state, 0),
+                   target->level, target->base_layer, state->raster_discard, state->ms.a2c, state->ms.cov2color_en,
+                   state->fs ? interface_shader_writes_storage(state->fs) : 0);
+        vk_interface_coverage_reject("draw state");
+        return;
+    }
+#ifdef GAME_NS2
+    if (execution->gpu_cond) {
+        vk_interface_coverage_reject("conditional replay draw");
+        return;
+    }
+#endif
+    VkPipeState coverage = *state;
+    interface_replay_state(&coverage);
+    const VkPipeInfo *info = NULL;
+    VkPipeline pipeline = vk_pipeline_graphics(&coverage, &info);
+    VkImageView view = pipeline && info ? vk_interface_coverage_begin(execution) : VK_NULL_HANDLE;
+    if (!view) vk_interface_coverage_reject("alpha replay pipeline or checkpoint");
+    execution->interface_replay_pipeline = pipeline;
+    execution->interface_replay_info = info;
+    execution->interface_replay_view = view;
+}
+
+static int display_composite_format(VkFormat format) {
+    return format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || format == VK_FORMAT_R16G16B16A16_SFLOAT;
+}
+
+static const VkTexImage *scene_output_draw(VkExec *execution, const VkPipeState *state,
+                                            const VkPipeInfo *information, int count) {
+    const VkTexImage *none = NULL;
+    if (!(execution->scene_output_role & DRAW_ROLE_SCENE_OUTPUT)) return none;
+    const int encode = execution->scene_output_role == DRAW_ROLE_SCENE_ENCODE;
+    if (!encode && !vk_dlaa_prebloom_enabled()) return none;
+    const VkExecTarget *destination = &execution->color[0];
+    if (!encode && vk_dlaa_pathlog())
+        rt_log("PATHLOG direct composite draw: count %d prim %d targets %d layers %u depth %d/%d mask %#x",
+               count, state->prim, execution->pass_ncolor, execution->pass_layers,
+               state->ds.dt, state->ds.dw, vk_pipeline_target_wmask(state, 0));
+    if (execution->pass_ncolor != 1 || execution->pass_layers != 1 || state->ds.dt || state->ds.dw ||
+#ifdef GAME_NS2
+        execution->gpu_cond ||
+#endif
+        state->feedback || state->raster_discard || (state->color.blend_en & 1) ||
+        state->color.logic_op != NVN_LOGIC_OP_COPY || vk_pipeline_target_wmask(state, 0) != 15 ||
+        count != (encode ? 6 : 3)) return none;
+    if (!destination->img || destination->samples != 1 || destination->level || destination->base_layer || destination->is3d ||
+        (encode ? execution->depth.image || (destination->format != VK_FORMAT_R8G8B8A8_SRGB && destination->format != VK_FORMAT_B8G8R8A8_SRGB &&
+                                              destination->format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+                : !display_composite_format(destination->format))) return none;
+    VkViewport viewport = draw_viewport(execution);
+    VkRect2D scissor = vk_exec_scissor(execution);
+    if (viewport.x != 0 || viewport.y != (float)destination->height || viewport.width != (float)destination->width ||
+        viewport.height != -(float)destination->height || scissor.offset.x || scissor.offset.y ||
+        scissor.extent.width != destination->width || scissor.extent.height != destination->height) return none;
+    const GfxShaderRes *sampled = NULL;
+    for (uint32_t index = 0; index < information->n_bindings; ++index) {
+        const VkPipeBinding *binding = &information->bindings[index];
+        if (binding->kind != GFX_RES_TEX || binding->stage != GFX_STAGE_FS) continue;
+        if (sampled || !binding->res || binding->count > 1) return none;
+        sampled = binding->res;
+    }
+    if (!sampled || sampled->slot < 0 || sampled->slot >= 128 || sampled->type != 3 || sampled->separate) return none;
+    view_t view = {0};
+    int has_view = 0;
+    const VkTexImage *source = vk_texture_by_id(NVN_HANDLE_TEX(execution->tex[NVN_STAGE_FS][sampled->slot]), &view, &has_view);
+    if (!source || source->samples != 1 || source->image == destination->image ||
+        source->width != destination->width || source->height != destination->height) return none;
+    TexVkFormat sampled_format;
+    if (has_view && ((view.set_levels && view.base_level) || (view.set_layers && view.min_layer) || view.set_swizzle ||
+                     (view.set_format && (!tex_vk_format(view.format, &sampled_format) || sampled_format.vk != source->format)))) return none;
+    if (vk_dlaa_prebloom_enabled() && (source->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+                                       (encode && display_composite_format(source->format))))
+        execution->direct_draw_source = source->serial;
+    return encode ? source : none;
+}
+
 static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     dbg_skipcount(ex, ex->render_disabled);
     if (ex->render_disabled) {   // DEBUG-DRAWDBG
@@ -4689,6 +4804,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     s.y_flip = 1;
     s.prim_restart = (uint8_t)(restart != 0);
     const VkPipeInfo *info = NULL;
+    ex->interface_replay_view = VK_NULL_HANDLE;
+    interface_prepare_replay(ex, &s, fbl);
+    if (!ex->in_pass) ex->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR, vk_exec_pass_begin(ex);
     int pending;
     // A draw of at most 6 vertices over half the render area or more (a full-screen triangle or quad, a tile) waits for
     // its pipeline: skipping it can leave a black tile. The waits share 50 ms per presented frame
@@ -4766,8 +4884,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
                "pass %ux%u, %s", (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1,
                waited / 1e6, why, pending ? ", skipped after all" : "", count, ia, iz, ex->pass_w, ex->pass_h, tg);
     }
-    if (pending) return vk_exec_oq_draw_lost(ex), 0;   // a background worker is building it: the draw is skipped until it is ready
-    if (!p || !info) return vk_exec_oq_draw_lost(ex), warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+    if (pending) return ex->interface_replay_view = VK_NULL_HANDLE, vk_exec_oq_draw_lost(ex), 0;   // a background worker is building it: the draw is skipped until it is ready
+    if (!p || !info) return ex->interface_replay_view = VK_NULL_HANDLE, vk_exec_oq_draw_lost(ex), warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
 #ifdef GAME_OOT
     if (dof_composite) {
         static int previous = -1;
@@ -4867,6 +4985,9 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     vk_mvprev_draw(ex);
     record_fixed(ex);
     repeat_stats(ex, info);
+    const VkTexImage *output = scene_output_draw(ex, &s, info, count);
+    if (output && vk_interface_coverage_source(output->image))
+        ex->interface_copy_source = output->image;
     bind_resources(ex, info);
     if (fbl & ex->fb_dirty) feedback_barrier(ex);
     feedback_written(ex, &s);
@@ -5795,6 +5916,53 @@ static void dt_stamp(VkExec *ex, int end) {
 }
 void vk_exec_drawtime_pass_end(VkExec *ex) { dt_stamp(ex, 1); }
 
+static int interface_replay_begin(VkExec *ex) {
+    if (!ex->interface_replay_view) return 0;
+    vk_exec_pass_end(ex);
+    VkMemoryBarrier2 barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+    VkDependencyInfo dependency = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &barrier};
+    vkCmdPipelineBarrier2(ex->cb, &dependency);
+    VkRenderingAttachmentInfo color = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+        .imageView = ex->interface_replay_view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo info = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+        .renderArea = {{0, 0}, {ex->pass_w, ex->pass_h}}, .layerCount = 1,
+        .colorAttachmentCount = 1, .pColorAttachments = &color};
+    vkCmdBeginRendering(ex->cb, &info);
+    VkPipeState coverage = B.st;
+    interface_replay_state(&coverage);
+    bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, ex->interface_replay_pipeline);
+    vk_pipeline_set_dynamic(ex->cb, &coverage);
+    bind_resources(ex, ex->interface_replay_info);
+    return 1;
+}
+
+static void interface_replay_end(VkExec *ex) {
+    vkCmdEndRendering(ex->cb);
+    ex->interface_replay_view = VK_NULL_HANDLE;
+    ex->recorded += 4;
+    B.st_valid = 0;
+}
+
+static void interface_draw_arrays(VkExec *ex, uint32_t count, uint32_t instances, uint32_t first, uint32_t base) {
+    vkCmdDraw(ex->cb, count, instances, first, base);
+    if (interface_replay_begin(ex)) {
+        vkCmdDraw(ex->cb, count, instances, first, base);
+        interface_replay_end(ex);
+    }
+}
+
+static void interface_draw_indexed(VkExec *ex, uint32_t count, uint32_t instances, uint32_t first, int32_t vertex, uint32_t base) {
+    vkCmdDrawIndexed(ex->cb, count, instances, first, vertex, base);
+    if (interface_replay_begin(ex)) {
+        vkCmdDrawIndexed(ex->cb, count, instances, first, vertex, base);
+        interface_replay_end(ex);
+    }
+}
+
 static int op_draw(VkExec *ex, const p_draw *d) {
     c0_binst = (uint32_t)d->base_instance;
     if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, 0)) return 0;
@@ -5814,7 +5982,7 @@ static int op_draw(VkExec *ex, const p_draw *d) {
         bind_index(ex, ix, sizeof *ix * 6 * q, VK_INDEX_TYPE_UINT32);
         free(ix);
         GPU_COND_BEGIN(ex);
-        vkCmdDrawIndexed(ex->cb, 6 * q, inst, 0, 0, (uint32_t)d->base_instance);
+        interface_draw_indexed(ex, 6 * q, inst, 0, 0, (uint32_t)d->base_instance);
         GPU_COND_END(ex);
     } else if (d->prim == NVN_DRAW_PRIMITIVE_LINE_LOOP && n >= 2) {   // a strip that returns to its first vertex
         uint32_t *ix = malloc(sizeof *ix * (n + 1));
@@ -5824,11 +5992,11 @@ static int op_draw(VkExec *ex, const p_draw *d) {
         bind_index(ex, ix, sizeof *ix * (n + 1), VK_INDEX_TYPE_UINT32);
         free(ix);
         GPU_COND_BEGIN(ex);
-        vkCmdDrawIndexed(ex->cb, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
+        interface_draw_indexed(ex, n + 1, inst, 0, 0, (uint32_t)d->base_instance);
         GPU_COND_END(ex);
     } else {
         GPU_COND_BEGIN(ex);
-        vkCmdDraw(ex->cb, n, inst, first, (uint32_t)d->base_instance);
+        interface_draw_arrays(ex, n, inst, first, (uint32_t)d->base_instance);
         GPU_COND_END(ex);
     }
     ex->recorded++;
@@ -6031,8 +6199,8 @@ static int op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         VK_MEM_BOUND(sp);
     }
     GPU_COND_BEGIN(ex);
-    vkCmdDrawIndexed(ex->cb, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, first_index, d->base_vertex,
-                     (uint32_t)d->base_instance);
+    interface_draw_indexed(ex, (uint32_t)d->count, d->instances > 0 ? (uint32_t)d->instances : 1, first_index, d->base_vertex,
+                           (uint32_t)d->base_instance);
     GPU_COND_END(ex);
     ex->recorded++;
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_BYTE) mvobj_draw(ex, d, sp.buffer, sp.offset);
@@ -6064,6 +6232,10 @@ static void op_draw_idx_ind(VkExec *ex, const p_draw_idx_ind *d) {
     GPU_COND_BEGIN(ex);
     vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
     GPU_COND_END(ex);
+    if (interface_replay_begin(ex)) {
+        vkCmdDrawIndexedIndirect(ex->cb, ip.buffer, ip.offset, 1, sizeof(VkDrawIndexedIndirectCommand));
+        interface_replay_end(ex);
+    }
     ex->recorded += 2;
     vk_mem_count(ip.cls, VK_MUSE_IND, sizeof(VkDrawIndexedIndirectCommand));
     VK_MEM_BOUND(ip);
@@ -8298,7 +8470,16 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
 #ifdef GAME_NS2
         || op == OP_DRAW_MESH || op == OP_DRAW_MESH_IND
 #endif
-    ) {   // DEBUG-OQLOG: every draw op the game made while samples were counted
+    ) {
+        unsigned recorded_role = op == OP_DRAW ? ((const p_draw *)payload)->draw_role :
+                                 op == OP_DRAW_IDX ? ((const p_draw_idx *)payload)->draw_role :
+                                 op == OP_DRAW_IDX_IND ? ((const p_draw_idx_ind *)payload)->draw_role : 0;
+        ex->interface_draw = (recorded_role & DRAW_ROLE_INTERFACE) != 0;
+        ex->scene_output_role = recorded_role & (DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP);
+        ex->direct_draw_source = 0;
+        ex->interface_copy_source = VK_NULL_HANDLE;
+        vk_interface_coverage_check_draw(ex);
+        // DEBUG-OQLOG: every draw op the game made while samples were counted
         void vk_oqlog_note(const char *what, int a, int b);
         vk_oqlog_note(nvn_op_name(op), ex->render_disabled, op == OP_DRAW_IDX ? ((const p_draw_idx *)payload)->count : -1);
     }
@@ -8406,8 +8587,7 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     case OP_UPDATE_UB: op_update_ub(ex, payload); break;
     case OP_DRAW: case OP_DRAW_IDX: {
         unsigned recorded_role = op == OP_DRAW ? ((const p_draw *)payload)->draw_role : ((const p_draw_idx *)payload)->draw_role;
-        ex->scene_output_role = recorded_role & (DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP);
-        unsigned bloom_role = recorded_role & ~(DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP | DRAW_ROLE_DOF_MASK);
+        unsigned bloom_role = recorded_role & ~(DRAW_ROLE_INTERFACE | DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP | DRAW_ROLE_DOF_MASK);
 #ifdef GAME_OOT
         if (!bloom_role && ex->scene_output_role == DRAW_ROLE_SCENE_TONEMAP &&
             (ex->prebloom_tonemap || vk_dlaa_prebloom_active()))
@@ -8415,13 +8595,25 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
 #endif
         if (recorded_role & DRAW_ROLE_DOF) bloom_draw(ex, op, payload, recorded_role & DRAW_ROLE_DOF_MASK);
         else if (bloom_role) bloom_draw(ex, op, payload, bloom_role);
-        else if (op == OP_DRAW) op_draw(ex, payload);
-        else op_draw_idx(ex, payload);
+        else {
+            int drew = op == OP_DRAW ? op_draw(ex, payload) : op_draw_idx(ex, payload);
+            if (drew && ex->direct_draw_source)
+                vk_dlaa_direct_draw(&ex->color[0], ex->direct_draw_source, ex->scene_output_role == DRAW_ROLE_SCENE_ENCODE);
+            if (drew && ex->interface_copy_source && ex->color[0].img)
+                vk_interface_coverage_copy(ex->interface_copy_source, ex->color[0].image, ex->color[0].img->addr, 1);
+        }
         ex->scene_output_role = 0;
+        ex->interface_draw = 0;
         break;
     }
     case OP_DISPATCH: op_dispatch(ex, payload); break;
-    case OP_DRAW_IDX_IND: op_draw_idx_ind(ex, payload); break;
+    case OP_DRAW_IDX_IND: {
+        const p_draw_idx_ind *draw = payload;
+        ex->interface_draw = (draw->draw_role & DRAW_ROLE_INTERFACE) != 0;
+        op_draw_idx_ind(ex, draw);
+        ex->interface_draw = 0;
+        break;
+    }
     case OP_DISPATCH_IND: op_dispatch_ind(ex, payload); break;
 #ifdef GAME_NS2
     case OP_PUSH_CONST: {

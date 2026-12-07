@@ -184,6 +184,7 @@ enum {
     VK_BLOOM_EXTRACT = 1, VK_BLOOM_AUXILIARY, VK_BLOOM_TONEMAP, VK_BLOOM_PYRAMID,
     VK_BLOOM_BLUR_X, VK_BLOOM_BLUR_Y,
     VK_BLOOM_ROLE_MASK = 7, VK_BLOOM_LEVEL_SHIFT = 3,
+    DRAW_ROLE_INTERFACE = 1u << 8,
     DRAW_ROLE_SCENE_COMPOSITE = 1u << 9,
     DRAW_ROLE_SCENE_ENCODE = 1u << 10,
     DRAW_ROLE_SCENE_TONEMAP = 1u << 11,
@@ -195,6 +196,7 @@ enum {
 unsigned scene_bloom_draw_role(uint64_t return_address);
 unsigned scene_dof_draw_role(uint64_t return_address);
 unsigned scene_output_draw_role(uint64_t return_address);
+int scene_interface_draw_active(void);
 
 typedef struct { int32_t prim, first, count, base_instance, instances; uint32_t draw_role; } p_draw;   // TOTK: instances 0 = one instance (DrawArrays)
 typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf; uint32_t draw_role; } p_draw_idx;

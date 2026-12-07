@@ -35,6 +35,7 @@
 #include "platform/platform.h"
 #include "vk.h"
 #include "vk_dlaa.h"
+#include "scene_replay.h"
 #include "vk_exec.h"
 #include "vk_dlssg.h"
 #include "vk_fg.h"
@@ -950,8 +951,26 @@ static struct {
         uint32_t image_serial, level, layer;
     } bloom_guest_subresources[PRIVATE_POST_TARGET_COUNT];
     VkImage tonemapped, packed;
+    SceneReplay replay;
+    SceneReplayKey capture_key;
+    VkImage capture_source, capture_copy;
+    uint64_t capture_copy_address;
+    // A checked scaler output can be the final picture if nothing writes it again before the encode.
+    VkImage clean_output;
+    uint64_t clean_output_address;
+    int capture_hdr;
     uint32_t tonemap_serial, packed_serial;
     const VkTexImage *stock_pack, *stock_output;
+    uint64_t hl_generation;
+    // Present validates the submitted frame and HUD-less generation after replay resets.
+    struct {
+        SceneReplayKey key;
+        uint64_t hudless_generation;
+        VkImage target, copy;
+        uint64_t target_address, copy_address;
+        const char *rejection;
+        int hdr;
+    } coverage;
     struct Size {                // a DLSS feature and its work images per scene size (dynamic resolution flips it)
         uint32_t w, h, ow, oh;   // render size, output size
         struct PrivateBloomTarget bloom_targets[PRIVATE_POST_TARGET_COUNT], dof_color, dof_depth, dof_pyramid;
@@ -1100,10 +1119,91 @@ static struct {
     uint64_t fg_menu_at, fg_menu_n, fg_menu_frames;
 } D = {.mv_ok = -1, .cfg_seen = ~0u};
 
-int vk_dlaa_fg_hudless(VkImage *img, VkImageView *view, uint32_t *w, uint32_t *h, VkFormat *fmt) {
+static struct {
+    SceneReplay replay;
+    int hudless;
+    SceneUiAlpha coverage;
+} sealed_scene;
+
+static uint64_t replay_submission_frame(void) {
+    return __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
+}
+
+static int replay_scene_live(void) {
+    return !D.projection_conflict && scene_replay_matches(D.replay.key,
+        (SceneReplayKey){replay_submission_frame(), D.projection.sample.token});
+}
+
+static void replay_scene_start(void) {
+    if (replay_scene_live()) return;
+    D.replay = (SceneReplay){.key = {replay_submission_frame(), D.projection.sample.token},
+        .rw = D.color.width, .rh = D.color.height,
+        .uw = D.color.width, .uh = D.color.height,
+        .light = D.color.img ? D.color.img->serial : 0};
+}
+
+static void replay_scene_complete(const VkExec *ex, const VkExecTarget *target) {
+    if (!replay_scene_live() || !target->img) return;
+    D.replay.completed = 1;
+    D.replay.output = target->img->serial;
+    if (ex->interface_coverage) {
+        D.clean_output = target->image;
+        D.clean_output_address = target->img->addr;
+    }
+}
+
+void vk_dlaa_seal_scene(uint64_t frame, VkImage guest, VkImage source, uint32_t serial) {
+    sealed_scene.replay = D.replay.key.frame == frame && !D.projection_conflict ?
+        D.replay : (SceneReplay){.key.frame = frame};
+    int direct = scene_replay_direct_present(&sealed_scene.replay, serial);
+    if (direct) {
+        sealed_scene.replay.completed = 1;
+        sealed_scene.replay.output = sealed_scene.replay.window = serial;
+    }
+    // Match the checked output directly or carry the capture through the verified guest encode.
+    int source_matches = source && (source == D.capture_source ||
+        (source == guest && source == D.capture_copy));
+    sealed_scene.hudless = !direct && source_matches && sealed_scene.replay.completed && D.capture_hdr == vk_hdr_active() &&
+        scene_replay_matches(sealed_scene.replay.key, D.capture_key);
+    if (source_matches) sealed_scene.replay.window = serial;
+    int coverage_matches = scene_replay_matches(sealed_scene.replay.key, D.coverage.key) &&
+        (source == D.coverage.target || source == D.coverage.copy);
+    int empty = coverage_matches && D.clean_output && D.clean_output == D.capture_source;
+    sealed_scene.coverage = scene_replay_ui_alpha(sealed_scene.hudless, D.coverage.rejection != NULL,
+        empty, coverage_matches && !empty);
+    if (vk_interface_coverage_enabled()) {
+        const char *reason = direct ? "scene already composited" :
+            !sealed_scene.replay.completed ? "no completed scene" :
+            D.coverage.rejection ? D.coverage.rejection :
+            !sealed_scene.hudless ? "no matching HUD-less checkpoint" :
+            !sealed_scene.coverage ? "no coverage for present source" : NULL;
+        static const char *previous;
+        static uint64_t last_log;
+        if (reason != previous && (vk_dlaa_pathlog() || !last_log || frame - last_log >= 120)) {
+            rt_log("interface coverage: frame %llu %s%s", (unsigned long long)frame,
+                   reason ? "withheld: " : "ready to fit", reason ? reason : "");
+            previous = reason;
+            last_log = frame;
+        }
+    }
+    if (vk_dlaa_pathlog())
+        rt_log("PATHLOG scene seal f %llu key %llu/%llu route %d complete %d source match %d hudless %d coverage %d | tonemap %u packed %u output %u present %u",
+               (unsigned long long)frame, (unsigned long long)sealed_scene.replay.key.frame,
+               (unsigned long long)sealed_scene.replay.key.view, (int)sealed_scene.replay.route,
+               sealed_scene.replay.completed, source_matches, sealed_scene.hudless, sealed_scene.coverage != SCENE_UI_ALPHA_NONE,
+               sealed_scene.replay.tonemap, sealed_scene.replay.packed, sealed_scene.replay.output, serial);
+}
+
+int vk_dlaa_fg_hudless(uint64_t frame, VkImage *img, VkImageView *view, uint32_t *w, uint32_t *h, VkFormat *fmt) {
     int n = __atomic_exchange_n(&D.hl_fresh, 0, __ATOMIC_ACQ_REL);
     if (!n) return 0;
     if (n > 1) D.hl_ahead++;
+#ifdef GAME_OOT
+    if ((vk_dlaa_prebloom_enabled() || vk_interface_coverage_enabled()) &&
+        (sealed_scene.replay.key.frame != frame || !sealed_scene.hudless)) return 0;
+#else
+    (void)frame;
+#endif
     *img = D.hl, *view = D.hl_view, *w = D.hl_w, *h = D.hl_h, *fmt = D.hl_fmt;
     return 1;
 }
@@ -3294,6 +3394,7 @@ static void hudless(VkCommandBuffer cb, VkImage src, uint32_t w, uint32_t h) {
                    VK_FILTER_NEAREST);
     full_barrier(cb);
     if (hdr) {
+        ++D.hl_generation;
         __atomic_add_fetch(&D.hl_fresh, 1, __ATOMIC_ACQ_REL);
         return;
     }
@@ -3301,7 +3402,400 @@ static void hudless(VkCommandBuffer cb, VkImage src, uint32_t w, uint32_t h) {
                       .extent = {w, h, 1}};
     vkCmdCopyImage(cb, D.hl_srgb, VK_IMAGE_LAYOUT_GENERAL, D.hl, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
     full_barrier(cb);
+    ++D.hl_generation;
     __atomic_add_fetch(&D.hl_fresh, 1, __ATOMIC_ACQ_REL);
+}
+
+#define INTERFACE_COVERAGE_PRESENT_USAGE (VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | \
+                                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+
+static struct InterfaceCoverageImage {
+    VkImage image;
+    VkImageView view;
+    VmaAllocation allocation;
+    VkExtent2D extent;
+    VkFormat format;
+    VkImageUsageFlags usage;
+} interface_coverage_target, interface_coverage_output, interface_overlay;
+
+int vk_interface_coverage_enabled(void) {
+#ifdef GAME_OOT
+    static int knob = -1;
+    if (knob < 0) knob = cfg_bool("REKARINA_DLSS_INTERFACE_RECOMPOSITION") != 0;
+    return knob && vk_dlssg_interface_coverage_available();
+#else
+    return 0;
+#endif
+}
+
+static int interface_coverage_current(void) {
+    return replay_scene_live() && scene_replay_matches(D.coverage.key, D.replay.key);
+}
+
+static int interface_coverage_draw_target(VkImage image) {
+    return image && !D.coverage.rejection && !D.coverage.copy && image == D.coverage.target;
+}
+
+static int interface_checkpoint_target(const VkExecTarget *target) {
+    return replay_scene_live() && D.replay.completed && target->img && !target->level && !target->base_layer &&
+        target->image == D.hl_pic_image && target->img->serial == D.replay.output;
+}
+
+int vk_interface_coverage_serial_required(const VkExec *execution) {
+    if (D.capture_source && replay_scene_live()) return 1;
+    if (!execution->interface_coverage) return 0;
+    // Keep checkpoint and presentation-source tracking on the replay thread.
+    return D.hl_wait || D.replay.completed || interface_coverage_current();
+}
+
+int vk_interface_coverage_candidate(const VkExec *execution) {
+    const VkExecTarget *target = &execution->color[0];
+    if (!execution->interface_draw || !execution->interface_coverage || !target->image) return 0;
+    if (interface_coverage_current())
+        return interface_coverage_draw_target(target->image);
+    return interface_checkpoint_target(target);
+}
+
+void vk_interface_coverage_reject(const char *reason) {
+    if (!interface_coverage_current()) {
+        memset(&D.coverage, 0, sizeof D.coverage);
+        D.coverage.key = D.replay.key;
+    }
+    if (!D.coverage.rejection) {
+        static unsigned logged;
+        if (logged++ < 8) rt_log("interface coverage: rejected frame %llu (%s)", (unsigned long long)D.coverage.key.frame, reason);
+        D.coverage.rejection = reason;
+    }
+}
+
+static int interface_coverage_matches(VkImage image, uint64_t address) {
+    return (image && (image == D.coverage.target || image == D.coverage.copy)) ||
+           (address && (address == D.coverage.target_address || address == D.coverage.copy_address));
+}
+
+static void interface_coverage_invalidate(VkImage image, uint64_t address) {
+    if (D.clean_output && (image == D.clean_output || (address && address == D.clean_output_address)))
+        D.clean_output = VK_NULL_HANDLE;
+    if (interface_coverage_current() && interface_coverage_matches(image, address)) vk_interface_coverage_reject("tracked image overwritten");
+    if (D.capture_copy && (image == D.capture_copy || (address && address == D.capture_copy_address)))
+        D.capture_copy = VK_NULL_HANDLE;
+}
+
+void vk_interface_coverage_write(VkImage image, uint64_t address) {
+    interface_coverage_invalidate(image, address);
+}
+
+void vk_interface_coverage_check_draw(VkExec *execution) {
+    if (!D.clean_output && !D.capture_copy &&
+        (!interface_coverage_current() || !D.coverage.target || D.coverage.rejection)) return;
+    vk_exec_resolve_targets(execution);
+    for (uint32_t attachment = 0; attachment < execution->pass_ncolor; ++attachment) {
+        const VkExecTarget *target = &execution->color[attachment];
+        if (execution->interface_draw && attachment == 0 && interface_coverage_draw_target(target->image)) continue;
+        interface_coverage_invalidate(target->image, target->img ? target->img->addr : 0);
+    }
+}
+
+int vk_interface_coverage_source(VkImage image) {
+    return (interface_coverage_current() && interface_coverage_draw_target(image)) ||
+        (image && image == D.capture_source && replay_scene_live() &&
+         scene_replay_matches(D.capture_key, D.replay.key));
+}
+
+void vk_interface_coverage_copy(VkImage source, VkImage destination, uint64_t address, int full_copy) {
+    vk_interface_coverage_write(destination, address);
+    if (full_copy && source && source == D.capture_source && !D.capture_copy) {
+        D.capture_copy = destination;
+        D.capture_copy_address = address;
+    }
+    if (!interface_coverage_current() || !D.coverage.target || D.coverage.rejection) return;
+    if (!D.coverage.rejection && source == D.coverage.target && full_copy && !D.coverage.copy) {
+        D.coverage.copy = destination;
+        D.coverage.copy_address = address;
+    }
+}
+
+static void interface_coverage_destroy(struct InterfaceCoverageImage *image) {
+    const VkCtx *context = vk_ctx();
+    if (image->view) vkDestroyImageView(context->device, image->view, NULL);
+    if (image->image) vmaDestroyImage(context->vma, image->image, image->allocation);
+    *image = (struct InterfaceCoverageImage){0};
+}
+
+static void ui_extract_destroy(void);
+
+void vk_interface_coverage_release(void) {
+    ui_extract_destroy();
+    interface_coverage_destroy(&interface_coverage_target);
+    interface_coverage_destroy(&interface_coverage_output);
+    interface_coverage_destroy(&interface_overlay);
+    memset(&D.coverage, 0, sizeof D.coverage);
+}
+
+static int interface_coverage_allocate(struct InterfaceCoverageImage *destination, VkExtent2D extent, VkFormat format,
+                                       VkImageUsageFlags usage, VkFormatFeatureFlags features) {
+    const VkCtx *context = vk_ctx();
+    if (destination->view && destination->extent.width == extent.width && destination->extent.height == extent.height &&
+        destination->format == format && (destination->usage & usage) == usage) return 1;
+    VkFormatProperties properties;
+    vkGetPhysicalDeviceFormatProperties(context->phys, format, &properties);
+    if ((properties.optimalTilingFeatures & features) != features) return 0;
+    if (destination->image) {
+        if (vk_exec_recording_fence()) {
+            vk_defer_view(destination->view);
+            vk_defer_image(destination->image, destination->allocation);
+            *destination = (struct InterfaceCoverageImage){0};
+        } else {
+            vk_queue_lock(), vkDeviceWaitIdle(context->device), vk_queue_unlock();
+            interface_coverage_destroy(destination);
+        }
+    }
+    if (!image2d(extent.width, extent.height, format, usage,
+                 &destination->image, &destination->allocation, &destination->view)) {
+        if (destination->image) vmaDestroyImage(context->vma, destination->image, destination->allocation);
+        *destination = (struct InterfaceCoverageImage){0};
+        return 0;
+    }
+    destination->extent = extent;
+    destination->format = format;
+    destination->usage = usage;
+    return 1;
+}
+
+static void interface_coverage_discard(VkCommandBuffer command_buffer, VkImage image,
+                                       VkPipelineStageFlags2 stage, VkAccessFlags2 access) {
+    VkImageMemoryBarrier2 discard = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+        .dstStageMask = stage, .dstAccessMask = access,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo dependency = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &discard};
+    vkCmdPipelineBarrier2(command_buffer, &dependency);
+}
+
+VkImageView vk_interface_coverage_overlay(VkCommandBuffer cb, uint64_t frame, VkExtent2D extent, VkFormat format) {
+    if (!sealed_scene.coverage || sealed_scene.replay.key.frame != frame) return VK_NULL_HANDLE;
+    // Stock ImGui's pipeline must see its usual color format, with full precision alpha.
+    if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_B8G8R8A8_UNORM &&
+        format != VK_FORMAT_R8G8B8A8_SRGB && format != VK_FORMAT_B8G8R8A8_SRGB) return VK_NULL_HANDLE;
+    if (!interface_coverage_allocate(&interface_overlay, extent, format,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return VK_NULL_HANDLE;
+    interface_coverage_discard(cb, interface_overlay.image, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    return interface_overlay.view;
+}
+
+static void interface_coverage_clear(VkCommandBuffer command_buffer, VkImage image) {
+    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageMemoryBarrier2 transition = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, .srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT, .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = image,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .subresourceRange = range};
+    VkDependencyInfo dependency = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &transition};
+    vkCmdPipelineBarrier2(command_buffer, &dependency);
+    VkClearColorValue transparent = {0};
+    vkCmdClearColorImage(command_buffer, image, VK_IMAGE_LAYOUT_GENERAL, &transparent, 1, &range);
+    transition.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    transition.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    transition.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    if (image == interface_coverage_target.image) {
+        transition.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        transition.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    }
+    vkCmdPipelineBarrier2(command_buffer, &dependency);
+}
+
+static int capture_hudless_checkpoint(VkCommandBuffer cb, VkImage source, uint32_t w, uint32_t h) {
+    uint64_t previous_generation = D.hl_generation;
+    hudless(cb, source, w, h);
+    if (D.hl_generation == previous_generation || !D.hl_view) return 0;
+    if (replay_scene_live() && D.replay.completed && D.hl_pic &&
+        D.hl_pic->serial == D.replay.output && source == D.hl_pic_image) {
+        D.capture_key = D.replay.key;
+        D.capture_source = source;
+        D.capture_hdr = vk_hdr_active();
+    }
+    return 1;
+}
+
+static int interface_checkpoint_capture(VkCommandBuffer cb, const VkTexImage *target, uint32_t w, uint32_t h) {
+    if (!target || !replay_scene_live() || !(target->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        (target->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && target->format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
+        (interface_coverage_current() && D.coverage.rejection)) return 0;
+    if (!interface_coverage_allocate(&interface_coverage_target, (VkExtent2D){w, h}, VK_FORMAT_R8G8B8A8_UNORM,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+        return 0;
+    if (!capture_hudless_checkpoint(cb, target->image, w, h)) return 0;
+
+    interface_coverage_clear(cb, interface_coverage_target.image);
+    memset(&D.coverage, 0, sizeof D.coverage);
+    D.coverage.key = D.capture_key;
+    D.coverage.target = target->image;
+    D.coverage.target_address = target->addr;
+    D.coverage.hudless_generation = D.hl_generation;
+    D.coverage.hdr = D.capture_hdr;
+    static unsigned logged;
+    if (logged++ < 8) rt_log("interface coverage: captured frame %llu at %ux%u", (unsigned long long)D.coverage.key.frame, w, h);
+    return 1;
+}
+
+VkImageView vk_interface_coverage_begin(VkExec *execution) {
+    const VkExecTarget *target = &execution->color[0];
+    if (interface_coverage_current())
+        return interface_coverage_draw_target(target->image) ? interface_coverage_target.view : VK_NULL_HANDLE;
+    if (!execution->interface_coverage || !interface_checkpoint_target(target) ||
+        target->width != D.hl_ow || target->height != D.hl_oh) return VK_NULL_HANDLE;
+    vk_exec_pass_end(execution);
+    VkPassMark *mark = vk_pass_mark_begin(execution->cb, VK_MARK_UI_CAPTURE, execution->fence);
+    vk_exec_barrier(execution);
+    int captured = interface_checkpoint_capture(execution->cb, target->img, target->width, target->height);
+    vk_pass_mark_end(execution->cb, mark);
+    if (!captured) return VK_NULL_HANDLE;
+    D.hl_wait = 0;
+    __atomic_store_n(&D.hl_fresh, 1, __ATOMIC_RELEASE);
+    execution->recorded += 5;
+    return interface_coverage_target.view;
+}
+
+#include "ui_replay_extract_spv.h"
+
+static struct {
+    VkDescriptorSetLayout descriptors;
+    VkPipelineLayout layout;
+    VkPipeline pipeline;
+    VkSampler sampler;
+    PFN_vkCmdPushDescriptorSetKHR push;
+} ui_extract;
+
+static void ui_extract_destroy(void) {
+    VkDevice device = vk_ctx()->device;
+    vkDestroyPipeline(device, ui_extract.pipeline, NULL);
+    vkDestroyPipelineLayout(device, ui_extract.layout, NULL);
+    vkDestroyDescriptorSetLayout(device, ui_extract.descriptors, NULL);
+    vkDestroySampler(device, ui_extract.sampler, NULL);
+    memset(&ui_extract, 0, sizeof ui_extract);
+}
+
+static int ui_extract_init(void) {
+    if (ui_extract.pipeline) return 1;
+    VkDevice device = vk_ctx()->device;
+    ui_extract.push = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR");
+    VkDescriptorSetLayoutBinding bindings[] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+    VkDescriptorSetLayoutCreateInfo descriptors = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, .bindingCount = 3, .pBindings = bindings};
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 52};
+    VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = 1, .pSetLayouts = &ui_extract.descriptors, .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
+    VkSamplerCreateInfo sampler = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+        .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
+        .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
+    VkShaderModuleCreateInfo module = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = sizeof ui_replay_extract_spv, .pCode = ui_replay_extract_spv};
+    VkShaderModule shader = VK_NULL_HANDLE;
+    if (!ui_extract.push || vkCreateDescriptorSetLayout(device, &descriptors, NULL, &ui_extract.descriptors) != VK_SUCCESS ||
+        vkCreatePipelineLayout(device, &layout, NULL, &ui_extract.layout) != VK_SUCCESS ||
+        vkCreateSampler(device, &sampler, NULL, &ui_extract.sampler) != VK_SUCCESS ||
+        vkCreateShaderModule(device, &module, NULL, &shader) != VK_SUCCESS) {
+        ui_extract_destroy();
+        return 0;
+    }
+    VkComputePipelineCreateInfo pipeline = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+            .module = shader, .pName = "main"}, .layout = ui_extract.layout};
+    VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline, NULL, &ui_extract.pipeline);
+    vkDestroyShaderModule(device, shader, NULL);
+    if (result != VK_SUCCESS) ui_extract_destroy();
+    return result == VK_SUCCESS;
+}
+
+static int ui_extract_fit(VkCommandBuffer cb, VkExtent2D extent, const int crop[4], const int destination[4],
+                          VkImageView overlay, const int preview[4], int empty) {
+    if (!ui_extract_init()) return 0;
+    VkDescriptorImageInfo images[] = {
+        {ui_extract.sampler, interface_coverage_target.view, VK_IMAGE_LAYOUT_GENERAL},
+        {VK_NULL_HANDLE, interface_coverage_output.view, VK_IMAGE_LAYOUT_GENERAL},
+        {ui_extract.sampler, overlay ? overlay : interface_coverage_target.view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet writes[] = {
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[0]},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 1, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &images[1]},
+        {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 2, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &images[2]}};
+    int32_t fit[13] = {0};
+    memcpy(fit, crop, 16);
+    memcpy(fit + 4, destination, 16);
+    if (preview) memcpy(fit + 8, preview, 16);
+    fit[12] = (!empty ? 1 : 0) | (overlay ? 2 : 0) | (preview ? 4 : 0);
+    full_barrier(cb);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ui_extract.pipeline);
+    ui_extract.push(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ui_extract.layout, 0, 3, writes);
+    vkCmdPushConstants(cb, ui_extract.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof fit, fit);
+    vkCmdDispatch(cb, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+    return 1;
+}
+
+int vk_interface_coverage_present(VkCommandBuffer command_buffer, uint64_t frame, VkImage source, VkExtent2D source_extent,
+                                  VkExtent2D presentation_extent, const int rectangle[4], const int destination[4],
+                                  VkImageView overlay, const int preview[4], VkImage *image, VkImageView *view) {
+    if (!sealed_scene.coverage || sealed_scene.replay.key.frame != frame) return 0;
+    int empty = sealed_scene.coverage == SCENE_UI_ALPHA_EMPTY;
+    int frame_matches = D.coverage.key.frame == frame;
+    int source_matches = source && (source == D.coverage.target || source == D.coverage.copy);
+    int checkpoint_matches = D.coverage.hudless_generation == D.hl_generation && D.coverage.hdr == vk_hdr_active();
+    if (!empty && (!D.coverage.target || !frame_matches || !source_matches || !checkpoint_matches ||
+        source_extent.width != interface_coverage_target.extent.width || source_extent.height != interface_coverage_target.extent.height)) {
+        static unsigned logged;
+        if (logged++ < 8) rt_log("interface coverage: presentation rejected (frame %llu/%llu, source match=%d, checkpoint match=%d, "
+                                 "extent %ux%u/%ux%u)", (unsigned long long)frame, (unsigned long long)D.coverage.key.frame,
+                                 source_matches, checkpoint_matches, source_extent.width, source_extent.height,
+                                 interface_coverage_target.extent.width, interface_coverage_target.extent.height);
+        return 0;
+    }
+    // Keep the fitted image storage-capable across UI-free frames.
+    if (!interface_coverage_allocate(&interface_coverage_output, presentation_extent, VK_FORMAT_R16_SFLOAT,
+            INTERFACE_COVERAGE_PRESENT_USAGE | VK_IMAGE_USAGE_STORAGE_BIT,
+            VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) return 0;
+    int clear = empty && !overlay;
+    if (clear) {
+        interface_coverage_clear(command_buffer, interface_coverage_output.image);
+    } else {
+        interface_coverage_discard(command_buffer, interface_coverage_output.image,
+                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        if (!ui_extract_fit(command_buffer, presentation_extent, rectangle, destination, overlay, preview, empty)) return 0;
+    }
+    VkImageMemoryBarrier2 fitted = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = clear ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+        .srcAccessMask = clear ? VK_ACCESS_2_TRANSFER_WRITE_BIT : VK_ACCESS_2_SHADER_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = interface_coverage_output.image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    VkDependencyInfo ready = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &fitted};
+    vkCmdPipelineBarrier2(command_buffer, &ready);
+    *image = interface_coverage_output.image;
+    *view = interface_coverage_output.view;
+    static unsigned overlay_logged;
+    if (overlay && overlay_logged++ < 8) rt_log("interface coverage: host overlay included via replay frame %llu", (unsigned long long)frame);
+    static unsigned logged[2];
+    if (logged[empty]++ < 8) rt_log("interface coverage: present frame %llu at %ux%u%s", (unsigned long long)frame,
+                                    presentation_extent.width, presentation_extent.height, empty ? " (no game UI)" : "");
+    return 1;
 }
 
 static int scene_color(VkFormat f) {
@@ -3402,7 +3896,15 @@ static void hudless_at_pass(VkExec *ex) {
     vk_exec_barrier(ex);   // the dispatches that wrote the picture are done (no pass is open here)
     VkCommandBuffer cb = ex->cb;
     full_barrier(cb);
-    hudless(cb, src, D.hl_ow, D.hl_oh);
+    int paired = ex->interface_coverage && (pic ? ex->interface_draw && interface_checkpoint_target(c) :
+        replay_scene_live() && src == D.clean_output);
+    if (paired) {
+        const VkTexImage *target = pic ? c->img : D.hl_pic;
+        if (!interface_checkpoint_capture(cb, target, D.hl_ow, D.hl_oh)) return;
+        ex->recorded += 3;
+    } else {
+        if (!capture_hudless_checkpoint(cb, src, D.hl_ow, D.hl_oh)) return;
+    }
     ex->recorded += 2;
     if (pic) D.hl_taken++;
     else D.hl_window++;
@@ -3511,6 +4013,16 @@ static int past_scaler(VkExec *ex, const GfxShader *cs) {   // 1: the dispatch i
     full_barrier(cb);
     ex->recorded += 3;
     D.past_wait = 0;
+    if (D.projection.sample.token && !D.projection_conflict) {
+        replay_scene_start();
+        if (replay_scene_live()) {
+            VkExecTarget dst = {.img = out, .image = out->image, .width = out->width, .height = out->height};
+            D.replay.route = SCENE_ROUTE_LATE;
+            D.replay.uw = out->width;
+            D.replay.uh = out->height;
+            replay_scene_complete(ex, &dst);
+        }
+    }
     if (!D.past_done++)
         rt_log("dlaa: DLAA's picture goes past the game's anti-aliasing and scaler: their last dispatch (picture %llx %ux%u "
                "format %d) takes it in its place", (unsigned long long)out->addr, out->width, out->height, (int)out->format);
@@ -3743,8 +4255,11 @@ void vk_dlaa_prebloom(VkExec *execution, uint64_t handle, unsigned role) {
     if (!D.armed || D.projection_conflict || !D.projection.sample.token ||
         !projection_target(&D.color, D.projection.color_serial, &D.projection.cv) ||
         !vk_dlaa_scene_sample(execution, role, handle)) return;
+    replay_scene_start();
     int bloom = role == VK_BLOOM_EXTRACT;
-    int allow = role == DRAW_ROLE_DOF || (vk_dlaa_prebloom_enabled() && (bloom || !D.bloom_seen));
+    SceneReplayRoute route = scene_replay_early_route(bloom, D.replay.bloom_seen);
+    D.replay.bloom_seen |= bloom;
+    int allow = role == DRAW_ROLE_DOF || (vk_dlaa_prebloom_enabled() && route != SCENE_ROUTE_ORIGINAL);
     D.bloom_seen |= bloom;
     if (!allow || D.early_attempted || D.dof_discarded || !dl_active() || D.done || deferred || fsr1() ||
         !scene_projection_enabled()) return;
@@ -3761,6 +4276,9 @@ void vk_dlaa_prebloom(VkExec *execution, uint64_t handle, unsigned role) {
     }
     D.prebloom_active = 1;
     D.ended = D.done = 1;
+    D.replay.route = route;
+    D.replay.uw = extent.width;
+    D.replay.uh = extent.height;
     static int first;
     if (!first++ || vk_dlaa_pathlog())
         rt_log("dlaa: pre-bloom %s %ux%u -> %ux%u", fsr3() ? "AMD FSR" : "DLSS",
@@ -3978,6 +4496,9 @@ void vk_dlaa_dof_finish(VkExec *ex, const VkExecTarget *guest_targets, unsigned 
         D.dof_rejected_generation = D.projection.sample.generation;
         D.dof_retry_frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 120;
         D.dof_started = D.dof_next = 0;
+        D.replay.route = SCENE_ROUTE_ORIGINAL;
+        D.replay.uw = D.replay.rw;
+        D.replay.uh = D.replay.rh;
         D.cam_prev_ok = D.projection_resolved = 0;
         D.reset = 1;
         return;
@@ -4163,24 +4684,52 @@ static void prebloom_blit(VkExec *execution, const VkExecTarget *destination) {
     execution->recorded++;
 }
 
+void vk_dlaa_direct_draw(const VkExecTarget *target, uint32_t source, int encode) {
+    SceneReplay *scene = &D.replay;
+    if (!replay_scene_live() || !scene->tonemap || !target->img || !source) return;
+    uint32_t destination = target->img->serial;
+    if (destination == source) return;
+    if (!encode && source == scene->tonemap) {
+        scene->direct_composite = destination;
+        scene->direct_window = 0;
+    } else if (encode && source == scene->direct_composite) {
+        scene->direct_window = destination;
+        scene->direct_w = target->width;
+        scene->direct_h = target->height;
+    }
+}
+
+static void scene_tonemap(const VkExecTarget *target, int reconstructed) {
+    if (!replay_scene_live() || !target->img || target->level || target->base_layer || target->layers != 1 ||
+        target->samples != 1 || target->is3d || !scene_color(target->format)) return;
+    if (!reconstructed) {
+        D.replay.route = SCENE_ROUTE_ORIGINAL;
+        D.replay.uw = D.replay.rw;
+        D.replay.uh = D.replay.rh;
+    }
+    D.replay.direct_composite = D.replay.direct_window = 0;
+    D.tonemapped = target->image;
+    D.tonemap_serial = D.replay.tonemap = target->img->serial;
+    D.packed = VK_NULL_HANDLE;
+    D.packed_serial = D.replay.packed = 0;
+}
+
 void vk_dlaa_scene_bloom(const VkExec *execution, int reconstructed) {
-    (void)execution;
     D.bloom_seen = 1;
     D.bloom_written = reconstructed;
+    if (!replay_scene_live()) return;
+    D.replay.bloom_seen = 1;
+    D.replay.bloom_written = reconstructed;
+    if (reconstructed && D.dof_next == 4) D.replay.route = SCENE_ROUTE_BLOOM;
+    D.replay.bw = execution->pass_w;
+    D.replay.bh = execution->pass_h;
 }
 
 void vk_dlaa_prebloom_finish_tonemap(VkExec *execution, const VkExecTarget *guest_tonemap_target) {
     // Keep the guest chain valid even when the scaler handoff cannot be used.
     prebloom_blit(execution, guest_tonemap_target);
     vk_texture_gpu_written(guest_tonemap_target->tex);
-    if (guest_tonemap_target->img && !guest_tonemap_target->level && !guest_tonemap_target->base_layer &&
-        guest_tonemap_target->layers == 1 && guest_tonemap_target->samples == 1 && !guest_tonemap_target->is3d &&
-        scene_color(guest_tonemap_target->format)) {
-        D.tonemapped = guest_tonemap_target->image;
-        D.tonemap_serial = guest_tonemap_target->img->serial;
-        D.packed = VK_NULL_HANDLE;
-        D.packed_serial = 0;
-    }
+    scene_tonemap(guest_tonemap_target, 1);
     if (vk_dlaa_pathlog())
         rt_log("PATHLOG pre-bloom tonemap private %ux%u, guest_tonemap_target fallback %ux%u",
                D.last->ow, D.last->oh, guest_tonemap_target->width, guest_tonemap_target->height);
@@ -4188,6 +4737,7 @@ void vk_dlaa_prebloom_finish_tonemap(VkExec *execution, const VkExecTarget *gues
 
 static void prebloom_scaler_handoff(VkExec *ex, const VkExecTarget *dst) {
     prebloom_blit(ex, dst);
+    replay_scene_complete(ex, dst);
     D.stock_output = NULL;
     D.tonemapped = D.packed = VK_NULL_HANDLE;
     if (vk_dlaa_hudless_wanted) {
@@ -4203,14 +4753,16 @@ static void prebloom_scaler_handoff(VkExec *ex, const VkExecTarget *dst) {
 }
 
 void vk_dlaa_dispatch_recorded(VkExec *ex) {
-    (void)ex;
     const VkTexImage *pack = D.stock_pack, *output = D.stock_output;
     D.stock_pack = D.stock_output = NULL;
     if (pack) {
         D.packed = pack->image;
         D.packed_serial = pack->serial;
+        if (replay_scene_live()) D.replay.packed = pack->serial;
     }
     if (!output) return;
+    VkExecTarget dst = {.img = output, .image = output->image, .width = output->width, .height = output->height};
+    replay_scene_complete(ex, &dst);
     D.tonemapped = D.packed = VK_NULL_HANDLE;
     if (vk_dlaa_hudless_wanted) {
         D.hl_wait = 1;
@@ -4405,6 +4957,15 @@ int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs, uint64_t caller) {
     D.hl_later = 1;
     int wrote = evaluate(ex, &dst, EVALUATE_NORMAL);
     D.hl_later = 0;
+    if (wrote) {
+        if (D.projection.sample.token && !D.projection_conflict) replay_scene_start();
+        if (replay_scene_live()) {
+            D.replay.route = SCENE_ROUTE_LATE;
+            D.replay.uw = dst.width;
+            D.replay.uh = dst.height;
+            replay_scene_complete(ex, &dst);
+        }
+    }
     return wrote;   // nothing written (dl_pause): the game's own dispatch scales this frame
 }
 
@@ -4702,6 +5263,12 @@ static int plain_wanted(void) {
 }
 
 void vk_dlaa_frame(void) {
+    D.replay = (SceneReplay){0};
+    D.capture_key = (SceneReplayKey){0};
+    D.capture_source = D.capture_copy = VK_NULL_HANDLE;
+    D.capture_copy_address = 0;
+    D.clean_output = VK_NULL_HANDLE;
+    D.clean_output_address = 0;
     D.stock_pack = D.stock_output = NULL;
     D.prebloom_active = D.early_attempted = D.bloom_seen = D.bloom_written = 0;
     D.dof_started = D.dof_next = D.dof_discarded = 0;
@@ -4910,8 +5477,8 @@ static void fg_rect(const char *what, uint32_t w, uint32_t h) {
     for (int i = 0; i < 4; i++) snprintf(k, sizeof k, "DLSSG.%sSubrect%s", what, part[i]), p_setu(FG.p, k, v[i]);
 }
 
-int vk_ngxfg_evaluate(VkCommandBuffer cb, const VkNgxImage *frame, const VkNgxImage *hudless, const VkNgxImage *out,
-                      int count) {
+int vk_ngxfg_evaluate(VkCommandBuffer cb, const VkNgxImage *frame, const VkNgxImage *hudless,
+                      const VkNgxImage *ui_alpha, const VkNgxImage *out, int count) {
     if (!vk_ngxfg_max() || count < 1) return 0;
     if (count > FG.max) count = FG.max;
     VkFfxImage d, m;
@@ -4928,11 +5495,12 @@ int vk_ngxfg_evaluate(VkCommandBuffer cb, const VkNgxImage *frame, const VkNgxIm
     NgxResourceVK rframe = res_image(frame->view, frame->img, frame->fmt, frame->w, frame->h, VK_IMAGE_ASPECT_COLOR_BIT, 0);
     NgxResourceVK rdepth = res_image(dv, d.image, d.format, d.width, d.height, VK_IMAGE_ASPECT_DEPTH_BIT, 0);
     NgxResourceVK rmv = res_image(mv, m.image, m.format, m.width, m.height, VK_IMAGE_ASPECT_COLOR_BIT, 0);
-    NgxResourceVK rhl;
+    NgxResourceVK rhl, ruia;
     if (hudless) rhl = res_image(hudless->view, hudless->img, hudless->fmt, hudless->w, hudless->h, VK_IMAGE_ASPECT_COLOR_BIT, 0);
+    if (ui_alpha) ruia = res_image(ui_alpha->view, ui_alpha->img, ui_alpha->fmt, ui_alpha->w, ui_alpha->h, VK_IMAGE_ASPECT_COLOR_BIT, 0);
     const struct { const char *k; void *v; } ptrs[] = {
         {"DLSSG.Backbuffer", &rframe}, {"DLSSG.MVecs", &rmv}, {"DLSSG.Depth", &rdepth},
-        {"DLSSG.HUDLess", hudless ? &rhl : NULL}, {"DLSSG.UI", NULL}, {"DLSSG.UIAlpha", NULL},
+        {"DLSSG.HUDLess", hudless ? &rhl : NULL}, {"DLSSG.UI", NULL}, {"DLSSG.UIAlpha", ui_alpha ? &ruia : NULL},
         {"DLSSG.BidirectionalDistortionField", NULL}, {"DLSSG.OutputReal", NULL},
         {"DLSSG.OutputDisableInterpolation", NULL},
         {"DLSSG.CameraViewToClip", cam.view_to_clip}, {"DLSSG.ClipToCameraView", cam.clip_to_view},

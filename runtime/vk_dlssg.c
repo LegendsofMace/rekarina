@@ -47,6 +47,7 @@ static struct {
     PFN_nx2sl_device_proc gdpa;
     PFN_nx2sl_available available;
     PFN_nx2sl_frame frame;
+    PFN_nx2sl_frame_with_interface frame_with_interface;
     PFN_nx2sl_present_marker marker;
     PFN_nx2sl_sleep sleep;
     PFN_nx2sl_submit_end submit_end;
@@ -215,6 +216,9 @@ int vk_dlssg_early(void) {
         S.multiplier = (PFN_nx2sl_multiplier)(void *)GetProcAddress(m, "nx2sl_multiplier");
         S.caps = (PFN_nx2sl_caps)(void *)GetProcAddress(m, "nx2sl_caps");
     }
+    if (v >= 6) {
+        S.frame_with_interface = (PFN_nx2sl_frame_with_interface)(void *)GetProcAddress(m, "nx2sl_frame_with_interface");
+    }
     if (v < NX2SL_VERSION_OLDEST || v > NX2SL_VERSION || !S.init || !S.gipa || !S.gdpa || !S.available || !S.frame ||
         !S.marker || !S.sleep || !S.submit_end || !S.shown || !S.reflex) {
         rt_log("dlssg: " RT_FILE_STEM "_dlssg.dll is from another build: DLSS Frame Generation off");
@@ -371,6 +375,9 @@ int vk_dlssg_mult_caps(void) {
 }
 
 int vk_dlssg_active(void) { return S.active; }
+int vk_dlssg_interface_coverage_available(void) {
+    return (S.active && S.frame_with_interface != NULL) || (vk_dlssg_ngx_path() && vk_ngxfg_max() > 0);
+}
 int vk_dlssg_loaded(void) { return S.loaded > 0; }   // Streamline is the Vulkan loader of this run
 
 // The menu's frame generation row: whether DLSS Frame Generation can run here. Streamline's own answer when it was
@@ -530,8 +537,9 @@ void vk_dlssg_present_frame(uint64_t frame) { S.cur = (uint32_t)frame; }
 
 uint64_t vk_dlssg_shown(void) { return S.active ? S.shown() : 0; }
 
-void vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImageView hudless_view, VkFormat hudless_fmt) {
-    if (!S.active) return;
+int vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImageView hudless_view, VkFormat hudless_fmt,
+                   VkImage interface_coverage, VkImageView interface_coverage_view) {
+    if (!S.active) return 0;
     static int asked;
     if (!asked) asked = 1, vk_dlaa_hudless_wanted = 1;   // the upscaling pass keeps a copy of the picture before the HUD
     VkFfxImage d, m;
@@ -598,9 +606,21 @@ void vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImage
     Nx2SlImage zh = {hudless, hudless_view, hudless_fmt, ext.width, ext.height, VK_IMAGE_LAYOUT_GENERAL,
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                          VK_IMAGE_USAGE_STORAGE_BIT};
+    Nx2SlImage zc = {interface_coverage, interface_coverage_view, VK_FORMAT_R16_SFLOAT, ext.width, ext.height,
+                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
+    int have_hudless = have && hudless && hudless_view;
+    int have_coverage = have_hudless && interface_coverage && interface_coverage_view;
     gs_note(S.cur, have, reset, on, k.pos, k.fwd);
-    S.frame(cb, have ? &zd : NULL, have ? &zm : NULL, have && hudless && hudless_view ? &zh : NULL, have ? &k : NULL,
-            ext.width, ext.height, on, S.cur);
+    if (S.frame_with_interface) {
+        S.frame_with_interface(cb, have ? &zd : NULL, have ? &zm : NULL, have_hudless ? &zh : NULL,
+                               have_coverage ? &zc : NULL, have ? &k : NULL, ext.width, ext.height, on, S.cur);
+    } else {
+        S.frame(cb, have ? &zd : NULL, have ? &zm : NULL, have_hudless ? &zh : NULL, have ? &k : NULL,
+                ext.width, ext.height, on, S.cur);
+    }
+    // Even a failed SDK call may have accepted tags before failing to change options.
+    return on && have;
 }
 
 void vk_dlssg_release(void) {

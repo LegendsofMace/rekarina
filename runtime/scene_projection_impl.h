@@ -34,6 +34,7 @@ int scene_projection_enabled(void) {
 #define HOST_BLOOM_AUX           (RT_PATCH_PAGE + 0xbf0)   // main+0x24cc70
 #define HOST_BLOOM_PYRAMID       (RT_PATCH_PAGE + 0xbe0)   // main+0x24c488..0x24c4c4
 #define HOST_DOF_DRAW            (RT_PATCH_PAGE + 0xbd0)   // main+0x260cb8, main+0x261554
+#define HOST_INTERFACE_DRAW      (RT_PATCH_PAGE + 0xbc0)   // main+0x154a95c
 
 static PlatMutex projection_lock = PLAT_MUTEX_INIT;
 static SceneProjection pending;
@@ -270,6 +271,17 @@ void scene_projection_feedback(const SceneProjection *s, uint32_t w, uint32_t h,
     plat_mutex_unlock(&projection_lock);
 }
 
+static _Thread_local unsigned interface_draw_depth;
+
+int scene_interface_draw_active(void) { return interface_draw_depth != 0; }
+
+static void scene_interface_draw(Cpu *cpu) {
+    ++interface_draw_depth;
+    cpu->pc = MOD_MAIN_BASE + 0x15266c0;
+    rt_dispatch(cpu);
+    --interface_draw_depth;
+}
+
 static _Thread_local int bloom_scope;
 static _Thread_local unsigned bloom_stage;
 static _Thread_local unsigned dof_stage;
@@ -365,12 +377,14 @@ __attribute__((constructor)) static void scene_projection_register(void) {
         rt_register_host(HOST_BLOOM_PYRAMID, scene_bloom_pyramid);
     }
     if (rt_patch_set("predof_sr") >= 0) rt_register_host(HOST_DOF_DRAW, scene_dof_draw);
+    if (rt_patch_set("interface_draw_scope") >= 0) rt_register_host(HOST_INTERFACE_DRAW, scene_interface_draw);
     scene_projection_set = rt_patch_set("scene_projection");
     if (scene_projection_set < 0) return;
     rt_register_host(HOST_SCENE_PROJ_BUILD, scene_projection_build);
     rt_register_host(HOST_SCENE_PROJ_COMPLETE, scene_projection_complete);
 }
 #else
+int scene_interface_draw_active(void) { return 0; }
 unsigned scene_bloom_draw_role(uint64_t return_address) { (void)return_address; return 0; }
 unsigned scene_dof_draw_role(uint64_t return_address) { (void)return_address; return 0; }
 unsigned scene_output_draw_role(uint64_t return_address) { (void)return_address; return 0; }

@@ -9,7 +9,8 @@
 // a camera. A library of version 3 is still taken: the game then keeps generation on through such frames, as it did.
 // 5: the multiplier (nx2sl_multiplier, nx2sl_caps): more than one generated frame per drawn one where the card runs it
 // (RTX 50), and Streamline's dynamic mode. A library of version 3 or 4 generates one, as before.
-#define NX2SL_VERSION 5
+// 6: optional per-frame interface coverage and recomposition (nx2sl_frame_with_interface).
+#define NX2SL_VERSION 6
 #define NX2SL_VERSION_OLDEST 3
 
 typedef struct {
@@ -64,6 +65,12 @@ typedef void (*PFN_nx2sl_submit_end)(uint32_t frame);
 // the present.
 typedef int (*PFN_nx2sl_frame)(VkCommandBuffer cb, const Nx2SlImage *depth, const Nx2SlImage *mv, const Nx2SlImage *hudless,
                                const Nx2SlCamera *cam, uint32_t out_w, uint32_t out_h, int enable, uint32_t frame);
+typedef int (*PFN_nx2sl_frame_with_interface)(VkCommandBuffer command_buffer, const Nx2SlImage *depth,
+    const Nx2SlImage *motion, const Nx2SlImage *hudless, const Nx2SlImage *interface_coverage,
+    const Nx2SlCamera *camera, uint32_t width, uint32_t height, int enable, uint32_t frame);
+NX2SL_API int nx2sl_frame_with_interface(VkCommandBuffer command_buffer, const Nx2SlImage *depth,
+    const Nx2SlImage *motion, const Nx2SlImage *hudless, const Nx2SlImage *interface_coverage,
+    const Nx2SlCamera *camera, uint32_t width, uint32_t height, int enable, uint32_t frame);
 typedef void (*PFN_nx2sl_present_marker)(int after, uint32_t frame);
 // 5: the multiplier the next frames generate with: frames generated per drawn one (1 = 2x, at most the card's, see
 // nx2sl_caps), or with dynamic Streamline's dynamic mode, which picks that count itself, frame by frame, to meet

@@ -17,7 +17,8 @@ VkResult vk_ngxsc_acquire(uint64_t timeout, uint32_t *idx);
 // At the end of the frame's command buffer, the picture with its HUD in frame image idx (layout *last after *stage and
 // *write): the generated pictures for it (gen: generation wanted for this frame), and the image left in GENERAL.
 void vk_ngxsc_frame(VkCommandBuffer cb, uint32_t idx, VkImageLayout *last, VkPipelineStageFlags2 *stage,
-                    VkAccessFlags2 *write, VkImage hudless, VkImageView hudless_view, VkFormat hudless_fmt, int gen);
+                    VkAccessFlags2 *write, VkImage hudless, VkImageView hudless_view, VkFormat hudless_fmt,
+                    VkImage ui_alpha, VkImageView ui_alpha_view, int gen);
 // flip_locked, the queue lock held: frame image idx, finished once `wait` is signalled, goes to the presenter.
 VkResult vk_ngxsc_present(VkSemaphore wait, uint32_t idx);
 void vk_ngxsc_drain(void);        // returns once the presenter has submitted everything handed to it

@@ -266,6 +266,8 @@
 # generation, any card). Either takes DLSS / DLAA's depth and motion vectors and turns dlaa on for itself; dlss where
 # DLSS Frame Generation cannot run (an RTX 20 or 30 card, an older driver) runs AMD's in its place. Read at start.
 # framegen = off
+# OoT: separate the HUD and overlay for supported DLSS Frame Generation. On by default; changes require a restart.
+# dlss_interface_recomposition = 1
 # What DLSS works from: dlaa (the 3D scene at full size), quality, balanced, performance or ultra_performance (the
 # scene at 67, 58, 50 or 33 % of the output, scaled up by DLSS; these replace render_scale and sharpen texture filtering
 # to match). They apply only with dlaa = 1 and the DLSS model next to the executable; otherwise the scene follows

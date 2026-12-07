@@ -424,6 +424,10 @@ static void describe_mark(uint32_t id, char *o, size_t size) {
         snprintf(o, size, "%s of submission %llu", k[m->kind - VK_MARK_PROLOGUE], (unsigned long long)m->fence);
         return;
     }
+    if (m->kind == VK_MARK_UI_CAPTURE) {
+        snprintf(o, size, "UI HUD-less capture and mask clear of submission %llu", (unsigned long long)m->fence);
+        return;
+    }
     if (m->kind == VK_MARK_DISPATCH) {
         snprintf(o, size, "dispatch %u of submission %llu: %ux%ux%u groups%s, cs %016llx", m->step,
                  (unsigned long long)m->fence, m->w, m->h, m->d, m->w ? "" : " (indirect)", shader_id(m->first[0]));

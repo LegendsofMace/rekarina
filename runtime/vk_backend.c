@@ -5,11 +5,12 @@
 // Present: the game texture is resolved on the calling thread and its blit is handed to a present thread, so
 // nvnQueuePresentTexture returns at once (section 5). Queue order does the rest: the submissions that wrote the texture
 // are already on gfx_queue, and every call that may write or free GPU state the blit reads (submit, finish, pool and
-// texture teardown, texel writes) first waits until the queued blit was submitted (vk_present_drain).
+// texture teardown, texel writes) first waits for the blit submission, or for the flip if DLSS-G holds its inputs
+// until present (vk_present_drain).
 //
 // Back-edge pacing: the present thread submits the blit at once, then holds the host present (vkQueuePresentKHR) until
 // the frame's display time from the pacer (nvn_api_obj.c), so present-to-present intervals stay even whatever the
-// replay took. The blit is already on the queue, so the wait blocks no submission.
+// replay took. Untagged frames can release replay after the blit; tagged frames keep it blocked through the flip.
 //
 // Asynchronous replay (REKARINA_REPLAY_ASYNC, default 0; 1 turns it on): nvnQueueSubmitCommands
 // and nvnQueuePresentTexture only queue. Each item gets its timeline value at enqueue (vk_sync_reserve), in queue
@@ -33,6 +34,7 @@
 #include "platform/platform.h"
 #include "vk_dlaa.h"
 #include "vk_dlssg.h"
+#include "vk_fg.h"
 #include "vk_reflex.h"
 
 #define WEAK __attribute__((weak))
@@ -69,6 +71,18 @@ static void frame_blit_done(void *arg) {
     }
 }
 
+static uint64_t present_release(const PresentJob *j) {
+    uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit (or flip): deferred destruction waits for it
+    if (j->value && f != j->value)
+        rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j->frame,
+                 (unsigned long long)f, (unsigned long long)j->value);
+    plat_mutex_lock(&pl);
+    busy = 0;
+    plat_cond_broadcast(&pcv);
+    plat_mutex_unlock(&pl);
+    return f;
+}
+
 static void present_main(void *arg) {
     (void)arg;
     uint64_t last = 0, last_queued = 0;
@@ -84,16 +98,11 @@ static void present_main(void *arg) {
         vk_dlssg_present_frame(j.frame);
         gfx_blit_frame(j.frame);   // DEBUG-PACELOG: the blit's moments and GPU timestamp
         vk_reflex_tag(j.frame);    // NVIDIA Reflex (vk_reflex.c): the blit is this frame's GPU work
-        vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
-        uint64_t f = vk_sync_submit(NULL, 0);   // a timeline value after the blit: deferred destruction waits for the blit too
+        int tagged = vk_present_blit(j.image, VK_IMAGE_LAYOUT_GENERAL, j.format, j.w, j.h, j.has_crop ? j.crop : NULL);
+        // Retire tagged inputs after the actual present, not the blit. Streamline's default mode orders its work
+        // on the presenting queue, so the post-present timeline also protects deferred destruction.
+        uint64_t f = tagged ? 0 : present_release(&j);
         vk_reflex_tag(0);
-        if (j.value && f != j.value)
-            rt_fatal("vk: the present of frame %llu signalled %llu, queued as %llu", (unsigned long long)j.frame,
-                     (unsigned long long)f, (unsigned long long)j.value);
-        plat_mutex_lock(&pl);
-        busy = 0;
-        plat_cond_broadcast(&pcv);
-        plat_mutex_unlock(&pl);
         uint64_t t0 = kern_now_ns();
         wait_until(j.at);
         uint64_t t1 = kern_now_ns();
@@ -101,6 +110,7 @@ static void present_main(void *arg) {
         vk_present_flip();
         __atomic_store_n(&flip_at[j.frame % 16], kern_now_ns(), __ATOMIC_RELEASE);
         if (__builtin_expect(pacelog_on(), 0)) pacelog_mark(PL_FLIP, j.frame, kern_now_ns());   // DEBUG-PACELOG: the host present
+        if (tagged) f = present_release(&j);
         vk_completion_add(f, frame_blit_done, (void *)(uintptr_t)j.frame);   // the frame clock (perf.c)
         // REKARINA_TRACE=present: one line per present: the host present's interval, the interval of the game's present
         // calls (when the host present went out before back-edge pacing), the wait and how far past its target it went
@@ -131,7 +141,6 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
                           uint64_t value) {
     static volatile int32_t n_skipped;
     vk_exec_frame_log(t, frame);
-    vk_dlaa_frame();
     vk_mvsurvey_frame();
     vk_mvprev_frame();
     vk_mem_census(frame);
@@ -140,6 +149,7 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     __atomic_store_n(&gfx_counters.validation_errors, (uint64_t)vk_validation_errors_total(), __ATOMIC_RELAXED);
     const VkTexImage *img = vk_texture_get(t);
     if (!img || !(img->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) {
+        vk_dlaa_frame();
         if (plat_inc32(&n_skipped) <= 8)
             rt_log("vk: present of texture %p (format %#x) skipped: no colour image", (const void *)t, t ? t->d.format : 0);
         if (value) {   // the queued value is still signalled, in order
@@ -152,6 +162,12 @@ static void present_image(const tex_t *t, const int crop[4], uint64_t at_ns, uin
     PresentJob j = {.image = img->image, .format = img->format, .w = (int)img->width, .h = (int)img->height, .frame = frame,
                     .at = at_ns, .queued = queued, .value = value};
     vk_hdr_present_source(img, &j.image, &j.format);   // REKARINA_HDR: the float picture the game copied into it, same size
+    if (vk_interface_coverage_enabled() ||
+        (vk_dlaa_prebloom_enabled() && (vk_dlaa_hudless_wanted || vk_fg_active() || vk_dlssg_running()))) {
+        vk_present_drain();
+        vk_dlaa_seal_scene(frame, img->image, j.image, img->serial);
+    }
+    vk_dlaa_frame();
     if (crop) {
         j.has_crop = 1;
         for (int i = 0; i < 4; i++) j.crop[i] = crop[i];
