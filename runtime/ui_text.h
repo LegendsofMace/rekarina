@@ -359,6 +359,7 @@ typedef enum {
     UI_MENU_COLOR_VISION_TRITAN, UI_MENU_COLOR_VISION_STRENGTH, UI_MENU_COLOR_VISION_STRENGTH_DESC,   // colour vision
     // correction (ui/menu.cpp rows_color, vk_color.c vision_matrix)
     UI_MENU_NO_CAMERA_CENTERING, UI_MENU_NO_CAMERA_CENTERING_DESC,   // ui/menu.cpp, the patch set camcenter
+    UI_MENU_DOF_FOCUS_INTERPOLATION, UI_MENU_DOF_FOCUS_INTERPOLATION_DESC,   // ui/menu.cpp, gfx_shader_dof
     UI_TEXT_COUNT
 } UiTextId;
 

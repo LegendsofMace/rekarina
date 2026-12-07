@@ -40,6 +40,12 @@
 #include "vk_fg.h"
 #include "vk_ffx.h"
 #include "vk_fsr3own.h"
+#if __has_include("layout.h")
+#include "layout.h"
+#endif
+#ifndef MOD_MAIN_BASE
+#define MOD_MAIN_BASE 0x7000000000ull
+#endif
 
 // Native HDR output is not in this port: the scene always goes through the game's own tonemap.
 static int vk_hdr_native(void) { return 0; }
@@ -923,13 +929,36 @@ int vk_dlaa_dlss_offered(void) {
 // over DLSS's picture, so the jittered scene reached the screen and the whole picture shook. So from DLSS's evaluation
 // to the frame's end, draws in passes larger than the light target sample DLSS's output in its place
 // (vk_dlaa_swap_img, applied by vk_exec_draw.c tex_info): whichever shader scales, it scales DLSS's picture.
+enum { PRIVATE_BLOOM_TARGET_COUNT = 16, PRIVATE_POST_TARGET_COUNT = 22 };
+struct PrivateBloomTarget {
+    VkImage image;
+    VkImageView view;
+    VmaAllocation allocation;
+    uint32_t width, height;
+    VkFormat format;
+};
+typedef struct { double vp[16]; int valid; } ProjectionHistory;
+enum SceneEvaluation { EVALUATE_NORMAL, EVALUATE_PREBLOOM };
+
 static struct {
     VkExecTarget color, depth;   // the armed pair, valid in the frame it was armed
     int armed, done, gbuf;       // this frame: armed on the light target, DLAA ran, the G-buffer was drawn
     int ended, up;               // this frame: the scene is drawn (jitter over), DLSS wrote the scaled output
+    int prebloom_active, early_attempted, bloom_seen, bloom_written;
+    int dof_next, dof_started, dof_discarded;
+    struct BloomGuestSubresource {
+        uint32_t image_serial, level, layer;
+    } bloom_guest_subresources[PRIVATE_POST_TARGET_COUNT];
+    VkImage tonemapped, packed;
+    uint32_t tonemap_serial, packed_serial;
+    const VkTexImage *stock_pack, *stock_output;
     struct Size {                // a DLSS feature and its work images per scene size (dynamic resolution flips it)
         uint32_t w, h, ow, oh;   // render size, output size
-        VkImage out, mv;
+        struct PrivateBloomTarget bloom_targets[PRIVATE_POST_TARGET_COUNT], dof_color, dof_depth, dof_pyramid;
+        VkImage out, mv, tonemap;
+        VkImageView tonemap_view;
+        VmaAllocation tonemap_mem;
+        VkFormat tonemap_format;
         VmaAllocation out_mem, mv_mem;
         VkImageView out_view, mv_view;
         VkImage sharp;           // the output sharpened before the HUD (sharpen_out), made at its first use
@@ -960,6 +989,8 @@ static struct {
     NgxResult feat_res;          // NGX's answer to the last feature creation (feature_make)
     int early_full;              // the pause screens' full-size feature was made
     uint64_t evals, frames_missed;
+    uint32_t jw, jh, ev_w, ev_h, ev_ow, ev_oh;
+    uint64_t prebloom_evals;
     // jitter (vk_dlaa_viewport)
     VkImage jdepth;              // the scene depth of the last frame DLAA ran on: passes drawing with it are jittered
     float jx, jy;                // the offset the next scene draws take, render pixels (window x right, y down)
@@ -972,6 +1003,11 @@ static struct {
     uint64_t holds;
     // camera (vk_dlaa_draw) and motion vectors (mv_pass)
     uint64_t cam_addr;           // this frame's scene camera block (vk_dlaa_draw), 0: none seen
+    p_scene_projection projection;
+    SceneProjection projection_history;
+    uint64_t projection_history_frame;
+    int projection_conflict, projection_resolved;
+    uint64_t dof_rejected_owner, dof_rejected_generation, dof_retry_frame;
     uint32_t cam_size, cam_vp;   // its size and the offset of its view-projection rows
     // OoT: this frame's scene contexts of light-target draws (vk_dlaa_draw); bytes: the block's first OCAM_BYTES as a
     // draw of it saw them (have), for an evaluation that no longer finds the block in the snapshot (mv_pass)
@@ -1123,10 +1159,14 @@ const VkTexImage *vk_dlaa_swap_img;
 VkImageView vk_dlaa_swap_view;
 
 static int dl_active(void) { return N.available && !D.failed && D.on && !D.paused; }
+int vk_dlaa_active(void) { return dl_active(); }
+static int deferred;   // a scene-size G-buffer was seen: the deferred shape
 
 static void dl_fail(const char *what, NgxResult r) {
     rt_log("dlaa: %s failed (%08x): DLAA off for this run", what, (unsigned)r);
     D.failed = 1;
+    D.projection_history.token = 0;
+    scene_projection_feedback(NULL, 0, 0, 0);
 }
 
 // A DLSS feature (or its work images, or FSR 3.1's context) that could not be made: a 4 GB RTX 3050 was refused it in
@@ -1178,6 +1218,8 @@ static void dl_pause_mem(const char *what, NgxResult r, int mem) {
     }
     int s = D.fails <= 5 ? 1 << (D.fails - 1) : 30;
     D.paused = 1, D.pause_load = 0;
+    D.projection_history.token = 0;
+    scene_projection_feedback(NULL, 0, 0, 0);
     D.pause_until_ns = plat_now_ns() + (uint64_t)s * 1000000000ull;
     if (reload_mode() == 2 && !reload_quick) D.pause_until_ns = plat_now_ns(), reload_quick = 1;   // DEBUG-DLSSRELOAD
     int oom = mem;
@@ -1208,24 +1250,42 @@ static void dl_resume_check(void) {   // vk_dlaa_frame, while paused
     D.hold = 4;   // the try's frames unjittered
 }
 
-static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, VkImage *img, VmaAllocation *mem,
-                   VkImageView *view) {
+static int image2d_levels(uint32_t w, uint32_t h, uint32_t levels, VkFormat f, VkImageUsageFlags usage,
+                          VkImage *img, VmaAllocation *mem, VkImageView *view) {
     const VkCtx *c = vk_ctx();
     VkImageCreateInfo ii = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
-                            .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .extent = {w, h, 1}, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
                             .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE, .priority = VK_PRIO_FRAME};
     if (vmaCreateImage(c->vma, &ii, &ai, img, mem, NULL) != VK_SUCCESS) return 0;
+    VkImageAspectFlags aspect = f == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = *img,
                                 .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = f,
-                                .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+                                .subresourceRange = {aspect, 0, levels, 0, 1}};
     return vkCreateImageView(c->device, &vi, NULL, view) == VK_SUCCESS;
+}
+
+static int image2d(uint32_t w, uint32_t h, VkFormat f, VkImageUsageFlags usage, VkImage *img, VmaAllocation *mem,
+                   VkImageView *view) {
+    return image2d_levels(w, h, 1, f, usage, img, mem, view);
+}
+
+static void destroy_private_target(const VkCtx *c, struct PrivateBloomTarget *t) {
+    if (t->view) vkDestroyImageView(c->device, t->view, NULL);
+    if (t->image) vmaDestroyImage(c->vma, t->image, t->allocation);
+    *t = (struct PrivateBloomTarget){0};
 }
 
 static void free_size(struct Size *e) {
     const VkCtx *c = vk_ctx();
     vk_queue_lock(), vkDeviceWaitIdle(c->device), vk_queue_unlock();   // a third scene size: the evicted images may still be in flight
+    for (unsigned i = 0; i < PRIVATE_POST_TARGET_COUNT; i++) destroy_private_target(c, &e->bloom_targets[i]);
+    destroy_private_target(c, &e->dof_color);
+    destroy_private_target(c, &e->dof_depth);
+    destroy_private_target(c, &e->dof_pyramid);
+    if (e->tonemap_view) vkDestroyImageView(c->device, e->tonemap_view, NULL);
+    if (e->tonemap) vmaDestroyImage(c->vma, e->tonemap, e->tonemap_mem);
     if (e->out_view) vkDestroyImageView(c->device, e->out_view, NULL);
     if (e->mv_view) vkDestroyImageView(c->device, e->mv_view, NULL);
     if (e->sharp_view) vkDestroyImageView(c->device, e->sharp_view, NULL);
@@ -1597,78 +1657,86 @@ static void fg_camera(const float *v, const double m[16]) {
 // The pass, recorded through the recorder like the replay's own commands. 0: no camera this frame (the vectors stay
 // zero and DLSS starts a new history). bias > 0 with this frame's G-buffer classes (D.ids) also writes e->mask, the
 // bias mask (dlaa_mv.comp); *masked says whether it did.
-static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float jy, float bias, int *masked) {
+static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float jy, float bias, int *masked,
+                   const float *projection_camera, ProjectionHistory *next) {
     *masked = 0;
     VkCommandBuffer cb = ex->cb;
     uint32_t w = e->w, h = e->h;
-    // A frame whose scene went into another depth target of its size alone (vk_dlaa_draw): the scene context most of
-    // those draws bound. REKARINA_DLAA_CAM_ALT=0: such a frame has no camera, as before (a test).
-    static int alt_on = -1;
-    if (alt_on < 0) alt_on = rt_knob("DLAA_CAM_ALT", "1");
-    if (alt_on && !D.cam_addr && !D.sd_same && D.nalt) {
-        views_take();
-        int best = 0;
-        for (int k = 1; k < D.nalt; k++)
-            if (D.alt_n[k] > D.alt_n[best]) best = k;
-        D.cam_addr = D.alt_addr[best], D.cam_size = OCAM_BLOCK, D.cam_vp = 0;
-        views_give();
-        if (D.cam_alt++ < 8)
-            rt_log("dlaa: the camera at frame %llu from the scene drawn into another depth target of its size (%llu so far)",
-                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), (unsigned long long)D.cam_alt);
-    }
-    VkDescriptorBufferInfo cam;
-    int found = D.cam_addr && vk_usnap_find(D.cam_addr, D.cam_size == OCAM_BLOCK ? OCAM_BYTES : D.cam_size, 4, &cam);
-    // OoT's camera is only read here (the shader gets the matrices from D.mvm): a block the snapshot lost since its draws
-    // (a later write into its range drops the copy, vk_usnap_drop) is taken as a draw of it saw it
+    VkDescriptorBufferInfo cam = {0};
+    const float *cr = NULL;
     float saved[OCAM_BYTES / 4];
-    int have_saved = !found && D.cam_addr && D.cam_size == OCAM_BLOCK && views_saved(D.cam_addr, saved);
-    if (!mv_init() || !D.cam_addr || (!found && !have_saved)) {
-        D.mv_none++;
-        if (!D.cam_addr) D.cam_none_seen++;
-        else if (!found) D.cam_none_snap++;
-        // A play frame without a camera holds the last one (CAM_HOLD): zero motion and the history kept, for DLSS and
-        // for frame generation (its camera the last one, not moved). A new history there cost two in a row, this
-        // frame's and the next one's, which had no camera before it: a player's RTX 5090 at 120 fps (2.0.10-rc.2, DLSS
-        // Quality, DLSS-G 2x) lost a frame without a camera every few seconds at the Market, 19 in 14400, and saw each
-        // as a hitch, the picture's sharpness starting over and generation leaving its frames out. Zero motion is right
-        // where the game drew no scene (the picture is the last one) and close where it did: one frame's camera motion.
-        static int hold_on = -1;
-        if (hold_on < 0) hold_on = rt_knob("DLAA_CAM_HOLD", "1");
-        int hold = hold_on && D.mv_ok == 1 && D.cam_prev_ok && D.fg_cam_any && D.cam_held < CAM_HOLD;
-        if (D.cam_none_seen + D.cam_none_snap <= 8 && (!D.cam_addr || !found))
-            rt_log("dlaa: no camera at frame %llu: %s (%llu such frames; scenes begun before the last frame's present %llu; "
-                   "since the last evaluation draws into the scene depth %s, into another depth of a scene's width %s): %s",
-                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED),
-                   !D.cam_addr ? "no draw into the scene depth bound a scene context since the last reset"
-                               : "the scene context's copy left the snapshot and no draw's copy was kept",
-                   (unsigned long long)(D.cam_none_seen + D.cam_none_snap), (unsigned long long)D.cam_early,
-                   D.sd_same ? "yes" : "no", D.sd_other ? "yes" : "no",
-                   hold ? "the last camera held, zero motion, the history kept (REKARINA_DLAA_CAM_HOLD)" : "a new history");
-        e->chars_ok = e->dist_ok = 0;
-        if (hold) {
-            // the last camera stays the previous one (cam_prev, cam_slot); frame generation gets it unmoved
-            D.cam_held++, D.cam_holds++;
-            VkDlaaCamera *c = &D.fg_cam;
-            for (int i = 0; i < 16; i++) c->clip_to_prev_clip[i] = c->prev_clip_to_clip[i] = (i % 5 == 0) ? 1.0f : 0.0f;
-            D.fg_cam_ok = 1;
-            return 2;
+    float clean[OCAM_BYTES / 4];
+    if (projection_camera) {
+        if (!mv_init()) {
+            D.mv_none++;
+            e->chars_ok = e->dist_ok = 0;
+            if (!next) D.cam_prev_ok = 0;
+            D.fg_cam_ok = 0;
+            return 0;
         }
-        D.cam_prev_ok = 0, D.fg_cam_ok = 0;
-        return 0;
+        D.cam_held = 0;
+        cr = projection_camera;
+    } else {
+        // A frame whose scene went into another depth target of its size alone (vk_dlaa_draw): the scene context most of
+        // those draws bound. REKARINA_DLAA_CAM_ALT=0: such a frame has no camera, as before (a test).
+        static int alt_on = -1;
+        if (alt_on < 0) alt_on = rt_knob("DLAA_CAM_ALT", "1");
+        if (alt_on && !D.cam_addr && !D.sd_same && D.nalt) {
+            views_take();
+            int best = 0;
+            for (int k = 1; k < D.nalt; k++)
+                if (D.alt_n[k] > D.alt_n[best]) best = k;
+            D.cam_addr = D.alt_addr[best], D.cam_size = OCAM_BLOCK, D.cam_vp = 0;
+            views_give();
+            if (D.cam_alt++ < 8)
+                rt_log("dlaa: the camera at frame %llu from the scene drawn into another depth target of its size (%llu so far)",
+                       (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), (unsigned long long)D.cam_alt);
+        }
+        int found = D.cam_addr && vk_usnap_find(D.cam_addr, D.cam_size == OCAM_BLOCK ? OCAM_BYTES : D.cam_size, 4, &cam);
+        // OoT's camera is only read here (the shader gets the matrices from D.mvm): a block the snapshot lost since its draws
+        // (a later write into its range drops the copy, vk_usnap_drop) is taken as a draw of it saw it
+        int have_saved = !found && D.cam_addr && D.cam_size == OCAM_BLOCK && views_saved(D.cam_addr, saved);
+        if (!mv_init() || !D.cam_addr || (!found && !have_saved)) {
+            D.mv_none++;
+            if (!D.cam_addr) D.cam_none_seen++;
+            else if (!found) D.cam_none_snap++;
+            static int hold_on = -1;
+            if (hold_on < 0) hold_on = rt_knob("DLAA_CAM_HOLD", "1");
+            int hold = hold_on && D.mv_ok == 1 && D.cam_prev_ok && D.fg_cam_any && D.cam_held < CAM_HOLD;
+            if (D.cam_none_seen + D.cam_none_snap <= 8 && (!D.cam_addr || !found))
+                rt_log("dlaa: no camera at frame %llu: %s (%llu such frames; scenes begun before the last frame's present %llu; "
+                       "since the last evaluation draws into the scene depth %s, into another depth of a scene's width %s): %s",
+                       (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED),
+                       !D.cam_addr ? "no draw into the scene depth bound a scene context since the last reset"
+                                   : "the scene context's copy left the snapshot and no draw's copy was kept",
+                       (unsigned long long)(D.cam_none_seen + D.cam_none_snap), (unsigned long long)D.cam_early,
+                       D.sd_same ? "yes" : "no", D.sd_other ? "yes" : "no",
+                       hold ? "the last camera held, zero motion, the history kept (REKARINA_DLAA_CAM_HOLD)" : "a new history");
+            e->chars_ok = e->dist_ok = 0;
+            if (hold) {
+                // the last camera stays the previous one (cam_prev, cam_slot); frame generation gets it unmoved
+                D.cam_held++, D.cam_holds++;
+                VkDlaaCamera *c = &D.fg_cam;
+                for (int i = 0; i < 16; i++) c->clip_to_prev_clip[i] = c->prev_clip_to_clip[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+                D.fg_cam_ok = 1;
+                return 2;
+            }
+            D.cam_prev_ok = 0, D.fg_cam_ok = 0;
+            return 0;
+        }
+        D.cam_held = 0;
+        if (have_saved && D.cam_saved++ < 8)
+            rt_log("dlaa: the camera at frame %llu from a draw's copy: the snapshot lost the scene context %#llx (%llu so far)",
+                   (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), (unsigned long long)D.cam_addr,
+                   (unsigned long long)D.cam_saved);
+        // this frame's view-projection as the snapshot holds it, for the reprojection; kept as last frame's for the next
+        cr = have_saved ? saved
+             : D.cam_size == OCAM_BLOCK ? (const float *)vk_usnap_bytes(D.cam_addr, OCAM_BYTES)
+                                        : (const float *)vk_usnap_bytes(D.cam_addr + D.cam_vp, 64);
+        if (cr && D.cam_size == OCAM_BLOCK) cr = pj_clean(D.cam_addr, cr, clean);
     }
-    D.cam_held = 0;
-    if (have_saved && D.cam_saved++ < 8)
-        rt_log("dlaa: the camera at frame %llu from a draw's copy: the snapshot lost the scene context %#llx (%llu so far)",
-               (unsigned long long)__atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED), (unsigned long long)D.cam_addr,
-               (unsigned long long)D.cam_saved);
-    // this frame's view-projection as the snapshot holds it, for the reprojection; kept as last frame's for the next
-    const float *cr = have_saved ? saved
-                      : D.cam_size == OCAM_BLOCK ? (const float *)vk_usnap_bytes(D.cam_addr, OCAM_BYTES)
-                                                 : (const float *)vk_usnap_bytes(D.cam_addr + D.cam_vp, 64);
     double cur_vp[16], m[16], ci[16];
     int have_m = 0;
-    float clean[OCAM_BYTES / 4];
-    if (cr && D.cam_size == OCAM_BLOCK) cr = pj_clean(D.cam_addr, cr, clean);
     {   // DEBUG-CAMLOG: REKARINA_DLAA_CAMLOG=1: the camera block's rows 0-10 and the depth convention, a few times
         static int on = -1;
         if (on < 0) on = rt_knob("DLAA_CAMLOG", "0");
@@ -1706,13 +1774,18 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     D.fg_cam_ok = 0;
     if (cr && have_m && D.cam_size == OCAM_BLOCK) fg_camera(cr, m);
     int s = D.cam_slot, had_prev = D.cam_prev_ok;
-    if (D.cam_size == CAM_BLOCK) {   // the whole block, for the per-object motion pass (the deferred engine's only)
+    if (!projection_camera && D.cam_size == CAM_BLOCK) {   // the whole block, for the per-object motion pass (the deferred engine's only)
         VkBufferCopy bc = {cam.offset, (VkDeviceSize)s * CAM_SLOT, CAM_BLOCK};
         vkCmdCopyBuffer(cb, cam.buffer, D.camb, 1, &bc);
         full_barrier(cb);
     }
-    D.cam_slot ^= 1, D.cam_prev_ok = cr != NULL;
-    if (cr) memcpy(D.cam_prev, cur_vp, sizeof cur_vp);
+    if (next) {
+        next->valid = cr != NULL;
+        if (cr) memcpy(next->vp, cur_vp, sizeof cur_vp);
+    } else {
+        D.cam_slot ^= 1, D.cam_prev_ok = cr != NULL;
+        if (cr) memcpy(D.cam_prev, cur_vp, sizeof cur_vp);
+    }
     if (!had_prev || !have_m) {   // nothing to reproject into: zero motion, new history
         e->chars_ok = e->dist_ok = 0;
         return 0;
@@ -2185,6 +2258,7 @@ static const float *cj_clean(uint64_t at) {
 // vk_backend.c: the submitting thread takes a submission's copies itself only while no jitter goes into them: the
 // jitter reads the replay's bound state (VkExec), which is the submissions' before it.
 int vk_dlaa_scene_jitter_live(void) {
+    if (scene_projection_enabled()) return 0;
     sj_read();
     return SJ.mode == 2 && dl_active();
 }
@@ -2192,6 +2266,10 @@ int vk_dlaa_scene_jitter_live(void) {
 // vk_exec.c vk_exec_record, before the submission's mirror and uniform copies are taken.
 void vk_dlaa_scene_jitter(VkExec *ex, const uint64_t *handles, int n) {
     sj_read();
+    if (scene_projection_enabled()) {
+        cj_restore_all();
+        return;
+    }
     if (SJ.mode != 2) return;
     if (!dl_active() || D.hold || !D.pj_w || fsr1()) {   // FSR 1 has no history: a jittered frame would shake on screen
         cj_restore_all();
@@ -2327,6 +2405,7 @@ static float halton(uint32_t i, uint32_t b) {
 }
 
 void vk_dlaa_viewport(VkExec *ex, VkViewport *v) {
+    if (scene_projection_enabled() || ex->scene_projection.sample.token) return;
     if (!D.jit_ok || D.ended || !ex->depth.image || ex->depth.image != D.jdepth) return;
     v->x += D.jx, v->y += D.jy;
     D.ux = D.jx, D.uy = D.jy, D.jit_used = 1;
@@ -2334,8 +2413,17 @@ void vk_dlaa_viewport(VkExec *ex, VkViewport *v) {
 
 static int scene_color(VkFormat f);
 
+void vk_dlaa_scene_projection(const p_scene_projection *p) {
+    if (vk_dlaa_pathlog())
+        rt_log("PATHLOG   projection complete token %llx color %llu depth %llu", (unsigned long long)p->sample.token,
+               (unsigned long long)p->color_serial, (unsigned long long)p->depth_serial);
+    if (D.projection.sample.token && D.projection.sample.token != p->sample.token)
+        D.projection_conflict = 1;
+    if (!D.projection.sample.token) D.projection = *p;
+}
+
 void vk_dlaa_draw(VkExec *ex) {
-    if (!dl_active() || D.ended) return;
+    if (scene_projection_enabled() || !dl_active() || D.ended) return;
     static int survey = -1;   // REKARINA_DLAA_SURVEY=1 (test): what is drawn into the armed light target
     if (survey < 0) survey = rt_knob("DLAA_SURVEY", "0");
     static uint64_t dfn[16];   // scene draws writing depth, by depth test (reversed depth: GREATER/GEQUAL)
@@ -2431,6 +2519,7 @@ void vk_dlaa_draw(VkExec *ex) {
 // drawn into a depth target of the scene's size are touched, so the shadow cascades keep their own camera. The row
 // form Pn += d * P3 shifts clip space by d NDC units whatever the projection's convention.
 void vk_dlaa_pjitter(VkExec *ex, int stage) {
+    if (scene_projection_enabled()) return;
     sj_read();
     int on = SJ.mode == 1, ys = SJ.ys;
     if (!on || !dl_active() || fsr1() || D.ended || D.hold || !D.pj_w) return;
@@ -2500,6 +2589,7 @@ static void target_changed(const VkExecTarget *t) {
 }
 
 static void next_jitter(uint32_t w, uint32_t ow) {
+    if (scene_projection_enabled()) { D.jit_ok = 0; return; }
     static int nj = -1;
     if (nj < 0) nj = !rt_knob("DLAA_JITTER", "1");   // REKARINA_DLAA_JITTER=0: no jitter (test)
     uint32_t phases = jitter_phases(w, ow);
@@ -2810,7 +2900,44 @@ static int dlss5_run(VkCommandBuffer cb, VkImage out, VkImageView out_view, uint
                      VkImageView mv_view, uint32_t w, uint32_t h, int reset);
 static int nr_reset_now;   // DLSS's history started over in this evaluation: DLSS 5's does too
 
-static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing written (failed, or paused: dl_pause)
+static void projection_prepare(const SceneProjection *projection, uint32_t w, uint32_t h) {
+    D.cam_addr = projection->camera, D.cam_size = OCAM_BLOCK, D.cam_vp = 0;
+    const SceneProjection *last = &D.projection_history;
+    if (!last->token || last->owner != projection->owner || last->generation != projection->generation ||
+        last->settings != projection->settings ||
+        (last->token & ~SCENE_PROJECTION_SHIFTED) + 1 != (projection->token & ~SCENE_PROJECTION_SHIFTED) ||
+        w != D.jw || h != D.jh) D.cam_prev_ok = 0, D.reset = 1;
+}
+
+static void projection_commit(const SceneProjection *projection, const ProjectionHistory *next) {
+    D.cam_prev_ok = next->valid;
+    if (next->valid) memcpy(D.cam_prev, next->vp, sizeof next->vp);
+    D.projection_history = *projection;
+    D.projection_history_frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    D.projection_resolved = 1;
+}
+
+static int projection_target(const VkExecTarget *t, uint64_t serial, const view_t *view) {
+    return t->tex && serial && t->tex->serial == serial && t->layers == 1 &&
+           t->level == (view->set_levels ? view->base_level : 0) &&
+           t->base_layer == (view->set_layers ? view->min_layer : 0);
+}
+
+static const float *projection_rows(const p_scene_projection *p, const VkExecTarget *color,
+                                    const VkExecTarget *depth, float *rows) {
+    const SceneProjection *s = &p->sample;
+    if (!s->token || D.projection_conflict || s->settings != cfg_version() ||
+        !projection_target(depth, p->depth_serial, &p->dv) ||
+        depth->width != color->width || depth->height != color->height) return NULL;
+    if (color->layers != 1) return NULL;
+    if (!scene_projection_extent_matches(s, color->width, color->height)) return NULL;
+    memset(rows, 0, OCAM_BYTES);
+    memcpy(rows, s->view, sizeof s->view);
+    memcpy(rows + SCENE_PROJECTION_WORD, s->unjittered, sizeof s->unjittered);
+    return rows;
+}
+
+static int evaluate(VkExec *ex, const VkExecTarget *dst, enum SceneEvaluation evaluation) {   // 0: nothing written (failed, or paused: dl_pause)
     const VkExecTarget *t = &D.color, *z = &D.depth;
     if (!dst) dst = t;
     uint32_t w = t->width, h = t->height, ow = dst->width, oh = dst->height;
@@ -2820,7 +2947,7 @@ static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing writt
     VkCommandBuffer cb = ex->cb;
     vk_exec_barrier(ex);   // what drew the scene is done (no pass is open here)
     if (D.preset_dirty) {   // another model: features are created with it, so every size gets a new one
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 5; i++)
             if (D.sizes[i].out) free_size(&D.sizes[i]);
         D.last = NULL, D.preset_dirty = 0;
     }
@@ -2828,10 +2955,29 @@ static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing writt
     // every such frame counted as another size (the history reset, frame generation's too, and the "scene is" line in
     // the log each frame: 70,000 lines in a GTX 1060 player's report at 50 % render scale, 2026-11-30).
     int spatial = fsr1();
+    const int projection_attempt = scene_projection_enabled() && !spatial && !D.oot_pass && !deferred;
     D.scene_full = w >= ow && h >= oh;   // OoT's pause screens draw their scene at the picture's size (dlss_mode)
     if (spatial && dst == t) return 0;
     struct Size *e = size_for(cb, w, h, ow, oh);
     if (!e) return dl_pause("work image creation", 0), 0;
+    float rows[OCAM_BYTES / sizeof(float)];
+    const float *projection_camera = projection_attempt ? projection_rows(&D.projection, t, z, rows) : NULL;
+    const SceneProjection *projection = &D.projection.sample;
+    ProjectionHistory next = {0};
+    if (projection_attempt && (!projection_camera || D.jit_used)) {
+        static unsigned rejected;
+        if (rejected++ < 12)
+            rt_log("dlaa: projection unavailable or stale: token=%#llx input=%ux%u depth match=%d",
+                   (unsigned long long)projection->token, w, h,
+                   projection_target(z, D.projection.depth_serial, &D.projection.dv));
+        scene_projection_feedback(NULL, 0, 0, 0);
+        D.cam_prev_ok = 0, D.reset = 1;
+        return 0;
+    }
+    if (projection_camera) {
+        projection_prepare(projection, w, h);
+        if (ow != D.ev_ow || oh != D.ev_oh) D.cam_prev_ok = 0, D.reset = 1;
+    }
     if (e != D.last) {   // another size's history is from another moment
         D.reset = 1, D.why[0]++, e->chars_ok = 0;
         rt_log("dlaa: the scene is %ux%u now (output %ux%u, %llu frames so far)", w, h, ow, oh, (unsigned long long)D.evals);
@@ -2841,6 +2987,10 @@ static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing writt
     VkImageView zv = vk_exec_target_view(z->img, z->format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_DEPTH_BIT, z->level,
                                          z->base_layer, 1, 0);
     float jx = D.jit_used ? D.ux : 0.0f, jy = D.jit_used ? D.uy : 0.0f;
+    if (projection_attempt) {
+        jx = projection_camera ? projection->jitter[0] : 0.0f;
+        jy = projection_camera ? projection->jitter[1] : 0.0f;
+    }
     D.pj_w = w, D.pj_h = h;
     static int no_mv = -1;
     if (no_mv < 0) no_mv = !rt_knob("DLAA_MV", "1");   // REKARINA_DLAA_MV=0: zero motion (test)
@@ -2849,7 +2999,9 @@ static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing writt
     int need_mv = !spatial || vk_fg_wanted() || vk_dlssg_wanted();
     // mv_pass: 1 the vectors written, 2 a frame without a camera that held the last one (zero motion, the history
     // kept), 0 no camera to move the history along
-    int mvr = need_mv && !no_mv ? mv_pass(ex, e, zv, jx, jy, char_bias(), &masked) : 0;
+    int mvr = need_mv && !no_mv ? mv_pass(ex, e, zv, jx, jy, char_bias(), &masked, projection_camera,
+                                          projection_camera ? &next : NULL)
+                                : 0;
     if (need_mv && mvr != 1) {
         VkClearColorValue zero = {{0, 0, 0, 0}};
         VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -2967,12 +3119,23 @@ static int evaluate(VkExec *ex, const VkExecTarget *dst) {   // 0: nothing writt
     }
     if (!NGX_OK(r)) return dl_pause("DLSS evaluation", r), 0;
 evaluated:
+    if (projection_camera) {
+        projection_commit(projection, &next);
+        uint32_t phases = jitter_phases(w, ow);
+        if (!spatial) scene_projection_feedback(projection, w, h, phases);
+        static unsigned accepted, shifted;
+        int applied = !!(projection->token & SCENE_PROJECTION_SHIFTED);
+        if ((!applied && accepted++ < 3) || (applied && shifted++ < 6))
+            rt_log("dlaa: projection token=%#llx view=%u input=%ux%u raster jitter=(%.5f,%.5f)",
+                   (unsigned long long)projection->token, projection->index, w, h, jx, jy);
+    }
     if (timed) times_mark(cb, T_DL1);   // through the recorder, after NGX's own commands
     nr_reset_now = D.reset;
     D.fg_reset |= D.reset;
     D.fg_menu = D.oot_pass;
     D.reset = 0;
     D.last = e, e->used = D.evals + 1;
+    D.jw = w, D.jh = h, D.ev_w = w, D.ev_h = h, D.ev_ow = ow, D.ev_oh = oh;
     full_barrier(cb);
     {   // DEBUG-RAW: REKARINA_DLAA_RAW=1 shows the light target itself, scaled bilinearly, in place of DLSS's picture (what
         // the jitter moves and what it leaves); REKARINA_DLAA_PJLOG=<frame>:<frames> logs each frame's offset
@@ -3002,58 +3165,60 @@ evaluated:
     }
     if (!fsr3() && !spatial) dlss5_run(cb, e->out, e->out_view, ow, oh, zv, e->mv_view, w, h, nr_reset_now);
     vk_mvcheck_output(cb, e->out, ow, oh);   // REKARINA_MV_CHECK (test)
-    // the result into the scene target (DLAA: the bloom, the post passes and the HUD read it and draw over it) or into
-    // the scaling pass's target (the HUD draws over it)
-    VkImageBlit b = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                     .srcOffsets = {{0, 0, 0}, {(int32_t)ow, (int32_t)oh, 1}},
-                     .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dst->level, dst->base_layer, 1},
-                     .dstOffsets = {{0, 0, 0}, {(int32_t)ow, (int32_t)oh, 1}}};
-    // REKARINA_DLAA_MVDEBUG=1 (test): the motion vectors in place of the picture, x in red and y in green, render pixels
-    // as scene light (the post passes still run over them)
-    static int mvdebug = -1;
-    if (mvdebug < 0) mvdebug = rt_knob("DLAA_MVDEBUG", "0");
-    static int maskdebug = -1;
-    if (maskdebug < 0) maskdebug = rt_knob("DLAA_MASKDEBUG", "0");
-    // (REKARINA_DLAA_MASKDEBUG=1 shows whichever bias mask DLSS got: the reactive one, or the characters')
-    VkImage pic = sharpen_out(cb, e, ow, oh);
-    VkImage shown = mvdebug ? e->mv : maskdebug && mk ? mk->mask : maskdebug && masked ? e->mask : pic;
-    if (shown != pic) b.srcOffsets[1] = (VkOffset3D){(int32_t)w, (int32_t)h, 1};
-    D.pic = pic, D.pic_w = ow, D.pic_h = oh;
-    vkCmdBlitImage(cb, shown, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
-    full_barrier(cb);
-    if (dst != t) vk_dlaa_swap_img = t->img, vk_dlaa_swap_view = e->out_view;   // the scaling draw reads DLSS's picture
-    if (vk_dlaa_hudless_wanted) {   // frame generation keeps the HUD out of its generated frames
-        // At the scaling dispatch the copy waits for the HUD's first pass (hudless_at_pass): the game's anti-aliasing
-        // and its scaler still run on the picture in DLAA, the window copy encodes it. At an output pass the HUD is
-        // drawn into the same pass, so the copy is DLSS's output now.
-        static int at_dlss = -1;
-        if (at_dlss < 0) at_dlss = rt_knob("FG_HUDLESS_AT_DLSS", "0");   // REKARINA_FG_HUDLESS_AT_DLSS=1: the old copy point (test)
-        // The present takes a HUD-less picture of the game picture's size only (gfx_present.c hudless_record, which
-        // says that size here). Where the upscaler's output is smaller (its scene at the render scale with the game's
-        // own scaler after it: a Radeon with FSR 3.1 at 67 %, 1707x960 under a 2560x1440 picture), a copy of it was
-        // refused at every present and frame generation drew the HUD into its frames. Then the copy waits for the
-        // game's picture of that size, as after the scaling dispatch.
-        uint32_t ww = __atomic_load_n(&vk_dlaa_hl_want_w, __ATOMIC_RELAXED), wh = __atomic_load_n(&vk_dlaa_hl_want_h, __ATOMIC_RELAXED);
-        int smaller = ww && wh && ow < ww && oh < wh;
-        if ((D.hl_later || smaller) && !at_dlss) {
-            D.hl_wait = 1, D.hl_ow = smaller ? ww : ow, D.hl_oh = smaller ? wh : oh;
-            D.hl_pic = dst != t && !smaller ? dst->img : NULL, D.hl_pic_image = dst != t && !smaller ? dst->image : VK_NULL_HANDLE;
-            D.hl_pic_addr = D.hl_pic ? D.hl_pic->addr : 0;
+    if (evaluation != EVALUATE_PREBLOOM) {
+        // the result into the scene target (DLAA: the bloom, the post passes and the HUD read it and draw over it) or into
+        // the scaling pass's target (the HUD draws over it)
+        VkImageBlit b = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .srcOffsets = {{0, 0, 0}, {(int32_t)ow, (int32_t)oh, 1}},
+                         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, dst->level, dst->base_layer, 1},
+                         .dstOffsets = {{0, 0, 0}, {(int32_t)ow, (int32_t)oh, 1}}};
+        // REKARINA_DLAA_MVDEBUG=1 (test): the motion vectors in place of the picture, x in red and y in green, render pixels
+        // as scene light (the post passes still run over them)
+        static int mvdebug = -1;
+        if (mvdebug < 0) mvdebug = rt_knob("DLAA_MVDEBUG", "0");
+        static int maskdebug = -1;
+        if (maskdebug < 0) maskdebug = rt_knob("DLAA_MASKDEBUG", "0");
+        // (REKARINA_DLAA_MASKDEBUG=1 shows whichever bias mask DLSS got: the reactive one, or the characters')
+        VkImage pic = sharpen_out(cb, e, ow, oh);
+        VkImage shown = mvdebug ? e->mv : maskdebug && mk ? mk->mask : maskdebug && masked ? e->mask : pic;
+        if (shown != pic) b.srcOffsets[1] = (VkOffset3D){(int32_t)w, (int32_t)h, 1};
+        D.pic = pic, D.pic_w = ow, D.pic_h = oh;
+        vkCmdBlitImage(cb, shown, VK_IMAGE_LAYOUT_GENERAL, dst->image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+        full_barrier(cb);
+        if (dst != t) vk_dlaa_swap_img = t->img, vk_dlaa_swap_view = e->out_view;   // the scaling draw reads DLSS's picture
+        if (vk_dlaa_hudless_wanted) {   // frame generation keeps the HUD out of its generated frames
+            static int at_dlss = -1;
+            if (at_dlss < 0) at_dlss = rt_knob("FG_HUDLESS_AT_DLSS", "0");   // REKARINA_FG_HUDLESS_AT_DLSS=1: the old copy point (test)
+            uint32_t ww = __atomic_load_n(&vk_dlaa_hl_want_w, __ATOMIC_RELAXED), wh = __atomic_load_n(&vk_dlaa_hl_want_h, __ATOMIC_RELAXED);
+            int smaller = ww && wh && ow < ww && oh < wh;
+            if ((D.hl_later || smaller) && !at_dlss) {
+                D.hl_wait = 1, D.hl_ow = smaller ? ww : ow, D.hl_oh = smaller ? wh : oh;
+                D.hl_pic = dst != t && !smaller ? dst->img : NULL, D.hl_pic_image = dst != t && !smaller ? dst->image : VK_NULL_HANDLE;
+                D.hl_pic_addr = D.hl_pic ? D.hl_pic->addr : 0;
+                D.hl_eval_w = ow, D.hl_eval_h = oh;
+            } else {
+                hudless(cb, pic, ow, oh);
+                D.hl_early++, D.hl_ow = ow, D.hl_oh = oh;
+                hudless_log();
+            }
+        }
+    } else {
+        D.prebloom_evals++;
+        if (vk_dlaa_hudless_wanted) {
+            D.hl_wait = 1;
+            wide_picture(&D.hl_ow, &D.hl_oh);
             D.hl_eval_w = ow, D.hl_eval_h = oh;
-        } else {
-            hudless(cb, pic, ow, oh);
-            D.hl_early++, D.hl_ow = ow, D.hl_oh = oh;
-            hudless_log();
         }
     }
     ex->recorded += 4;
     vk_exec_draw_new_cb();   // NGX bound pipelines and descriptor sets of its own: the next draw binds everything again
     D.jdepth = z->image;
     // for frame generation at this frame's present (vk_dlaa_fg_inputs)
+    if (!projection_camera) D.projection_history.token = 0;
     D.fg_depth = (VkFfxImage){z->image, z->format, w, h, 0};
     D.fg_mv = (VkFfxImage){e->mv, VK_FORMAT_R16G16_SFLOAT, w, h, 1};
     D.fg_depth_view = zv, D.fg_mv_view = e->mv_view;
-    D.fg_jx = jx, D.fg_jy = jy;
+    D.fg_jx = projection_camera ? 0.0f : jx, D.fg_jy = projection_camera ? 0.0f : jy;
     __atomic_add_fetch(&D.fg_fresh, 1, __ATOMIC_ACQ_REL);
     next_jitter(w, ow);
     // The scene contexts start again here, where the camera was taken, not at the present (vk_dlaa_frame): the game
@@ -3225,13 +3390,13 @@ static void hudless_at_pass(VkExec *ex) {
     if (ex->pass_ncolor < 1 || !c->image) return;
     int pic = D.hl_pic && c->img && (c->img == D.hl_pic || (D.hl_pic_addr && c->img->addr == D.hl_pic_addr)) &&
               c->width == D.hl_ow && c->height == D.hl_oh;
-    int window = !pic && ex->pass_ncolor == 1 && !ex->depth.image && output_target(c->format) && c->width == D.hl_ow &&
+    int window = !pic && (!D.prebloom_active || D.hl_pic) && ex->pass_ncolor == 1 && !ex->depth.image && output_target(c->format) && c->width == D.hl_ow &&
                  c->height == D.hl_oh;
     if (!pic && !window) return;
     D.hl_wait = 0;
     // without the picture found, the upscaler's own output, only where it has the size the copy is taken at
     VkImage src = pic ? c->image : D.hl_pic ? D.hl_pic_image
-                : D.last && D.pic && D.hl_eval_w == D.hl_ow && D.hl_eval_h == D.hl_oh ? D.pic : VK_NULL_HANDLE;
+                : !D.prebloom_active && D.last && D.pic && D.hl_eval_w == D.hl_ow && D.hl_eval_h == D.hl_oh ? D.pic : VK_NULL_HANDLE;
     if (!src) return;
     vk_exec_par_join();
     vk_exec_barrier(ex);   // the dispatches that wrote the picture are done (no pass is open here)
@@ -3478,6 +3643,587 @@ static int plain_dispatch(VkExec *ex, const GfxShader *cs) {   // 1: the dispatc
     return 1;
 }
 
+static int prebloom_source_matches(const VkTexImage *texture, view_t view, int explicit_view) {
+    if (!texture || texture != D.color.img || texture->image != D.color.image) return 0;
+    if (explicit_view && view.set_format) {
+        TexVkFormat format;
+        if (!tex_vk_format(view.format, &format) || format.vk != D.color.format) return 0;
+    }
+    return D.color.level == (explicit_view && view.set_levels ? view.base_level : 0) &&
+           D.color.base_layer == (explicit_view && view.set_layers ? view.min_layer : 0);
+}
+
+static int prebloom_source(uint64_t handle) {
+    if (!handle || !D.color.img) return 0;
+    view_t view = {0};
+    int explicit_view = 0;
+    const VkTexImage *texture = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &explicit_view);
+    return prebloom_source_matches(texture, view, explicit_view);
+}
+
+int vk_dlaa_prebloom_active(void) {
+    return D.prebloom_active && (!D.dof_started || D.dof_next == 4);
+}
+
+static int bloom_guest_index(uint32_t serial, uint32_t level, uint32_t layer) {
+    for (unsigned index = 0; index < PRIVATE_POST_TARGET_COUNT; ++index) {
+        const struct BloomGuestSubresource *guest = &D.bloom_guest_subresources[index];
+        if (guest->image_serial == serial && guest->level == level && guest->layer == layer) return (int)index;
+    }
+    return -1;
+}
+
+static void bloom_resized_extent(VkExtent2D *resized, const VkTexImage *texture, unsigned level,
+                                 uint32_t width, uint32_t height) {
+    if (!resized || level >= 32) return;
+    const uint32_t w = texture->width >> level, h = texture->height >> level;
+    if (width != (w ? w : 1) || height != (h ? h : 1)) *resized = (VkExtent2D){width, height};
+}
+
+VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle, VkExtent2D *resized) {
+    if (!D.prebloom_active || !D.last || !handle) return VK_NULL_HANDLE;
+    const int dof = (execution->draw_role & DRAW_ROLE_DOF) != 0;
+    view_t view = {0};
+    int explicit_view = 0;
+    const VkTexImage *texture = vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &explicit_view);
+    if (!texture) return VK_NULL_HANDLE;
+    const unsigned level = explicit_view && view.set_levels ? view.base_level : 0;
+    if (execution->draw_role == VK_BLOOM_EXTRACT || execution->draw_role == VK_BLOOM_TONEMAP ||
+        (execution->draw_role & DRAW_ROLE_DOF)) {
+        if (prebloom_source_matches(texture, view, explicit_view)) {
+            if (D.dof_next == 4)
+                bloom_resized_extent(resized, texture, level, D.last->dof_color.width, D.last->dof_color.height);
+            else bloom_resized_extent(resized, texture, level, D.last->ow, D.last->oh);
+            return D.dof_next == 4 ? D.last->dof_color.view : D.last->out_view;
+        }
+    }
+    if ((texture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && !(dof && texture->format == VK_FORMAT_R8_UNORM)) ||
+        (explicit_view && (view.set_swizzle || (view.set_target && view.target != NVN_TEXTURE_TARGET_2D)))) return VK_NULL_HANDLE;
+    if (explicit_view && view.set_format) {
+        TexVkFormat format;
+        if (!tex_vk_format(view.format, &format) || format.vk != texture->format) return VK_NULL_HANDLE;
+    }
+    int index = bloom_guest_index(texture->serial, view.set_levels ? view.base_level : 0, view.set_layers ? view.min_layer : 0);
+    if (index < 0 || dof != (index >= PRIVATE_BLOOM_TARGET_COUNT)) return VK_NULL_HANDLE;
+    const struct PrivateBloomTarget *target = &D.last->bloom_targets[index];
+    if (target->format != texture->format) return VK_NULL_HANDLE;
+    if (dof && execution->color[0].image == D.last->dof_color.image &&
+        texture->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
+        const unsigned base = view.set_levels ? view.base_level : 0;
+        const unsigned levels = view.set_levels && view.nlevels ? view.nlevels : texture->levels - base;
+        if (levels > 1) {
+            // A single-level substitute clamps the composite shader's explicit LOD to the wrong blur level.
+            if (levels != 3 || index + 4 >= PRIVATE_POST_TARGET_COUNT) return VK_NULL_HANDLE;
+            for (unsigned i = 1; i < levels; ++i)
+                if (bloom_guest_index(texture->serial, base + i, view.set_layers ? view.min_layer : 0) != index + (int)(2 * i))
+                    return VK_NULL_HANDLE;
+            return D.last->dof_pyramid.view;
+        }
+    }
+    for (int attachment = 0; attachment < execution->pass_ncolor; ++attachment)
+        if (execution->color[attachment].image == target->image) return VK_NULL_HANDLE;
+    bloom_resized_extent(resized, texture, level, target->width, target->height);
+    return target->view;
+}
+
+int vk_dlaa_scene_sample(const VkExec *execution, unsigned role, uint64_t handle) {
+    (void)execution;
+    if (!handle) return 0;
+    vk_texture_lock();
+    int match = prebloom_source(handle);
+    if (!match && D.prebloom_active && D.bloom_written && role == VK_BLOOM_TONEMAP) {
+        VkExec sample = {.draw_role = role};
+        match = vk_dlaa_prebloom_view(&sample, handle, NULL) != VK_NULL_HANDLE;
+    }
+    vk_texture_unlock();
+    return match;
+}
+
+void vk_dlaa_prebloom(VkExec *execution, uint64_t handle, unsigned role) {
+    if (!D.armed || D.projection_conflict || !D.projection.sample.token ||
+        !projection_target(&D.color, D.projection.color_serial, &D.projection.cv) ||
+        !vk_dlaa_scene_sample(execution, role, handle)) return;
+    int bloom = role == VK_BLOOM_EXTRACT;
+    int allow = role == DRAW_ROLE_DOF || (vk_dlaa_prebloom_enabled() && (bloom || !D.bloom_seen));
+    D.bloom_seen |= bloom;
+    if (!allow || D.early_attempted || D.dof_discarded || !dl_active() || D.done || deferred || fsr1() ||
+        !scene_projection_enabled()) return;
+    VkExecTarget extent = {0};
+    wide_picture(&extent.width, &extent.height);
+    if (extent.width < D.color.width || extent.height < D.color.height) return;
+    D.early_attempted = 1;
+    vk_exec_pass_end(execution);
+    uint64_t evaluations_before = D.evals;
+    evaluate(execution, &extent, EVALUATE_PREBLOOM);
+    if (D.evals == evaluations_before) {
+        vk_exec_draw_new_cb();
+        return;
+    }
+    D.prebloom_active = 1;
+    D.ended = D.done = 1;
+    static int first;
+    if (!first++ || vk_dlaa_pathlog())
+        rt_log("dlaa: pre-bloom %s %ux%u -> %ux%u", fsr3() ? "AMD FSR" : "DLSS",
+               D.color.width, D.color.height, extent.width, extent.height);
+}
+
+static void bloom_copy(VkExec *execution, const VkExecTarget *source, const VkExecTarget *destination) {
+    VkImageBlit region = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, source->level, source->base_layer, 1},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, destination->level, destination->base_layer, 1},
+        .srcOffsets = {{0, 0, 0}, {(int32_t)source->width, (int32_t)source->height, 1}},
+        .dstOffsets = {{0, 0, 0}, {(int32_t)destination->width, (int32_t)destination->height, 1}}};
+    vkCmdBlitImage(execution->cb, source->image, VK_IMAGE_LAYOUT_GENERAL, destination->image, VK_IMAGE_LAYOUT_GENERAL,
+                   1, &region, source->width == destination->width && source->height == destination->height ?
+                   VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    execution->recorded++;
+}
+
+static int private_post_target_levels(VkExec *execution, struct PrivateBloomTarget *target,
+                                      uint32_t width, uint32_t height, VkFormat format, uint32_t levels) {
+    if (target->image) return target->width == width && target->height == height && target->format == format;
+    const int depth = format == VK_FORMAT_D32_SFLOAT;
+    const VkImageUsageFlags usage = (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
+        VK_IMAGE_USAGE_SAMPLED_BIT |
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!image2d_levels(width, height, levels, format, usage,
+                 &target->image, &target->allocation, &target->view)) {
+        if (target->image) vmaDestroyImage(vk_ctx()->vma, target->image, target->allocation);
+        *target = (struct PrivateBloomTarget){0};
+        return 0;
+    }
+    target->width = width, target->height = height, target->format = format;
+    VkImageMemoryBarrier2 barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = target->image, .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1}};
+    VkDependencyInfo dependency = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers = &barrier};
+    vkCmdPipelineBarrier2(execution->cb, &dependency);
+    execution->recorded++;
+    return 1;
+}
+
+static int private_post_target(VkExec *ex, struct PrivateBloomTarget *target, uint32_t w, uint32_t h, VkFormat format) {
+    return private_post_target_levels(ex, target, w, h, format, 1);
+}
+
+static int dof_blits_supported(void) {
+    VkFormatProperties depth, color, mask, output;
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, VK_FORMAT_D32_SFLOAT, &depth);
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, VK_FORMAT_B10G11R11_UFLOAT_PACK32, &color);
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, VK_FORMAT_R8_UNORM, &mask);
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, VK_FORMAT_R16G16B16A16_SFLOAT, &output);
+    const VkFormatFeatureFlags blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    const VkFormatFeatureFlags color_blit = blit | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (depth.optimalTilingFeatures & blit) == blit &&
+           (color.optimalTilingFeatures & color_blit) == color_blit &&
+           (mask.optimalTilingFeatures & color_blit) == color_blit &&
+           (output.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT);
+}
+
+static int dof_blur_target(const VkExec *ex, const VkExecTarget *target) {
+    const VkImageUsageFlags transfer = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    return target->img && (target->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || target->format == VK_FORMAT_R8_UNORM) &&
+           target->img->format == target->format &&
+           target->samples == 1 && target->layers == 1 && !target->is3d && !target->blocks && target->scale == 1 &&
+           target->width == ex->pass_w && target->height == ex->pass_h && target->image != D.color.image &&
+           (target->img->usage & transfer) == transfer;
+}
+
+int vk_dlaa_dof_begin(VkExec *ex, unsigned level) {
+    if (level) {
+        // The guest can go directly from the first blur level to the composite.
+        int ready = D.dof_started && D.prebloom_active && D.dof_next > 0 && D.dof_next <= (int)level;
+        if (level == 3 && D.dof_started && !ready) {
+            static unsigned logged;
+            if (logged++ < 8 || vk_dlaa_pathlog())
+                rt_log("dlaa: pre-DOF replay mismatch: prebloom %d, next %d", D.prebloom_active, D.dof_next);
+        }
+        return ready;
+    }
+    if (D.dof_started || D.early_attempted || D.done || !D.armed ||
+        D.color.format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !D.color.img ||
+        !(D.color.img->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        D.depth.format != VK_FORMAT_D32_SFLOAT || !D.depth.img ||
+        !(D.depth.img->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
+        !projection_target(&D.depth, D.projection.depth_serial, &D.projection.dv)) return 0;
+    uint64_t frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
+    if (D.projection.sample.owner == D.dof_rejected_owner &&
+        D.projection.sample.generation == D.dof_rejected_generation &&
+        frame < D.dof_retry_frame) return 0;
+    vk_exec_resolve_targets(ex);
+    unsigned attachments = 0;
+    for (int i = 0; i < ex->pass_ncolor; ++i) {
+        if (!ex->color[i].image) continue;
+        if (!dof_blur_target(ex, &ex->color[i]) || ++attachments > 2) return 0;
+    }
+    if (!attachments) return 0;
+
+    uint64_t color = 0;
+    int depth = 0;
+    vk_texture_lock();
+    for (unsigned slot = 0; slot < 128 && !(color && depth); ++slot) {
+        uint64_t handle = ex->tex[NVN_SHADER_STAGE_FRAGMENT][slot];
+        if (!handle) continue;
+        if (!color && prebloom_source(handle)) color = handle;
+        view_t view = {0};
+        int explicit_view = 0;
+        if (!depth && vk_texture_by_id_locked((int)(handle & 0xfffff), &view, &explicit_view) == D.depth.img &&
+            D.depth.level == (view.set_levels ? view.base_level : 0) &&
+            D.depth.base_layer == (view.set_layers ? view.min_layer : 0)) depth = 1;
+    }
+    vk_texture_unlock();
+    if (!color || !depth) {
+        if (vk_dlaa_pathlog()) rt_log("PATHLOG pre-DOF rejected: scene color %d, scene depth %d", color != 0, depth);
+        return 0;
+    }
+    if (!dof_blits_supported()) {
+        if (vk_dlaa_pathlog()) rt_log("PATHLOG pre-DOF rejected: incompatible blit formats");
+        return 0;
+    }
+    vk_dlaa_prebloom(ex, color, DRAW_ROLE_DOF);
+    if (!D.prebloom_active) {
+        D.early_attempted = 0;
+        return 0;
+    }
+    D.dof_started = 1;
+    return 1;
+}
+
+static void dof_target(VkExecTarget *target, const struct PrivateBloomTarget *private_target) {
+    target->image = private_target->image;
+    target->private_attachment_view = private_target->view;
+    target->img = NULL;
+    target->tex = NULL;
+    target->level = target->base_layer = 0;
+    target->width = private_target->width;
+    target->height = private_target->height;
+}
+
+static void dof_pack_pyramid(VkExec *ex, struct Size *size) {
+    for (unsigned index = PRIVATE_BLOOM_TARGET_COUNT; index < PRIVATE_BLOOM_TARGET_COUNT + 2; ++index) {
+        const struct BloomGuestSubresource *base = &D.bloom_guest_subresources[index];
+        const struct PrivateBloomTarget *first = &size->bloom_targets[index];
+        if (!base->image_serial || first->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+            bloom_guest_index(base->image_serial, base->level + 1, base->layer) != (int)index + 2 ||
+            bloom_guest_index(base->image_serial, base->level + 2, base->layer) != (int)index + 4) continue;
+        if (!private_post_target_levels(ex, &size->dof_pyramid, first->width, first->height, first->format, 3)) {
+            rt_log("dlaa: failed to allocate the DOF mip chain; composite will use the guest mip view");
+            return;
+        }
+        for (unsigned level = 0; level < 3; ++level) {
+            const struct PrivateBloomTarget *src = &size->bloom_targets[index + 2 * level];
+            const VkImageCopy region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1}, .extent = {src->width, src->height, 1}};
+            vkCmdCopyImage(ex->cb, src->image, VK_IMAGE_LAYOUT_GENERAL, size->dof_pyramid.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+            ex->recorded++;
+        }
+        return;
+    }
+}
+
+int vk_dlaa_dof_composite(VkExec *ex, const VkExecTarget *guest_color) {
+    struct Size *size = D.last;
+    const char *rejected = NULL;
+    if (!size || ex->pass_ncolor != 1 || !guest_color->img || guest_color->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+        guest_color->samples != 1 || guest_color->layers != 1 || guest_color->scale != 1 ||
+        !(guest_color->img->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) rejected = "unsupported color attachment";
+    else if (!projection_target(guest_color, D.projection.color_serial, &D.projection.cv)) rejected = "color is not the camera attachment";
+    else if (!projection_target(&ex->depth, D.projection.depth_serial, &D.projection.dv)) rejected = "depth is not the camera attachment";
+    else if (ex->depth.format != VK_FORMAT_D32_SFLOAT || ex->depth.samples != 1 || ex->depth.layers != 1 ||
+        !ex->depth.img || !(ex->depth.img->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || ex->pipe.ds.dw || ex->pipe.ds.st)
+        rejected = "unsupported depth attachment or write state";
+    else if (!private_post_target(ex, &size->dof_color, size->ow, size->oh, guest_color->format) ||
+        !private_post_target(ex, &size->dof_depth, size->ow, size->oh, VK_FORMAT_D32_SFLOAT)) rejected = "private attachment allocation failed";
+    if (rejected) {
+        static unsigned logged;
+        if (logged++ < 8 || vk_dlaa_pathlog())
+            rt_log("dlaa: pre-DOF composite: %s (colors %d, format %d/%d, depth write %u, stencil %u)", rejected,
+                   ex->pass_ncolor, (int)guest_color->format, (int)ex->depth.format, ex->pipe.ds.dw, ex->pipe.ds.st);
+        return 0;
+    }
+    vk_exec_barrier(ex);
+    full_barrier(ex->cb);
+    dof_pack_pyramid(ex, size);
+    const VkExecTarget resolved = {.image = size->out, .width = size->ow, .height = size->oh};
+    dof_target(&ex->color[0], &size->dof_color);
+    bloom_copy(ex, &resolved, &ex->color[0]);
+    VkImageBlit copy = {
+        .srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, ex->depth.level, ex->depth.base_layer, 1},
+        .srcOffsets = {{0, 0, 0}, {(int32_t)ex->depth.width, (int32_t)ex->depth.height, 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+        .dstOffsets = {{0, 0, 0}, {(int32_t)size->ow, (int32_t)size->oh, 1}}};
+    vkCmdBlitImage(ex->cb, ex->depth.image, VK_IMAGE_LAYOUT_GENERAL, size->dof_depth.image, VK_IMAGE_LAYOUT_GENERAL,
+                   1, &copy, VK_FILTER_NEAREST);
+    ex->recorded++;
+    dof_target(&ex->depth, &size->dof_depth);
+    full_barrier(ex->cb);
+    return 1;
+}
+
+void vk_dlaa_dof_finish(VkExec *ex, const VkExecTarget *guest_targets, unsigned level, int drew) {
+    if (!D.dof_started || D.dof_next == 4) return;
+    if (!drew) {
+        static unsigned rejected;
+        if (rejected++ < 8 || vk_dlaa_pathlog())
+            rt_log("dlaa: pre-DOF chain rejected at stage %u; using normal reconstruction for this view before retrying", level);
+        D.prebloom_active = 0;
+        D.done = 0;
+        D.ended = 1;
+        D.dof_discarded = 1;
+        D.dof_rejected_owner = D.projection.sample.owner;
+        D.dof_rejected_generation = D.projection.sample.generation;
+        D.dof_retry_frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 120;
+        D.dof_started = D.dof_next = 0;
+        D.cam_prev_ok = D.projection_resolved = 0;
+        D.reset = 1;
+        return;
+    }
+    if (level != 3) {
+        vk_dlaa_bloom_finish(ex, guest_targets, 1);
+    } else {
+        vk_exec_barrier(ex);
+        full_barrier(ex->cb);
+        bloom_copy(ex, &ex->color[0], &guest_targets[0]);
+        full_barrier(ex->cb);
+        vk_texture_gpu_written(guest_targets[0].tex);
+        static int logged;
+        if (!logged) {
+            logged = 1;
+            rt_log("dlaa: pre-DOF composite completed at %ux%u", ex->pass_w, ex->pass_h);
+        }
+    }
+    D.dof_next = (int)level + 1;
+    if (vk_dlaa_pathlog()) rt_log("PATHLOG DOF stage %u: %ux%u", level, ex->pass_w, ex->pass_h);
+}
+
+int vk_dlaa_is_dof_pyramid_view(VkImageView view) {
+    return view && D.last && view == D.last->dof_pyramid.view;
+}
+
+int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, const VkExecTarget *guest_targets) {
+    int target_indices[8];
+    uint32_t reserved = 0;
+    uint32_t guest_width = execution->pass_w, guest_height = execution->pass_h;
+    const int dof = (role & DRAW_ROLE_DOF) != 0;
+    if (!D.last || (dof ? level > 2 : level < 2 || level > 6) || !execution->pass_ncolor) return 0;
+    uint32_t shift = dof ? level + 1 : level;
+    uint32_t width = D.last->ow >> shift, height = D.last->oh >> shift;
+    if (!width || !height) return 0;
+    if (role == VK_BLOOM_PYRAMID) {
+        // The scheduler also records unrelated work. Only follow dependencies from a known bloom draw.
+        int follows_bloom = 0;
+        vk_texture_lock();
+        for (unsigned slot = 0; slot < 128 && !follows_bloom; ++slot)
+            follows_bloom = vk_dlaa_prebloom_view(execution, execution->tex[NVN_SHADER_STAGE_FRAGMENT][slot], NULL) != VK_NULL_HANDLE;
+        vk_texture_unlock();
+        for (int index = 0; index < execution->pass_ncolor && !follows_bloom; ++index) {
+            const VkExecTarget *guest = &guest_targets[index];
+            follows_bloom = guest->img && bloom_guest_index(guest->img->serial, guest->level, guest->base_layer) >= 0;
+        }
+        if (!follows_bloom) return 0;
+    }
+    for (int index = 0; index < execution->pass_ncolor; ++index) {
+        const VkExecTarget *guest = &guest_targets[index];
+        target_indices[index] = -1;
+        if (!guest->image) continue;
+        if (dof ? !dof_blur_target(execution, guest) :
+            (!guest->img || guest->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || guest->img->format != guest->format ||
+            guest->samples != 1 || guest->layers != 1 || guest->is3d || guest->blocks || guest->scale != 1 ||
+            guest->width != guest_width || guest->height != guest_height || guest->image == D.color.image)) return 0;
+        int target_index = bloom_guest_index(guest->img->serial, guest->level, guest->base_layer);
+        const unsigned begin = dof ? PRIVATE_BLOOM_TARGET_COUNT + 2 * level : 0;
+        const unsigned end = dof ? begin + 2 : PRIVATE_BLOOM_TARGET_COUNT;
+        if (target_index < 0) {
+            for (unsigned candidate = begin; candidate < end; ++candidate) {
+                if (D.bloom_guest_subresources[candidate].image_serial || (reserved & (1u << candidate))) continue;
+                const struct PrivateBloomTarget *target = &D.last->bloom_targets[candidate];
+                if (!target->image || (target->width == width && target->height == height && target->format == guest->format)) {
+                    target_index = (int)candidate;
+                    break;
+                }
+            }
+        }
+        if (target_index < (int)begin || target_index >= (int)end || (reserved & (1u << target_index)) ||
+            !private_post_target(execution, &D.last->bloom_targets[target_index], width, height, guest->format)) return 0;
+        target_indices[index] = target_index;
+        reserved |= 1u << target_index;
+    }
+    if (!reserved) return 0;
+    vk_exec_barrier(execution);
+    full_barrier(execution->cb);
+    for (int index = 0; index < execution->pass_ncolor; ++index) {
+        int target_index = target_indices[index];
+        if (target_index < 0) continue;
+        const struct PrivateBloomTarget *target = &D.last->bloom_targets[target_index];
+        VkExecTarget *attachment = &execution->color[index];
+        attachment->image = target->image;
+        attachment->private_attachment_view = target->view;
+        attachment->img = NULL;
+        attachment->level = attachment->base_layer = 0;
+        attachment->width = width, attachment->height = height;
+        // Seed a new private subresource with the guest's clear/load contents before blending into it.
+        if (!D.bloom_guest_subresources[target_index].image_serial)
+            bloom_copy(execution, &guest_targets[index], attachment);
+    }
+    full_barrier(execution->cb);
+    return 1;
+}
+
+void vk_dlaa_bloom_finish(VkExec *execution, const VkExecTarget *guest_targets, int drew) {
+    vk_exec_barrier(execution);
+    full_barrier(execution->cb);
+    for (int index = 0; index < execution->pass_ncolor; ++index) {
+        const VkExecTarget *guest = &guest_targets[index];
+        const VkExecTarget *attachment = &execution->color[index];
+        if (!attachment->private_attachment_view) continue;
+        for (unsigned target_index = 0; target_index < PRIVATE_POST_TARGET_COUNT; ++target_index) {
+            if (D.last->bloom_targets[target_index].image != attachment->image) continue;
+            if (drew) {
+                D.bloom_guest_subresources[target_index] = (struct BloomGuestSubresource){guest->img->serial, guest->level, guest->base_layer};
+                // Unclassified reads still see the guest image, without changing its allocation or dimensions.
+                bloom_copy(execution, attachment, guest);
+                if (target_index >= PRIVATE_BLOOM_TARGET_COUNT) vk_texture_gpu_written(guest->tex);
+            } else {
+                D.bloom_guest_subresources[target_index] = (struct BloomGuestSubresource){0};
+            }
+            break;
+        }
+    }
+    full_barrier(execution->cb);
+}
+
+static int prebloom_blit_supported(const struct Size *reconstruction, VkFormat source_format, const VkExecTarget *destination) {
+    if (!reconstruction || !destination->image || !destination->img || destination->image == reconstruction->tonemap ||
+        !scene_color(source_format) || destination->format != source_format || destination->img->format != source_format ||
+        destination->view_type != VK_IMAGE_VIEW_TYPE_2D || destination->is3d || destination->samples != 1 ||
+        destination->layers != 1 || destination->level || destination->base_layer ||
+        !destination->width || !destination->height || !(destination->img->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return 0;
+    VkFormatProperties properties;
+    vkGetPhysicalDeviceFormatProperties(vk_ctx()->phys, source_format, &properties);
+    VkFormatFeatureFlags required = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if (reconstruction->ow != destination->width || reconstruction->oh != destination->height)
+        required |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (properties.optimalTilingFeatures & required) == required;
+}
+
+int vk_dlaa_prebloom_tonemap(VkExec *execution, VkExecTarget *target) {
+    struct Size *reconstruction = D.last;
+    if (!D.prebloom_active || !prebloom_blit_supported(reconstruction, target->format, target) ||
+        (D.bloom_seen && !D.bloom_written)) return 0;
+    if (reconstruction->tonemap && reconstruction->tonemap_format != target->format) {
+        vk_defer_view(reconstruction->tonemap_view);
+        vk_defer_image(reconstruction->tonemap, reconstruction->tonemap_mem);
+        reconstruction->tonemap = VK_NULL_HANDLE;
+        reconstruction->tonemap_view = VK_NULL_HANDLE;
+        reconstruction->tonemap_mem = NULL;
+    }
+    if (!reconstruction->tonemap) {
+        if (!image2d(reconstruction->ow, reconstruction->oh, target->format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                     &reconstruction->tonemap, &reconstruction->tonemap_mem, &reconstruction->tonemap_view)) {
+            if (reconstruction->tonemap) vmaDestroyImage(vk_ctx()->vma, reconstruction->tonemap, reconstruction->tonemap_mem);
+            reconstruction->tonemap = VK_NULL_HANDLE;
+            return 0;
+        }
+        reconstruction->tonemap_format = target->format;
+        VkImageMemoryBarrier2 barrier = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+            .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = reconstruction->tonemap, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        VkDependencyInfo dependency_info = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
+                               .pImageMemoryBarriers = &barrier};
+        vkCmdPipelineBarrier2(execution->cb, &dependency_info);
+    }
+    target->image = reconstruction->tonemap;
+    target->private_attachment_view = reconstruction->tonemap_view;
+    target->img = NULL;
+    target->width = reconstruction->ow, target->height = reconstruction->oh;
+    target->level = target->base_layer = target->blocks = 0;
+    target->scale = 1;
+    target->view_type = VK_IMAGE_VIEW_TYPE_2D;
+    return 1;
+}
+
+static void prebloom_blit(VkExec *execution, const VkExecTarget *destination) {
+    const struct Size *reconstruction = D.last;
+    VkImageBlit region = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{0, 0, 0}, {(int32_t)reconstruction->ow, (int32_t)reconstruction->oh, 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, destination->level, destination->base_layer, 1},
+        .dstOffsets = {{0, 0, 0}, {(int32_t)destination->width, (int32_t)destination->height, 1}}};
+    vk_exec_barrier(execution);
+    full_barrier(execution->cb);
+    vkCmdBlitImage(execution->cb, reconstruction->tonemap, VK_IMAGE_LAYOUT_GENERAL, destination->image, VK_IMAGE_LAYOUT_GENERAL, 1, &region,
+                   reconstruction->ow == destination->width && reconstruction->oh == destination->height ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+    full_barrier(execution->cb);
+    execution->recorded++;
+}
+
+void vk_dlaa_scene_bloom(const VkExec *execution, int reconstructed) {
+    (void)execution;
+    D.bloom_seen = 1;
+    D.bloom_written = reconstructed;
+}
+
+void vk_dlaa_prebloom_finish_tonemap(VkExec *execution, const VkExecTarget *guest_tonemap_target) {
+    // Keep the guest chain valid even when the scaler handoff cannot be used.
+    prebloom_blit(execution, guest_tonemap_target);
+    vk_texture_gpu_written(guest_tonemap_target->tex);
+    if (guest_tonemap_target->img && !guest_tonemap_target->level && !guest_tonemap_target->base_layer &&
+        guest_tonemap_target->layers == 1 && guest_tonemap_target->samples == 1 && !guest_tonemap_target->is3d &&
+        scene_color(guest_tonemap_target->format)) {
+        D.tonemapped = guest_tonemap_target->image;
+        D.tonemap_serial = guest_tonemap_target->img->serial;
+        D.packed = VK_NULL_HANDLE;
+        D.packed_serial = 0;
+    }
+    if (vk_dlaa_pathlog())
+        rt_log("PATHLOG pre-bloom tonemap private %ux%u, guest_tonemap_target fallback %ux%u",
+               D.last->ow, D.last->oh, guest_tonemap_target->width, guest_tonemap_target->height);
+}
+
+static void prebloom_scaler_handoff(VkExec *ex, const VkExecTarget *dst) {
+    prebloom_blit(ex, dst);
+    D.stock_output = NULL;
+    D.tonemapped = D.packed = VK_NULL_HANDLE;
+    if (vk_dlaa_hudless_wanted) {
+        D.hl_wait = 1;
+        D.hl_ow = dst->width;
+        D.hl_oh = dst->height;
+        D.hl_pic = dst->img;
+        D.hl_pic_image = dst->image;
+        D.hl_pic_addr = dst->img ? dst->img->addr : 0;
+        D.hl_eval_w = dst->width;
+        D.hl_eval_h = dst->height;
+    }
+}
+
+void vk_dlaa_dispatch_recorded(VkExec *ex) {
+    (void)ex;
+    const VkTexImage *pack = D.stock_pack, *output = D.stock_output;
+    D.stock_pack = D.stock_output = NULL;
+    if (pack) {
+        D.packed = pack->image;
+        D.packed_serial = pack->serial;
+    }
+    if (!output) return;
+    D.tonemapped = D.packed = VK_NULL_HANDLE;
+    if (vk_dlaa_hudless_wanted) {
+        D.hl_wait = 1;
+        D.hl_ow = output->width;
+        D.hl_oh = output->height;
+        D.hl_pic = output;
+        D.hl_pic_image = output->image;
+        D.hl_pic_addr = output->addr;
+        D.hl_eval_w = output->width;
+        D.hl_eval_h = output->height;
+    }
+}
+
 static void vk_dlaa_pass_(VkExec *ex);
 void vk_dlaa_pass(VkExec *ex) {
     int armed0 = D.armed, done0 = D.done, ended0 = D.ended;
@@ -3495,7 +4241,6 @@ void vk_dlaa_pass(VkExec *ex) {
                ended0, D.ended, done0, D.done, D.up, D.color.img ? (unsigned long long)D.color.img->addr : 0ull);
     }
 }
-static int deferred;   // a scene-size G-buffer was seen: the deferred shape
 
 // OoT scales its picture in compute: after the scene's last pass three dispatches read the light target, the third
 // writing the output-sized picture as a storage image; the HUD is then drawn into that picture and it is copied to the
@@ -3506,15 +4251,108 @@ static int deferred;   // a scene-size G-buffer was seen: the deferred shape
 // place: the dispatch is not run, DLSS's picture goes into its storage image. The dispatch is known by a storage image
 // larger than the armed light target, or (a scene as large as the output, DLAA) the picture the window copy read last
 // frame. 1: the dispatch is replaced.
-int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs) {
+int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs, uint64_t caller) {
     static int on = -1;
     if (on < 0) on = rt_knob("DLAA_AT_DISPATCH", "1");
+    D.stock_pack = D.stock_output = NULL;
     if (D.hl_wait && cs) hudless_track(ex, cs);   // after the evaluation: the picture the HUD-less copy is taken of
     if (D.past_wait && cs) past_stale_dispatch(ex, cs);   // the light target written after DLSS: no copy this frame
     if (D.past_wait && cs && dl_active() && past_scaler(ex, cs)) return 1;   // DLAA's picture in place of the game's scaler's
     if ((PL.on || PL.fxaa) && PL.wait && cs && !dl_active() && plain_dispatch(ex, cs)) return 1;   // no upscaler: a plain scaling
-    if (!on || !dl_active() || D.done || !D.armed || deferred || !cs) return 0;
+    if (D.dof_discarded) return 0;
+    const int checked = D.tonemapped != VK_NULL_HANDLE;
+    const int prebloom = checked && D.prebloom_active;
+    const int packs_prebloom = checked && caller == MOD_MAIN_BASE + 0x14e3b24;
+    const int scales_prebloom = checked && caller == MOD_MAIN_BASE + 0x251bc0 && D.packed;
+    if (packs_prebloom) {
+        D.packed = VK_NULL_HANDLE;
+        D.packed_serial = 0;
+    }
+    if (!cs || (!packs_prebloom && !scales_prebloom && (!on || !dl_active() || D.done || !D.armed || deferred))) return 0;
+    if (scene_projection_enabled() && !fsr1() && !D.projection.sample.token) return 0;
     const GfxShaderRes *r;
+    if (packs_prebloom || scales_prebloom) {
+        int nt = gfx_shader_resources(cs, GFX_RES_TEX, &r);
+        int reads_tonemap = 0, reads_prebloom_packed = 0;
+        const VkTexImage *out = NULL;
+        vk_texture_lock();
+        for (int i = 0; i < nt; i++) {
+            if (r[i].slot < 0 || r[i].slot >= 128) continue;
+            uint64_t h = ex->tex[5][r[i].slot];
+            if (!h) continue;
+            view_t v;
+            int hv = 0;
+            const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
+            if (!img) continue;
+            const int base = !hv || ((!v.set_levels || !v.base_level) && (!v.set_layers || !v.min_layer));
+            if (base && img->image == D.tonemapped && img->serial == D.tonemap_serial) reads_tonemap = 1;
+            TexVkFormat sampled_format;
+            if (base && img->image == D.packed && img->serial == D.packed_serial &&
+                img->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                (!hv || !v.set_format || (tex_vk_format(v.format, &sampled_format) && sampled_format.vk == img->format)))
+                reads_prebloom_packed = 1;
+            if (hv && v.set_format) {
+                TexVkFormat tvf;
+                if (tex_vk_format(v.format, &tvf) && tvf.vk == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 &&
+                    base && img->image == D.packed && img->serial == D.packed_serial)
+                    reads_prebloom_packed = 1;
+            }
+        }
+        int n = gfx_shader_resources(cs, GFX_RES_IMG, &r);
+        if (vk_dlaa_pathlog())
+            rt_log("PATHLOG scene compute caller %#llx: color match %d packed match %d images %d",
+                   (unsigned long long)caller, reads_tonemap, reads_prebloom_packed, n);
+        if (n != 1) {
+            vk_texture_unlock();
+            return 0;
+        }
+        for (int i = 0; i < n && !out; i++) {
+            if (r[i].slot < 0 || r[i].slot >= 32) continue;
+            uint64_t h = ex->img[5][r[i].slot];
+            if (!h) continue;
+            view_t v;
+            int hv = 0;
+            const VkTexImage *img = vk_texture_by_id_locked((int)(h & 0xfffff), &v, &hv);
+            if (!img || !(img->aspect & VK_IMAGE_ASPECT_COLOR_BIT)) continue;
+            if (hv && ((v.set_levels && v.base_level) || (v.set_layers && v.min_layer) ||
+                       (v.set_target && v.target != NVN_TEXTURE_TARGET_2D) || v.set_swizzle)) continue;
+            TexVkFormat storage_format;
+            if (packs_prebloom && reads_tonemap && img->image != D.tonemapped) {
+                const int packed = hv && v.set_format && tex_vk_format(v.format, &storage_format) &&
+                                   storage_format.vk == VK_FORMAT_R32_UINT;
+                const int float_blend = img->format == VK_FORMAT_R16G16B16A16_SFLOAT &&
+                    img->type == VK_IMAGE_TYPE_2D && img->layers == 1 && img->samples == 1 &&
+                    (!hv || !v.set_format || (tex_vk_format(v.format, &storage_format) && storage_format.vk == img->format));
+                if (packed || float_blend) D.stock_pack = img;
+            }
+            if (scales_prebloom && reads_prebloom_packed && (!hv || !v.set_format ||
+                (tex_vk_format(v.format, &storage_format) && storage_format.vk == img->format)) &&
+                img->image != D.tonemapped && img->image != D.packed &&
+                img->type == VK_IMAGE_TYPE_2D && img->view_type == VK_IMAGE_VIEW_TYPE_2D &&
+                scene_color(img->format) && img->layers == 1 && img->samples == 1) {
+                D.stock_output = img;
+                VkExecTarget destination = {.image = img->image, .format = img->format, .view_type = img->view_type,
+                    .layers = img->layers, .width = img->width, .height = img->height, .samples = img->samples, .img = img};
+                if (on && prebloom && D.last && prebloom_blit_supported(D.last, D.last->tonemap_format, &destination))
+                    out = img;
+            }
+        }
+        if (out) vk_texture_storage_bound_locked(out);
+        vk_texture_unlock();
+        if (scales_prebloom && !out && vk_dlaa_pathlog())
+            rt_log("PATHLOG pre-bloom scaler handoff rejected: packed source or destination did not match");
+        if (!out) return 0;
+        VkExecTarget dst = {.image = out->image, .format = out->format, .view_type = VK_IMAGE_VIEW_TYPE_2D,
+                            .aspect = VK_IMAGE_ASPECT_COLOR_BIT, .layers = 1, .width = out->width, .height = out->height,
+                            .samples = 1, .img = out};
+        vk_exec_pass_end(ex);
+        vk_exec_results_point(ex);
+        prebloom_scaler_handoff(ex, &dst);
+        static int first;
+        if (!first++ || vk_dlaa_pathlog())
+            rt_log("dlaa: pre-bloom scaler handoff %ux%u -> %ux%u", D.last->ow, D.last->oh, dst.width, dst.height);
+        return 1;
+    }
     if (!res_dlss_upscales()) {
         // DLAA, the scene at the output's size: the game's post chain (tone map, its scaler's passes, the HUD) reads the
         // light target from its first compute dispatch on, so DLSS runs in place right before that one and the chain
@@ -3533,7 +4371,7 @@ int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs) {
         vk_exec_pass_end(ex);
         D.ended = D.done = 1, D.up = 0, D.at_dispatch++;
         D.hl_later = 1;
-        int wrote = evaluate(ex, NULL);
+        int wrote = evaluate(ex, NULL, EVALUATE_NORMAL);
         D.hl_later = 0;
         if (wrote && past_on() && D.pic) D.past_wait = 1, past_seen_img = NULL;   // past_scaler
         return 0;
@@ -3565,7 +4403,7 @@ int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs) {
                out->width, out->height, (int)out->format, D.color.img ? (unsigned long long)D.color.img->addr : 0ull, D.color.width,
                D.color.height);
     D.hl_later = 1;
-    int wrote = evaluate(ex, &dst);
+    int wrote = evaluate(ex, &dst, EVALUATE_NORMAL);
     D.hl_later = 0;
     return wrote;   // nothing written (dl_pause): the game's own dispatch scales this frame
 }
@@ -3614,6 +4452,7 @@ static void vk_dlaa_pass_(VkExec *ex) {
     }
     if (!D.armed) return;
     if (!deferred) {   // OoT's shape: the output pass ends the scene and runs DLSS
+        if (scene_projection_enabled() && !fsr1() && D.projection.sample.token) return;
         int one = ex->pass_ncolor == 1 && c->image && !z->image && c->image != D.color.image && c->samples <= 1 &&
                   !c->is3d;
         D.oot_pass = 1;   // a pause screen's scene (vk_dlaa_fg_inputs)
@@ -3629,11 +4468,11 @@ static void vk_dlaa_pass_(VkExec *ex) {
             if (ov_handheld() && c->width * 3 / 4 >= D.color.width && c->height * 3 / 4 >= D.color.height)
                 sub.width = c->width * 3 / 4, sub.height = c->height * 3 / 4;
 #endif
-            evaluate(ex, &sub);
+            evaluate(ex, &sub, EVALUATE_NORMAL);
         } else if (one && output_target(c->format) && c->width == D.color.width &&
                    c->height == D.color.height) {
             D.ended = D.done = 1;
-            evaluate(ex, NULL);
+            evaluate(ex, NULL, EVALUATE_NORMAL);
         }
         D.oot_pass = 0;
         return;
@@ -3641,14 +4480,14 @@ static void vk_dlaa_pass_(VkExec *ex) {
     if (!D.ended) {
         if (!ex->pass_w || ex->pass_w * 4 > D.color.width) return;
         D.ended = 1;
-        if (D.color.width >= o[0]) D.done = 1, evaluate(ex, NULL);   // DLAA in place; else wait for the scaling pass
+        if (D.color.width >= o[0]) D.done = 1, evaluate(ex, NULL, EVALUATE_NORMAL);   // DLAA in place; else wait for the scaling pass
         return;
     }
     // the game's scaling pass: one colour target of the output size, no depth
     if (ex->pass_ncolor == 1 && c->image && !z->image && scene_color(c->format) && c->width > D.color.width &&
         c->width == o[0] && c->height == o[1] && c->samples <= 1 && !c->is3d) {
         D.done = D.up = 1;
-        evaluate(ex, c);
+        evaluate(ex, c, EVALUATE_NORMAL);
     }
 }
 
@@ -3863,6 +4702,12 @@ static int plain_wanted(void) {
 }
 
 void vk_dlaa_frame(void) {
+    D.stock_pack = D.stock_output = NULL;
+    D.prebloom_active = D.early_attempted = D.bloom_seen = D.bloom_written = 0;
+    D.dof_started = D.dof_next = D.dof_discarded = 0;
+    memset(D.bloom_guest_subresources, 0, sizeof D.bloom_guest_subresources);
+    D.tonemapped = D.packed = VK_NULL_HANDLE;
+    D.tonemap_serial = D.packed_serial = 0;
     vk_dlaa_swap_img = NULL, vk_dlaa_swap_view = VK_NULL_HANDLE;
     dlss_mode();
     preset_check();
@@ -3881,6 +4726,10 @@ void vk_dlaa_frame(void) {
     if (on != D.on) {
         rt_log("dlaa: %s", on ? "on" : "off");
         D.on = on;
+        scene_projection_feedback(NULL, 0, 0, 0);
+        D.projection_history.token = 0;
+        D.projection = (p_scene_projection){0};
+        D.projection_resolved = D.projection_conflict = 0;
         // either way the next DLAA frame starts a new history from an unjittered frame
         D.reset = 1, D.cam_prev_ok = 0, D.jit_ok = D.jit_used = D.armed = D.done = D.gbuf = D.ended = D.up = 0;
         D.hold = 0;
@@ -3908,7 +4757,7 @@ void vk_dlaa_frame(void) {
         dl_resume_check();
         return;
     }
-    if (!dl_active()) return;
+    if (!dl_active() && !D.projection.sample.token) return;
     if (__builtin_expect(reload_mode() > 0, 0)) {   // DEBUG-DLSSRELOAD
         static int was;
         int no_scene = perf_scene_frames_ago() >= 30;   // a loading screen (vk_texture.c)
@@ -3926,11 +4775,19 @@ void vk_dlaa_frame(void) {
         }
         was = no_scene;
     }
-    if (!D.done) D.frames_missed++;
+    if (dl_active() && !D.done) D.frames_missed++;
     if (D.jit_used && !D.done) D.hold = 60, D.holds++;   // jittered but not resolved: that frame shook
     else if (D.hold) D.hold--;
     if (!D.done) D.jit_ok = 0;
     D.armed = D.done = D.jit_used = D.gbuf = D.ended = D.up = D.ids_ok = 0;
+    if ((D.projection.sample.token || D.projection_history.token) && !D.projection_resolved) {
+        scene_projection_feedback(NULL, 0, 0, 0);
+        D.projection_history.token = 0;
+        D.cam_prev_ok = 0, D.reset = 1;
+        D.fg_fresh = D.fg_cam_ok = 0;
+    }
+    D.projection = (p_scene_projection){0};
+    D.projection_resolved = D.projection_conflict = 0;
     D.pj_n = 0;
     SJ.stamp++, SJ.nctx = 0;
     // a frame whose evaluation took the camera reset the scene contexts there (evaluate): what is collected now is the

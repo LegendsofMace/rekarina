@@ -9085,19 +9085,28 @@ void vk_sampler_dlss_bias(float b) {
 }
 
 // Caller holds the lock.
-static VkSampler sampler_for(VkCtx *c, const samp_par *s) {
+static VkSampler sampler_for_bias(VkCtx *c, const samp_par *s, float upscaler_bias) {
     samp_par k;
     memset(&k, 0, sizeof k);
     k = *s;
     const int biased = dlss_biased(&k);   // decided on the game's own parameters, before the changes below
     if (sharp_bias != 0 && k.lod_bias < 0 && biased) k.lod_bias = fminf(0.0f, k.lod_bias + sharp_bias);
-    if (dlss_bias != 0 && biased) k.lod_bias += dlss_bias;   // part of the key: samplers live until shutdown
+    if (upscaler_bias != 0 && biased) k.lod_bias += upscaler_bias;   // part of the key: samplers live until shutdown
     VkSampler v = (VkSampler)nvn_hm_get(&samplers, &k);
     if (!v) {
         v = make_sampler(c, &k);
         nvn_hm_put(&samplers, &k, (void *)v);
     }
     return v;
+}
+
+static VkSampler sampler_for(VkCtx *c, const samp_par *s) { return sampler_for_bias(c, s, dlss_bias); }
+
+VkSampler vk_sampler_without_upscaler_bias_locked(int id) {
+    if (dlss_bias == 0) return vk_sampler_by_id_locked(id);
+    VkCtx *c = vk_ctx();
+    if (!c || id < 0 || id >= nsslots || !sslots[id].used) return VK_NULL_HANDLE;
+    return sampler_for_bias(c, &sslots[id].p, 0);
 }
 
 VkSampler vk_sampler_for(const samp_par *s) {

@@ -739,6 +739,7 @@ const VkTexImage *vk_texture_by_id_fast(int id, view_t *view, int *has_view, int
 const VkTexImage *vk_texture_by_id_report(int id, int *current);   // the lost device's report: no lock, maybe not current
 VkSampler vk_sampler_compare_by_id_locked(int id);   // the slot's sampler with its compare on (vk_texture.c), for a depth-compare read
 VkSampler vk_sampler_by_id_locked(int id);
+VkSampler vk_sampler_without_upscaler_bias_locked(int id);
 // The slot's sampler with nearest filtering and no anisotropy: a depth texture read without a compare lands on one texel
 // on the Switch although the game binds a linear sampler, and MacNativeGames samples it the same way. VK_NULL_HANDLE
 // for an empty slot.

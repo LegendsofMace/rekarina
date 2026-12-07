@@ -2,6 +2,7 @@
 #pragma once
 #include "vk.h"
 #include "vk_ffx.h"
+#include "scene_projection.h"
 
 // The narrowest scene the DLSS pass and the motion passes recognise by its D32F depth: Ultra Performance at a 1080p
 // output renders 640 wide, smaller windows less.
@@ -37,6 +38,24 @@ void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
 void vk_dlaa_init(void);
 // 1 when dlaa is on and NGX came up with DLSS (after vk_dlaa_init): a DLSS mode's smaller scene is scaled up by DLSS.
 int vk_dlaa_available(void);
+int vk_dlaa_active(void);
+typedef struct VkExec VkExec;
+typedef struct VkExecTarget VkExecTarget;
+void vk_dlaa_scene_projection(const p_scene_projection *p);
+int vk_dlaa_prebloom_enabled(void);
+int vk_dlaa_prebloom_active(void);
+void vk_dlaa_scene_bloom(const VkExec *execution, int reconstructed);
+void vk_dlaa_prebloom(VkExec *execution, uint64_t handle, unsigned role);
+int vk_dlaa_dof_begin(VkExec *ex, unsigned level);
+int vk_dlaa_dof_composite(VkExec *ex, const VkExecTarget *guest_color);
+void vk_dlaa_dof_finish(VkExec *ex, const VkExecTarget *guest_targets, unsigned level, int drew);
+VkImageView vk_dlaa_prebloom_view(const VkExec *execution, uint64_t handle, VkExtent2D *resized);   // texture lock held
+int vk_dlaa_is_dof_pyramid_view(VkImageView view);
+int vk_dlaa_bloom_targets(VkExec *execution, unsigned role, unsigned level, const VkExecTarget *guest_targets);
+void vk_dlaa_bloom_finish(VkExec *execution, const VkExecTarget *guest_targets, int drew);
+int vk_dlaa_prebloom_tonemap(VkExec *execution, VkExecTarget *target);
+void vk_dlaa_prebloom_finish_tonemap(VkExec *execution, const VkExecTarget *guest_tonemap_target);
+void vk_dlaa_dispatch_recorded(VkExec *execution);
 // The menu: 1 when NVIDIA DLSS can run on this device (NGX's answer at start, else an RTX card with the model file);
 // where it cannot, taa = dlss or unset runs AMD FSR.
 int vk_dlaa_dlss_offered(void);
@@ -53,7 +72,6 @@ int vk_dlaa_up_sharpness(void);
 // vk_exec.c vk_exec_pass_begin, once the pass's targets are resolved and before its barrier: arms the frame on the
 // scene's light target or, at the first quarter-width pass after it, runs DLAA on that target. Each present ends the
 // frame (vk_dlaa_frame).
-typedef struct VkExec VkExec;
 void vk_dlaa_pass(VkExec *ex);
 void vk_dlaa_frame(void);
 // vk_exec_draw.c, each draw before its fixed state is recorded: notes the scene camera block (vk_dlaa_draw), and moves
@@ -70,7 +88,7 @@ void vk_dlaa_scene_jitter(VkExec *ex, const uint64_t *handles, int n);
 int vk_dlaa_scene_jitter_live(void);   // 1 while vk_dlaa_scene_jitter may change the game's camera blocks
 int vk_dlaa_pathlog(void);   // DEBUG-PATHLOG
 // vk_exec_draw.c, a compute dispatch about to be recorded: 1 when it is the game's scaling dispatch and DLSS took its place
-int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs);
+int vk_dlaa_dispatch(VkExec *ex, const GfxShader *cs, uint64_t caller);
 void vk_dlaa_ubodump(VkExec *ex, const GfxShader *vs, const GfxShader *ms, const GfxShader *fs, int mesh);   // DEBUG-UBODUMP
 void vk_dlaa_viewport(VkExec *ex, VkViewport *v);
 // vk_mvsurvey.c (REKARINA_MV_SURVEY): notes the uniform blocks of each scene draw, beside vk_dlaa_draw; each present

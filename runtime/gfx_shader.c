@@ -111,6 +111,10 @@ struct GfxShader {
     // first draw that asks for it; near_tried[c]: asked for once (a module that could not be patched is not tried again)
     struct GfxShader *near_twin[2];
     uint8_t near_tried[2];
+#ifdef GAME_OOT
+    struct GfxShader *dof_variant[2];
+    unsigned dof_checked;
+#endif
     // Arrays from the texture pool (gfx.h GFX_POOL_SET): their translator bindings and GFX_POOL_* kinds, which the
     // reflection leaves out of res[]; pool_mask: the kinds patch_pool_arrays moved to the pool set.
     uint16_t pool_bind[8];
@@ -862,6 +866,10 @@ static void shader_free(GfxShader *s) {
     if (s->ndc_twin) free(s->ndc_twin->spirv), free(s->ndc_twin);   // (its reflection is s's)
     for (int c = 0; c < 2; c++)
         if (s->near_twin[c]) free(s->near_twin[c]->spirv), free(s->near_twin[c]);
+#ifdef GAME_OOT
+    for (int c = 0; c < 2; c++)
+        if (s->dof_variant[c]) shader_free(s->dof_variant[c]);
+#endif
     free(s->spirv), free(s->zcode), free(s->reflection), free(s);
 }
 
@@ -1040,6 +1048,159 @@ const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const cha
     ndc_twin_make(s);   // DEBUG-DEPTHNDC
     return s;
 }
+
+#ifdef GAME_OOT
+static PlatMutex dof_lock = PLAT_MUTEX_INIT;
+
+static unsigned dof_focus_filter(uint32_t *code, unsigned at, uint32_t half, uint32_t threshold, uint32_t *result) {
+    enum { FLOAT = 4, VEC2 = 175, VEC4 = 5, INT2 = 233, BOOL = 179, GLSL = 192,
+           ZERO = 177, ONE = 150, INT_ZERO = 157 };
+    const unsigned start = at;
+#define EMIT(op, ...) do { \
+    const uint32_t operands[] = {__VA_ARGS__}; \
+    code[at++] = (uint32_t)((sizeof operands / sizeof *operands + 1) << 16) | (op); \
+    memcpy(code + at, operands, sizeof operands); at += sizeof operands / sizeof *operands; \
+} while (0)
+#define ID() (code[3]++)
+#define BIN(id, op, type, a, b) uint32_t id = ID(); EMIT(op, type, id, a, b)
+#define EXT(id, type, op, ...) uint32_t id = ID(); EMIT(12, type, id, GLSL, op, __VA_ARGS__)
+#define COMPONENT(id, type, value, index) uint32_t id = ID(); EMIT(81, type, id, value, index)
+    // The guest sample's normalized coordinates address mip 0 of the scene depth.
+    uint32_t image = ID(), size = ID(), extent = ID(), center = ID(), depth = ID();
+    EMIT(100, 20, image, 172);                         // OpImage
+    EMIT(103, INT2, size, image, INT_ZERO);              // OpImageQuerySizeLod
+    EMIT(111, VEC2, extent, size);                      // OpConvertSToF
+    EMIT(80, VEC2, center, half, half);                  // OpCompositeConstruct
+    BIN(pixel, 133, VEC2, 182, extent);
+    BIN(origin, 131, VEC2, pixel, center);
+    EXT(frac, VEC2, 10, origin);                        // Fract
+    EMIT(96, VEC4, depth, 172, 182, INT_ZERO);           // OpImageGather
+    COMPONENT(x, FLOAT, frac, 0);
+    COMPONENT(y, FLOAT, frac, 1);
+    BIN(left, 131, FLOAT, ONE, x);
+    BIN(top, 131, FLOAT, ONE, y);
+    BIN(w0, 133, FLOAT, left, y);
+    BIN(w1, 133, FLOAT, x, y);
+    BIN(w2, 133, FLOAT, x, top);
+    BIN(w3, 133, FLOAT, left, top);
+    COMPONENT(d0, FLOAT, depth, 0);
+    COMPONENT(d1, FLOAT, depth, 1);
+    COMPONENT(d2, FLOAT, depth, 2);
+    COMPONENT(d3, FLOAT, depth, 3);
+    BIN(right, 190, BOOL, x, half);                      // OpFOrdGreaterThanEqual
+    BIN(bottom, 190, BOOL, y, half);
+    uint32_t dn = ID(), up = ID(), nearest = ID();
+    EMIT(169, FLOAT, dn, right, d1, d0);                 // OpSelect
+    EMIT(169, FLOAT, up, right, d2, d3);
+    EMIT(169, FLOAT, nearest, bottom, dn, up);
+    uint32_t neg = ID(); EMIT(127, FLOAT, neg, nearest); // OpFNegate
+    EXT(ref, FLOAT, 50, neg, 189, 191);                  // Fma: reciprocal view depth
+    EXT(abs_ref, FLOAT, 4, ref);
+    BIN(tolerance, 133, FLOAT, abs_ref, threshold);
+    const uint32_t depths[] = {d0, d1, d2, d3}, weights[] = {w0, w1, w2, w3};
+    uint32_t sum = ZERO, weight = ZERO;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t z = ID(); EMIT(127, FLOAT, z, depths[i]);
+        EXT(inv_z, FLOAT, 50, z, 189, 191);
+        BIN(diff, 131, FLOAT, inv_z, ref);
+        EXT(distance, FLOAT, 4, diff);
+        BIN(accepted, 188, BOOL, distance, tolerance);   // OpFOrdLessThanEqual
+        uint32_t w = ID(); EMIT(169, FLOAT, w, accepted, weights[i], ZERO);
+        BIN(linear, 136, FLOAT, ONE, inv_z);
+        EXT(signed_radius, FLOAT, 50, linear, 197, 200);
+        EXT(radius, FLOAT, 43, signed_radius, ZERO, ONE);
+        uint32_t masked = ID(); EMIT(169, FLOAT, masked, accepted, radius, ZERO);
+        EXT(total, FLOAT, 50, masked, w, sum);
+        BIN(count, 129, FLOAT, weight, w);
+        sum = total;
+        weight = count;
+    }
+    BIN(valid, 186, BOOL, weight, ZERO);                 // OpFOrdGreaterThan
+    uint32_t divisor = ID(); EMIT(169, FLOAT, divisor, valid, weight, ONE);
+    BIN(filtered, 136, FLOAT, sum, divisor);
+    *result = ID(); EMIT(169, FLOAT, *result, valid, filtered, 202);
+#undef COMPONENT
+#undef EXT
+#undef BIN
+#undef ID
+#undef EMIT
+    return at - start;
+}
+
+const GfxShader *gfx_shader_dof(const GfxShader *s, int composite) {
+    if (!s || s->stage != GFX_STAGE_FS) return s;
+    GfxShader *base = (GfxShader *)s;
+    const unsigned slot = composite != 0, bit = 1u << slot;
+    if (!(__atomic_load_n(&base->dof_checked, __ATOMIC_ACQUIRE) & bit)) {
+        plat_mutex_lock(&dof_lock);
+        if (!(__atomic_load_n(&base->dof_checked, __ATOMIC_RELAXED) & bit)) {
+            uint64_t words = 0;
+            const uint32_t *spv = gfx_shader_spirv(s, &words);
+            uint64_t hash = UINT64_C(0xcbf29ce484222325);
+            const uint8_t *bytes = (const uint8_t *)spv;
+            for (uint64_t i = 0; spv && i < words * 4; ++i) hash = (hash ^ bytes[i]) * UINT64_C(0x100000001b3);
+            // The checked first-pass shader shares its snapped depth UV with four scene-color taps.
+            if (spv && hash == (composite ? UINT64_C(0x47d20e98039540eb) : UINT64_C(0xb6454cc9e443d55a))) {
+                uint32_t *code = malloc((words + (composite ? 640 : 51)) * sizeof *code);
+                if (!code) rt_fatal("gfx_shader: out of memory preparing the DOF shader");
+                memcpy(code, spv, 5 * sizeof *code);
+                uint32_t dx = code[3]++, dy = code[3]++, delta = code[3]++;
+                unsigned out = 5;
+                unsigned taps = 0;
+                for (uint64_t i = 5; i < words;) {
+                    const uint32_t *op = &spv[i];
+                    uint32_t len = op[0] >> 16, uv = 0;
+                    if (composite && (op[0] & 0xffff) == 54 && op[2] == 37) {
+                        // Accept neighbors within five percent in reciprocal view depth, avoiding foreground bleed.
+                        const uint32_t constants[] = {(4u << 16) | 43, 4, dx, 0x3f000000,
+                                                      (4u << 16) | 43, 4, dy, 0x3d4ccccd};
+                        memcpy(code + out, constants, sizeof constants);
+                        out += 8;
+                    }
+                    if (composite && (op[0] & 0xffff) == 62 && len == 3 && op[1] == 51 && op[2] == 202) {
+                        out += dof_focus_filter(code, out, dx, dy, &uv);
+                        ++taps;
+                    }
+                    if (!composite && (op[0] & 0xffff) == 87 && len >= 5 &&
+                        (op[2] == 210 || op[2] == 436 || op[2] == 444 || op[2] == 452)) {
+                        if (!taps) {
+                            // Center the forward 2x2 color footprint, leaving depth and tap spacing intact.
+                            uint32_t x = code[3]++, y = code[3]++;
+                            const uint32_t offset[] = {(8u << 16) | 12, 4, x, 168, 50, 174, 167, 161,
+                                                       (8u << 16) | 12, 4, y, 168, 50, 190, 167, 183,
+                                                       (5u << 16) | 131, 4, dx, x, 175,
+                                                       (5u << 16) | 131, 4, dy, y, 191,
+                                                       (5u << 16) | 80, 195, delta, dx, dy};
+                            memcpy(code + out, offset, sizeof offset);
+                            out += sizeof offset / sizeof *offset;
+                        }
+                        uv = code[3]++;
+                        const uint32_t add[] = {(5u << 16) | 129, 195, uv, op[4], delta};
+                        memcpy(code + out, add, sizeof add);
+                        out += sizeof add / sizeof *add;
+                        ++taps;
+                    }
+                    memcpy(code + out, op, len * sizeof *code);
+                    if (uv) code[out + (composite ? 2 : 4)] = uv;
+                    out += len;
+                    i += len;
+                }
+                if (taps == (composite ? 1u : 4u)) base->dof_variant[slot] = (GfxShader *)gfx_shader_own(code, out, s->reflection);
+                free(code);
+                const char *name = composite ? "depth-aware pre-DOF composite" : "unsnapped pre-DOF color";
+                if (base->dof_variant[slot]) {
+                    memcpy(base->dof_variant[slot]->iid, s->iid, sizeof s->iid);
+                    rt_log("gfx_shader: built the %s variant", name);
+                } else rt_log("gfx_shader: could not build the %s variant", name);
+            }
+            if (spv) gfx_shader_code_release();
+            __atomic_fetch_or(&base->dof_checked, bit, __ATOMIC_RELEASE);
+        }
+        plat_mutex_unlock(&dof_lock);
+    }
+    return s->dof_variant[slot] ? s->dof_variant[slot] : s;
+}
+#endif
 
 int gfx_shader_meshc(const GfxShader *s, uint32_t *vec4s, uint32_t *max_meshlets, const uint8_t **locs) {
     if (!s || s->stage != GFX_STAGE_MSC || !s->emu_vec4s || !s->emu_max) return 0;

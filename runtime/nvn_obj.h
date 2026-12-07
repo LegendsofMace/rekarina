@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "nvn.h"
+#include "scene_projection.h"
 
 #define MAGIC(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 #define FITS(T, H) _Static_assert(sizeof(T) <= sizeof(H), #T " exceeds the reserved size of " #H)
@@ -145,6 +146,7 @@ enum {
 #ifdef GAME_NS2
     OP_PUSH_CONST, OP_DRAW_MESH, OP_DRAW_MESH_IND, OP_FENCE_SYNC, OP_COPY_IMAGE_STRIDE,   // NVN2 (nvn_api_ns2.c)
 #endif
+    OP_SCENE_PROJECTION,
     OP_COUNT_
 };
 // Payload (immediately follows op_hdr)
@@ -163,12 +165,39 @@ typedef struct { int32_t first, n; uint32_t st[16]; } p_bind_vattr;
 typedef struct { int32_t first, n; vs_st st[16]; } p_bind_vstream;
 typedef struct { int32_t first, n; NVNbufferRange r[16]; } p_bind_vbuf;
 typedef struct { int32_t stage, index; uint64_t addr, size; } p_bind_buf;  // UBO / SSBO
+// Native CPU scene projection captured for a frame (OP_SCENE_PROJECTION) and optionally appended as a tail to
+// OP_BIND_UBO when binding stage 0 slot 0 (p_projection_bind).
+struct p_scene_projection {
+    SceneProjection sample;
+    uint64_t color_serial, depth_serial;
+    view_t cv, dv;
+};
+typedef struct {
+    p_bind_buf bind;
+    p_scene_projection scene;
+} p_projection_bind;
 // src: NVN 55 *Deferred binds keep the game's handle array pointer (read at submit into h, see hle_nvn.c resolve_deferred); 0 = immediate
 typedef struct { int32_t stage, first, n, pad_; uint64_t src; uint64_t h[32]; } p_bind_handles; // Separate texture / sampler handles
 typedef struct { int32_t face, value_mask, mask, ref, which; } p_stencil;  // which: 0 value mask 1 write mask 2 reference value
 typedef struct { float factor, units, clamp; } p_poly_offset;
-typedef struct { int32_t prim, first, count, base_instance, instances; } p_draw;   // TOTK: instances 0 = one instance (DrawArrays)
-typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf; } p_draw_idx;
+enum {
+    VK_BLOOM_EXTRACT = 1, VK_BLOOM_AUXILIARY, VK_BLOOM_TONEMAP, VK_BLOOM_PYRAMID,
+    VK_BLOOM_BLUR_X, VK_BLOOM_BLUR_Y,
+    VK_BLOOM_ROLE_MASK = 7, VK_BLOOM_LEVEL_SHIFT = 3,
+    DRAW_ROLE_SCENE_COMPOSITE = 1u << 9,
+    DRAW_ROLE_SCENE_ENCODE = 1u << 10,
+    DRAW_ROLE_SCENE_TONEMAP = 1u << 11,
+    DRAW_ROLE_DOF = 1u << 12,
+    DRAW_ROLE_DOF_LEVEL_SHIFT = 13,
+    DRAW_ROLE_DOF_MASK = DRAW_ROLE_DOF | (3u << DRAW_ROLE_DOF_LEVEL_SHIFT),
+    DRAW_ROLE_SCENE_OUTPUT = DRAW_ROLE_SCENE_COMPOSITE | DRAW_ROLE_SCENE_ENCODE,
+};
+unsigned scene_bloom_draw_role(uint64_t return_address);
+unsigned scene_dof_draw_role(uint64_t return_address);
+unsigned scene_output_draw_role(uint64_t return_address);
+
+typedef struct { int32_t prim, first, count, base_instance, instances; uint32_t draw_role; } p_draw;   // TOTK: instances 0 = one instance (DrawArrays)
+typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf; uint32_t draw_role; } p_draw_idx;
 typedef struct { int32_t x, y, z; uint64_t caller; } p_dispatch;   // caller: return address of the game call site (to locate the dispatcher)
 typedef struct { const dpool_t *pool; } p_set_pool;
 typedef struct { uint64_t src; const tex_t *tex; view_t view; uint8_t has_view; NVNcopyRegion r; int32_t flags; } p_copy_b2t;

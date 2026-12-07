@@ -133,6 +133,7 @@ int vk_hdr_game_nits(int white);
 #ifdef GAME_OOT
 int vk_hdr_psychov(void);
 void ns2_hdr_capability_changed(void);
+const GfxShader *gfx_shader_dof(const GfxShader *shader, int composite);
 #endif
 // gfx_present.c: 1 when the window's surface offers HDR10 (ST 2084, 10-bit), 0 when not, -1 before the surface exists.
 int gfx_surface_hdr10(void);

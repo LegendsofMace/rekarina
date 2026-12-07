@@ -24,9 +24,10 @@ enum {
 };
 
 // One render target of OP_SET_RT, resolved to its vk_texture.c image for the current command buffer.
-typedef struct {
+typedef struct VkExecTarget {
     const tex_t *tex;                    // texture pin of ex->rt (nvn_pins_sweep keeps it); NULL: no target in this slot
     VkImage image;                       // VK_NULL_HANDLE: no target or not renderable (logged once)
+    VkImageView private_attachment_view; // owned by the renderer feature that substitutes this target
     VkFormat format;                     // view format: the view's when it reinterprets a same-size format
     VkImageViewType view_type;           // 2D, or 2D_ARRAY for more than one layer
     VkImageAspectFlags aspect;
@@ -48,6 +49,9 @@ typedef struct VkExec {
     int recorded;                        // Vulkan commands recorded so far; every handler adds the ones it records
     int in_pass;                         // inside vkCmdBeginRendering
     int pass_rec0;                       // recorded when the open pass began (vk_exec.c clear_after_draws)
+    unsigned draw_role;                  // scoped to a checked postprocess draw
+    unsigned scene_output_role;          // scoped to a checked scene output / tonemap draw
+    int prebloom_tonemap;                // checked pre-bloom tonemap routing enabled for this submission
     uint32_t dirty;                      // VK_EXEC_DIRTY_*
     // Pass marks (vk.h vk_pass_mark_begin): the open pass's record (NULL: none or marks off), vk_exec_frame.draws when
     // it began, and the passes and dispatches this submission marked so far.
@@ -97,6 +101,7 @@ typedef struct VkExec {
 #endif
     NVNbufferRange vbuf[16];             // OP_BIND_VBUF
     p_bind_buf ubo[6][18], ssbo[6][16];  // OP_BIND_UBO / OP_BIND_SSBO per stage and index
+    p_scene_projection scene_projection; // scene projection bound with stage 0 slot 0 (OP_BIND_UBO tail)
     uint64_t tex[6][128], samp[6][128], img[6][32];   // OP_BIND_TEX / OP_BIND_SAMP / OP_BIND_IMG handles per stage
 #ifdef GAME_OOT
     int hdr_meter_written;              // the pass records 32x18 eye adaptation samples for host readback
@@ -145,6 +150,7 @@ typedef struct VkExec {
 // Begins dynamic rendering with the current targets unless a pass is open (a full memory barrier precedes it). Call
 // before a draw or an attachment clear.
 void vk_exec_pass_begin(VkExec *ex);
+void vk_exec_resolve_targets(VkExec *ex);
 // Ends the open pass (no-op without one) and marks its targets GPU-written. Call before copies and dispatches.
 void vk_exec_pass_end(VkExec *ex);
 // Full memory barrier (all commands, all memory); ends the open pass first. Copies and dispatches order themselves with

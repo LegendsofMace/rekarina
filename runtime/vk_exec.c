@@ -839,9 +839,12 @@ static void resolve_rt(VkExec *ex) {
     ex->pipe.samples = (uint8_t)ex->pass_samples;
 }
 
+void vk_exec_resolve_targets(VkExec *ex) { resolve_rt(ex); }
+
 // The attachment view of a target. A registered texture's view lives as long as its image (vk_exec_target_view); any
 // other image's view is made for this command buffer and freed at its fence.
 static VkImageView view_of(VkExec *ex, const VkExecTarget *t) {
+    if (t->private_attachment_view) return t->private_attachment_view;
     if (t->img && t->img->image == t->image && !t->img->gone)
         return vk_exec_target_view(t->img, t->format, t->view_type, t->aspect, t->level, t->base_layer, t->layers, t->blocks);
     ViewEnt *v = ex->views;
@@ -1682,6 +1685,24 @@ static void held_check(VkExec *ex);
 static void ac_graphics_waits(VkExec *ex, uint64_t cp);
 static int nheld, resuming, x_holdable;
 
+static void bind_ubo_op(VkExec *ex, const op_hdr *h) {
+    const void *a = nvn_op_payload(h);
+    const p_bind_buf *b = a;
+    if (!b->stage && !b->index) {
+        const p_projection_bind *p = h->size >= sizeof *h + sizeof(p_projection_bind) ? a : NULL;
+        ex->scene_projection = p ? p->scene : (p_scene_projection){0};
+#ifdef GAME_OOT
+        if (ex->scene_projection.sample.token) {
+            const float *projection = ex->scene_projection.sample.unjittered;
+            ex->hdr_meter_projection[0] = projection[0];
+            ex->hdr_meter_projection[1] = projection[5];
+            ex->hdr_meter_projection_frame = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED) + 1;
+        }
+#endif
+    }
+    vk_exec_op_draw(ex, OP_BIND_UBO, a);
+}
+
 // A state op (fixed-function state, the descriptor pools in use): written into ex. 0: h is not one.
 static int state_op(VkExec *ex, const op_hdr *h) {
     const void *a = nvn_op_payload(h);
@@ -1935,6 +1956,8 @@ static void par_run(ParJob *j) {
 #endif
         } else if (op == OP_RESET_COUNTER || op == OP_REPORT_COUNTER) {
             vk_exec_oq_worker_close(ex);
+        } else if (op == OP_BIND_UBO) {
+            bind_ubo_op(ex, h);
         } else if (!state_op(ex, h)) {
             vk_exec_op_draw(ex, op, a);   // a bind op
         }
@@ -2304,7 +2327,14 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
             break;
         }
 #endif
-        if (par_is_draw(op)) { nd++; continue; }
+        if (par_is_draw(op)) {
+            unsigned role = op == OP_DRAW ? ((const p_draw *)nvn_op_payload(e))->draw_role :
+                            op == OP_DRAW_IDX ? ((const p_draw_idx *)nvn_op_payload(e))->draw_role : 0;
+            // Checked bloom, DOF, and tonemap draws publish ordered resource handoffs on the replay thread.
+            if (role & (DRAW_ROLE_SCENE_TONEMAP | DRAW_ROLE_DOF_MASK | VK_BLOOM_ROLE_MASK)) break;
+            nd++;
+            continue;
+        }
         if (op == OP_RENDER_COND || op == OP_RENDER_ENABLE) { nc++; continue; }
         if (op == OP_RESET_COUNTER) {
             if (((const p_reset_counter *)nvn_op_payload(e))->type != NVN_COUNTER_TYPE_SAMPLES_PASSED) break;
@@ -2497,6 +2527,8 @@ static const op_hdr *par_try(VkExec *ex, const op_hdr *h) {
         // state and binds into the queue state, the counters' and conditions' bookkeeping in order
         if (op == OP_RESET_COUNTER || op == OP_REPORT_COUNTER || op == OP_RENDER_COND || op == OP_RENDER_ENABLE)
             vk_exec_op_xfer(ex, op, nvn_op_payload(o));
+        else if (op == OP_BIND_UBO)
+            bind_ubo_op(ex, o);
         else if (!state_op(ex, o))
             vk_exec_op_draw(ex, op, nvn_op_payload(o));
         if (op == OP_RENDER_COND || op == OP_RENDER_ENABLE) {
@@ -2611,11 +2643,17 @@ static const op_hdr *exec_op_(VkExec *ex, const op_hdr *h, int depth, int holdab
         case OP_BARRIER:
             game_barrier(ex, ((const p_barrier *)a)->bits);
             break;
+        case OP_SCENE_PROJECTION:
+            vk_dlaa_scene_projection(a);
+            break;
+        case OP_BIND_UBO:
+            bind_ubo_op(ex, h);
+            break;
         case OP_DRAW: case OP_DRAW_IDX: case OP_DISPATCH: case OP_UPDATE_UB: case OP_DRAW_IDX_IND: case OP_DISPATCH_IND:
             if (h->op == OP_DRAW || h->op == OP_DRAW_IDX || h->op == OP_DRAW_IDX_IND) vk_exec_frame.draws_seen++, split_draws++;
             if (h->op == OP_DISPATCH || h->op == OP_DISPATCH_IND) vk_exec_frame.dispatches++, split_draws++;
         case OP_BIND_PROGRAM: case OP_BIND_STATE: case OP_BIND_VATTR: case OP_BIND_VSTREAM: case OP_BIND_VBUF:
-        case OP_BIND_UBO: case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
+        case OP_BIND_SSBO: case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG:
             vk_exec_op_draw(ex, h->op, a);
             break;
         case OP_COPY_B2B: case OP_COPY_B2T: case OP_COPY_T2B: case OP_COPY_T2T: case OP_CLEAR_TEX:
@@ -3141,6 +3179,7 @@ static int exec_record_(VkCommandBuffer cb, const uint64_t *handles, int n, uint
     ex->dispatch_end_at = -1;
     ex->relaxed_at = -1;
     ex->nfbl = 0;   // the previous command buffer ended with a full barrier: every image is in GENERAL
+    ex->prebloom_tonemap = vk_dlaa_prebloom_enabled() && !vk_dlaa_fsr1();
     vk_exec_frame.submits++;
     split_draws = part_start = 0;
     part_t0 = kern_now_ns();

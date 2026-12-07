@@ -784,3 +784,28 @@ site notekeys main 2889298 39406008 39406008 94985e66   # ldrb w8, [x0, #0x18] -
 # runs; SDR and Game/Vanilla HDR keep R11G11B10F. Allocation site verified by RenoDX (ShortFuse, OoT addon.cpp OnInit).
 set hdr_compositor REKARINA_PATCH_HDR_COMPOSITOR 0
 site hdr_compositor main 65234c 52800349 52800589   # mov w9, #26 (R11G11B10F) -> mov w9, #44 (RGBA16F)
+
+# Native CPU scene projection jitter for temporal reconstruction (runtime/scene_projection_impl.h). The game writes the
+# main scene camera's clip-space projection matrix in main+0x33a474 (build) and completes its camera pass in
+# main+0x25ed88. Relocated to free RT_PATCH_PAGE slots 0xc20 and 0xc10 so no v2.0.10 hook (0xc30..0xff0) collides.
+set scene_projection REKARINA_PATCH_SCENE_PROJECTION 1
+site scene_projection main 33a474 94000113 952d99eb   # bl main+0x33a8c0 -> bl page+0xc20 (scene_projection_build)
+site scene_projection main 25ed80 aa1703e1 aa1503e1   # mov x1, x23 -> mov x1, x21
+site scene_projection main 25ed88 97ffd0e6 953107a2   # bl main+0x253120 -> bl page+0xc10 (scene_projection_complete)
+
+# Identify the bloom draws without changing the guest pyramid allocation sizes (runtime/scene_projection_impl.h).
+# Relocated to free RT_PATCH_PAGE slots 0xc00, 0xbf0, 0xbe0.
+set prebloom_sr REKARINA_DLSS_PREBLOOM 1
+site prebloom_sr main 25edb0 97fffe44 95310794   # scheduler -> bl page+0xc00 (scene_bloom_schedule)
+site prebloom_sr main 24cc70 9400b028 95314fe0   # auxiliary draw helper -> bl page+0xbf0 (scene_bloom_aux)
+site prebloom_sr main 24c488 97ffeb5e 953151d6   # pyramid stage 0 -> bl page+0xbe0 (scene_bloom_pyramid)
+site prebloom_sr main 24c49c 97ffeb59 953151d1   # pyramid stage 1 -> bl page+0xbe0
+site prebloom_sr main 24c4b0 97ffeb54 953151cc   # pyramid stage 2 -> bl page+0xbe0
+site prebloom_sr main 24c4c4 97ffeb4f 953151c7   # pyramid stage 3 -> bl page+0xbe0
+
+# Tag the DOF pyramid and its final composite at their calls to the fullscreen draw helper. Off by default (ae84bb3:
+# post-DOF glows drawn into the scene after the composite are otherwise lost; dlss_predof = 1 turns it on).
+# Relocated to free RT_PATCH_PAGE slot 0xbd0.
+set predof_sr REKARINA_DLSS_PREDOF 0
+site predof_sr main 260cb8 94001142 9530ffc6   # pyramid draw, w26 is the level -> bl page+0xbd0 (scene_dof_draw)
+site predof_sr main 261554 94000f1b 9530fd9f   # scene composite -> bl page+0xbd0

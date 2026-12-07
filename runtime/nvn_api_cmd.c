@@ -1035,6 +1035,47 @@ NVN_API(nvnCommandBufferBindVertexBuffer) {
     NVNbufferRange r = {arg_x(c, 2), arg_x(c, 3)};
     bind_vertex_buffers(cmd_of(c), (int)arg_x(c, 1), 1, &r);
 }
+int scene_projection_extent(const void *texture, const uint8_t raw_view[16], uint32_t *w, uint32_t *h) {
+    const tex_t *t = texture;
+    view_t view;
+    memcpy(&view, raw_view, sizeof view);
+    unsigned level = view.set_levels ? view.base_level : 0;
+    if (!t || level >= t->d.levels || level >= 32 || !t->d.width || !t->d.height) return 0;
+    unsigned tw = t->d.width >> level, th = t->d.height >> level;
+    *w = tw ? tw : 1;
+    *h = th ? th : 1;
+    return 1;
+}
+
+int scene_projection_describe(p_scene_projection *out, const SceneProjection *sample, const void *color,
+                              const void *depth, const uint8_t cv[16], const uint8_t dv[16]) {
+    const tex_t *ct = color, *dt = depth;
+    *out = (p_scene_projection){.sample = *sample};
+    if (!ct || !dt || !ct->serial || !dt->serial) return 0;
+    out->color_serial = ct->serial;
+    out->depth_serial = dt->serial;
+    memcpy(&out->cv, cv, sizeof out->cv);
+    memcpy(&out->dv, dv, sizeof out->dv);
+    return 1;
+}
+
+int scene_projection_record(void *command, const SceneProjection *sample, const void *color,
+                            const void *depth, const uint8_t cv[16], const uint8_t dv[16]) {
+    cmd_t *o = command;
+    p_scene_projection p;
+    if (!o || o->magic != CMD_MAGIC || !o->recording || !scene_projection_describe(&p, sample, color, depth, cv, dv)) return 0;
+    *REC(o, OP_SCENE_PROJECTION, p_scene_projection) = p;
+    return 1;
+}
+
+static void record_buffer(cmd_t *o, uint32_t op, int stage, int index, uint64_t address, uint64_t size) {
+    const p_bind_buf b = {stage, index, address, size};
+    p_projection_bind projection = {.bind = b};
+    if (op == OP_BIND_UBO && !stage && !index && address && size == SCENE_CAMERA_BYTES &&
+        scene_projection_enabled() && scene_projection_binding(address, &projection.scene)) *REC(o, op, p_projection_bind) = projection;
+    else *REC(o, op, p_bind_buf) = b;
+}
+
 // Uniform and storage buffers: one record per binding (CB_SIZE/ADDRESS 4 words + CB_BIND 1 on hardware).
 static void bind_buffers(const Cpu *c, uint32_t op) {   // (cmd, stage, first, n, const NVNbufferRange *ranges)
     cmd_t *o = cmd_of(c);
@@ -1042,13 +1083,13 @@ static void bind_buffers(const Cpu *c, uint32_t op) {   // (cmd, stage, first, n
     const NVNbufferRange *rg = arg_p(c, 4);
     st = nvn_stage_slot(st);
     for (int i = 0; i < n; i++) {
-        *REC(o, op, p_bind_buf) = (p_bind_buf){st, first + i, rg[i].address, rg[i].size};
+        record_buffer(o, op, st, first + i, rg[i].address, rg[i].size);
         hw_fix(o, 20);
     }
 }
 static void bind_buffer(const Cpu *c, uint32_t op) {    // (cmd, stage, index, NVNbufferAddress address, size_t size)
     cmd_t *o = cmd_of(c);
-    *REC(o, op, p_bind_buf) = (p_bind_buf){nvn_stage_slot((int)arg_x(c, 1)), (int)arg_x(c, 2), arg_x(c, 3), arg_x(c, 4)};
+    record_buffer(o, op, nvn_stage_slot((int)arg_x(c, 1)), (int)arg_x(c, 2), arg_x(c, 3), arg_x(c, 4));
     hw_fix(o, 20);
 }
 NVN_API(nvnCommandBufferBindUniformBuffer) { bind_buffer(c, OP_BIND_UBO); }
@@ -1126,29 +1167,33 @@ NVN_API(nvnCommandBufferSetStencilRef) {
 NVN_API(nvnCommandBufferSetPolygonOffsetClamp) {
     *REC(cmd_of(c), OP_POLY_OFFSET, p_poly_offset) = (p_poly_offset){arg_s(c, 0), arg_s(c, 1), arg_s(c, 2)};
 }
+static unsigned recorded_draw_role(uint64_t return_address) {
+    return scene_bloom_draw_role(return_address) | scene_dof_draw_role(return_address) | scene_output_draw_role(return_address);
+}
+
 // void nvnCommandBufferDrawArrays(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, int first, int count)
 NVN_API(nvnCommandBufferDrawArrays) {
-    *REC(cmd_of(c), OP_DRAW, p_draw) = (p_draw){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 1};
+    *REC(cmd_of(c), OP_DRAW, p_draw) = (p_draw){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 1, recorded_draw_role(c->x[30])};
 }
 // void nvnCommandBufferDrawArraysInstanced(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, int first, int count,
 // int base_instance, int instances): zero instances draw nothing
 NVN_API(nvnCommandBufferDrawArraysInstanced) {
     int inst = (int)arg_x(c, 5);
     if (inst <= 0) return;
-    *REC(cmd_of(c), OP_DRAW, p_draw) = (p_draw){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 4), inst};
+    *REC(cmd_of(c), OP_DRAW, p_draw) = (p_draw){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 4), inst, recorded_draw_role(c->x[30])};
 }
 // void nvnCommandBufferDrawElements(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, NVNindexType type, int count,
 // NVNbufferAddress indices)
 NVN_API(nvnCommandBufferDrawElements) {
     cmd_t *o = cmd_of(c);
-    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 0, 1, arg_x(c, 4)};
+    *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), 0, 0, 1, arg_x(c, 4), recorded_draw_role(c->x[30])};
     hw_fix(o, 48);
 }
 // void nvnCommandBufferDrawElementsBaseVertex(..., NVNbufferAddress indices, int base_vertex)
 NVN_API(nvnCommandBufferDrawElementsBaseVertex) {
     cmd_t *o = cmd_of(c);
     *REC(o, OP_DRAW_IDX, p_draw_idx) =
-        (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4)};
+        (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3), (int)arg_x(c, 5), 0, 1, arg_x(c, 4), recorded_draw_role(c->x[30])};
     hw_fix(o, 44);
 }
 // void nvnCommandBufferDrawElementsInstanced(..., NVNbufferAddress indices, int base_vertex, int base_instance,
@@ -1156,7 +1201,7 @@ NVN_API(nvnCommandBufferDrawElementsBaseVertex) {
 NVN_API(nvnCommandBufferDrawElementsInstanced) {
     cmd_t *o = cmd_of(c);
     *REC(o, OP_DRAW_IDX, p_draw_idx) = (p_draw_idx){(int)arg_x(c, 1), (int)arg_x(c, 2), (int)arg_x(c, 3),
-                                                    (int)arg_x(c, 5), (int)arg_x(c, 6), (int)arg_x(c, 7), arg_x(c, 4)};
+                                                    (int)arg_x(c, 5), (int)arg_x(c, 6), (int)arg_x(c, 7), arg_x(c, 4), recorded_draw_role(c->x[30])};
     hw_fix(o, 44);
 }
 // void nvnCommandBufferDrawElementsIndirect(NVNcommandBuffer *cmd, NVNdrawPrimitive prim, NVNindexType type,
@@ -1435,6 +1480,7 @@ const char *nvn_op_name(uint32_t op) {
 #ifdef GAME_NS2
         "PUSH_CONST", "DRAW_MESH", "DRAW_MESH_IND", "FENCE_SYNC", "COPY_IMAGE_STRIDE",
 #endif
+        "SCENE_PROJECTION",
     };
     _Static_assert(sizeof names / sizeof *names == OP_COUNT_, "one name per op");
     return op < OP_COUNT_ ? names[op] : "?";

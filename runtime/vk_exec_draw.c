@@ -15,6 +15,7 @@
 // 9365-9488, 9489-9921, 10013-10079 @ b75be8cf (MIT, Copyright (c) 2026 jhaizhou); the uniform-buffer spans, texture and
 // sampler descriptor lookups and the dispatch flow follow LAS Recomp runtime/nvn/vulkan/exec.c:1851-1908, 2300-2516
 // @ da35b83a (MIT, Copyright (c) 2026 Peiikai). The support buffer layout is Ryujinx's SupportBuffer.cs (MIT).
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -3688,7 +3689,10 @@ static int bind_sig(const VkExec *ex, const VkPipeInfo *info) {
     PUT((uintptr_t)ex->prog);
     PUT(ex->prog->serial);
     PUT((uint64_t)vk_texture_slots_gen() << 32 | vk_texture_epoch());
-    PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->nfbl);
+    _Static_assert((DRAW_ROLE_DOF_MASK | VK_BLOOM_ROLE_MASK) <= UINT16_MAX, "bind signature draw role fits 16 bits");
+    _Static_assert(sizeof ex->fbl_img / sizeof ex->fbl_img[0] <= UINT16_MAX, "bind signature feedback count fits 16 bits");
+    // Checked post draws can replace the image view and sampler.
+    PUT((uint64_t)vk_sampler_gen() << 32 | (uint32_t)ex->draw_role << 16 | (uint32_t)ex->nfbl);
     PUT(vk_mem_gen() + vk_usnap_gen());   // both only grow
     PUT(vk_texture_asof_limit());         // a chunk of another stretch may resolve the same slots otherwise
     for (int i = 0; i < ex->nfbl && i < 9; i++) PUT((uintptr_t)ex->fbl_img[i]);
@@ -3810,7 +3814,12 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
     if (info->n_bindings > MAX_BINDINGS) rt_fatal("vk: %u descriptor bindings exceed the replay's %d", info->n_bindings, MAX_BINDINGS);
     bind_stats(info);
     int gfx = info->bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS;
-    int skip = gfx ? bind_skip_on() : 0, same = 0, was_valid = B.res_valid;
+    const unsigned role = ex->draw_role;
+    const int bloom_taps = gfx && (role == VK_BLOOM_EXTRACT || role == VK_BLOOM_BLUR_X || role == VK_BLOOM_BLUR_Y);
+    VkExtent2D bloom_source = {0};
+    VkDescriptorBufferInfo *bloom_c3 = NULL;
+    if (bloom_taps) B.res_valid = 0;
+    int skip = gfx && !bloom_taps ? bind_skip_on() : 0, same = 0, was_valid = B.res_valid;
     if (skip) {
         same = bind_sig(ex, info);
         if (same && was_valid && skip == 1) {
@@ -3832,7 +3841,7 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
     int tlocked = 0;   // the texture lock, taken at the draw's first texture lookup and held to its last
     int sc = gfx && !mo_ovr_on ? slot_cache_on() : 0;   // "descriptors kept per bound slot"
     if (sc) slot_cache_stamp(ex);
-    int sc_tex = sc && !ex->nfbl && !vk_dlaa_swap_img;
+    int sc_tex = sc && !ex->nfbl && !vk_dlaa_swap_img && !ex->draw_role;
     td_lock = &tlocked;
     const int csb = CSB.on > 0 && !gfx;   // DEBUG-CSBIND
     uint64_t csb_t = csb ? plat_now_ns() : 0;
@@ -3867,6 +3876,7 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
         } else if (b->kind == GFX_RES_UBO) {
             for (uint32_t k = 0; k < cnt; k++) {
                 int slot = b->slot + (int)k;
+                if (bloom_taps && st == NVN_STAGE_VS && slot == 3) bloom_c3 = &o[k].buffer;
                 if (!sc || (unsigned)st >= 6 || slot < 3 || slot - 3 >= 18) {
                     o[k].buffer = ubo_info(ex, st, slot);
                     continue;
@@ -3961,6 +3971,23 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
                         continue;
                     }
                     tex_info(ex, r, h, img, r->separate, &o[k].image);   // takes the texture lock when it looks up
+                    if (!img && st == NVN_STAGE_FS && b->type != VK_DESCRIPTOR_TYPE_SAMPLER && ex->draw_role &&
+                        ((ex->draw_role & DRAW_ROLE_DOF) || vk_dlaa_prebloom_active())) {
+                        TD_LOCK();
+                        VkImageView reconstructed = vk_dlaa_prebloom_view(ex, h, bloom_taps && slot == 0 ? &bloom_source : NULL);
+                        if (reconstructed) {
+                            o[k].image.imageView = reconstructed, o[k].image.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                            // The shader asks for a blur level, not a material mip.
+                            if ((ex->draw_role & DRAW_ROLE_DOF) && vk_dlaa_is_dof_pyramid_view(reconstructed) &&
+                                b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && !(r->type & 0x400)) {
+                                VkSampler sampler = vk_sampler_without_upscaler_bias_locked((int)(h >> 20 & 0xfff));
+                                if (sampler) o[k].image.sampler = sampler;
+                            }
+                            if (vk_dlaa_pathlog())
+                                rt_log("PATHLOG bloom role %u FS slot %d handle %#llx uses reconstructed scene",
+                                       ex->draw_role, slot, (unsigned long long)h);
+                        }
+                    }
                     o[k].w[2] = (uint32_t)o[k].image.imageLayout;   // zero the tail padding
                     if (e) *e = (ScTex){SC.stamp, h, r->type, r->separate, o[k].image}, SC.misses++;
                 }
@@ -4000,6 +4027,20 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
     }
     td_lock = NULL;
     if (tlocked) vk_texture_unlock();
+    if (bloom_c3 && bloom_source.width && bloom_source.height) {
+        // The CPU-tagged vertex draws read only these offsets from c3.
+        float c3[8][4] = {0};
+        if (role == VK_BLOOM_EXTRACT) c3[4][2] = 1.0f / bloom_source.width, c3[4][3] = 1.0f / bloom_source.height;
+        else if (role == VK_BLOOM_BLUR_X) c3[7][0] = 1.0f / bloom_source.width;
+        else c3[7][1] = 1.0f / bloom_source.height;
+        bloom_c3->range = sizeof c3;
+        memcpy(scratch(ex, sizeof c3, &bloom_c3->buffer, &bloom_c3->offset), c3, sizeof c3);
+        RS.volatile_ = 1;
+        if (vk_dlaa_pathlog())
+            rt_log("PATHLOG bloom %s taps use %ux%u source",
+                   role == VK_BLOOM_EXTRACT ? "extract" : role == VK_BLOOM_BLUR_X ? "horizontal" : "vertical",
+                   bloom_source.width, bloom_source.height);
+    }
     if (csb) {   // DEBUG-CSBIND
         uint64_t now = plat_now_ns();
         csb_loop = now - csb_t, csb_t = now;
@@ -4529,13 +4570,24 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     // one-shot draws (volumes and LUTs generated once, later only sampled) would leave their target empty for the
     // session. A draw into per-frame targets is skipped until they are ready and comes back next frame.
     int oneshot = -1, skip = pipe_skip_mode();   // -1: not looked up
+    const int private_dof = (ex->draw_role & DRAW_ROLE_DOF) != 0;
     if (vs_wait || fs_wait) {
-        if (!(oneshot = !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
+        if (!(oneshot = private_dof || !vk_exec_targets_recent(ex, skip >= 1))) return perf_count(PERF_CNT_SHADER_SKIP), 0;   // skipped until ready
         perf_count(PERF_CNT_ONESHOT_WAIT);
         if (vs_wait) vs = shader_for(ex, NVN_STAGE_VS, &has_vs, NULL, 1);
         if (fs_wait) fs = shader_for(ex, NVN_STAGE_FS, &has_fs, NULL, 1);
     }
     if (!vs || (has_fs && !fs)) return vk_exec_oq_draw_lost(ex), 0;
+#ifdef GAME_OOT
+    const int dof_composite = ex->draw_role == (DRAW_ROLE_DOF | (3u << DRAW_ROLE_DOF_LEVEL_SHIFT));
+    int dof_interpolated = 0;
+    if (ex->draw_role == DRAW_ROLE_DOF) fs = gfx_shader_dof(fs, 0);
+    else if (dof_composite && cfg_bool("REKARINA_DOF_FOCUS_INTERPOLATION")) {
+        const GfxShader *variant = gfx_shader_dof(fs, 1);
+        dof_interpolated = variant != fs;
+        fs = variant;
+    }
+#endif
     if (skip_sh(vs) || skip_sh(fs)) return 0;   // DEBUG-SKIPSH
     {   // DEBUG-VALOG: REKARINA_VALOG=<vs hash>:<frame>: that frame's draws with that vertex shader, their attribute formats
         // and the raw bytes of vertex 0 for each attribute (CPU-visible vertex buffers only), at most 8 draws
@@ -4661,7 +4713,7 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     uint32_t wait_ms = 0;
     uint64_t t0 = 0;
-    if (oneshot > 0) {
+    if (private_dof || oneshot > 0) {
         wait_ms = ONESHOT_WAIT_MS;
     } else if (skip < 2 && count <= 6 && (uint64_t)sc.extent.width * sc.extent.height * 2 >= (uint64_t)ex->pass_w * ex->pass_h) {
         uint64_t f = __atomic_load_n(&gfx_counters.frames, __ATOMIC_RELAXED);
@@ -4690,8 +4742,8 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
             uint64_t spent = kern_now_ns() - t0;
             wait_left_ns = spent < wait_left_ns ? wait_left_ns - spent : 0;
         }
-        why = oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
-        if (pending && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
+        why = private_dof ? "pre-DOF" : oneshot > 0 ? "one-shot, shader" : wait_ms ? "full-screen" : NULL;
+        if (pending && !private_dof && oneshot < 0 && !vk_exec_targets_recent(ex, skip >= 1)) {
             perf_count(PERF_CNT_ONESHOT_WAIT);
             why = "one-shot";
             if (!w0) w0 = kern_now_ns();
@@ -4716,6 +4768,15 @@ static int prepare_draw(VkExec *ex, int prim, int32_t count, int restart) {
     }
     if (pending) return vk_exec_oq_draw_lost(ex), 0;   // a background worker is building it: the draw is skipped until it is ready
     if (!p || !info) return vk_exec_oq_draw_lost(ex), warn_once(W_PIPELINE, "a graphics pipeline could not be created: draws with it are skipped"), 0;
+#ifdef GAME_OOT
+    if (dof_composite) {
+        static int previous = -1;
+        if (previous != dof_interpolated) {
+            previous = dof_interpolated;
+            rt_log("dlaa: pre-DOF composite uses %s focus", dof_interpolated ? "interpolated" : "original");
+        }
+    }
+#endif
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     if (!B.st_valid || memcmp(&B.st, &s, sizeof s)) {
         uint64_t sec1 = sec_begin();
@@ -5734,9 +5795,9 @@ static void dt_stamp(VkExec *ex, int end) {
 }
 void vk_exec_drawtime_pass_end(VkExec *ex) { dt_stamp(ex, 1); }
 
-static void op_draw(VkExec *ex, const p_draw *d) {
+static int op_draw(VkExec *ex, const p_draw *d) {
     c0_binst = (uint32_t)d->base_instance;
-    if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, 0)) return;
+    if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, 0)) return 0;
     if (!vk_par_worker) vk_exec_frame.draws++;   // a diagnostic count: not written by every chunk's thread
     dt_stamp(ex, 0);   // DEBUG-DRAWTIME
     vk_probe_draw(ex, (uint32_t)d->count, (uint32_t)d->instances);   // DEBUG-PROBE
@@ -5771,6 +5832,7 @@ static void op_draw(VkExec *ex, const p_draw *d) {
         GPU_COND_END(ex);
     }
     ex->recorded++;
+    return 1;
 }
 
 // Primitive restart of an indexed draw. NVN restarts strips wherever an index equals the SetPrimitiveRestart value;
@@ -5916,12 +5978,12 @@ static void grass_log(VkExec *ex, const char *kind, int count, int inst, int fir
     rt_log("%s", line);
 }
 
-static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
+static int op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     c0_binst = (uint32_t)d->base_instance;
     static const uint32_t isize[3] = {1, 2, 4};
-    if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype);
+    if (d->itype < 0 || d->itype > 2) return warn_once(W_INDEX, "index type %d is unknown: draw skipped", d->itype), 0;
     int restart = restart_for(ex, d->prim, d->itype);
-    if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart)) return;
+    if (d->count <= 0 || !prepare_draw(ex, d->prim, d->count, restart)) return 0;
     if (!vk_par_worker) vk_exec_frame.draws++;   // a diagnostic count: not written by every chunk's thread
     dt_stamp(ex, 0);   // DEBUG-DRAWTIME
     dbg_draw(ex, d->count);   // DEBUG-DRAWDBG
@@ -5930,9 +5992,9 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     uint64_t bytes = (uint64_t)d->count * isize[d->itype];
     uint32_t first_index = 0;
     VkMemSpan sp;
-    if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf);
+    if (!vk_mem_resolve(d->ibuf, bytes, &sp)) return warn_once(W_INDEX, "index buffer %#llx is not backed: draws with it are skipped", (unsigned long long)d->ibuf), 0;
     if (d->itype == NVN_INDEX_TYPE_UNSIGNED_BYTE) {   // no uint8 index type here: widen (host-readable backing only)
-        if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped");
+        if (sp.alloc) return warn_once(W_INDEX, "byte indices in device-local memory: draw skipped"), 0;
         vk_mem_count(sp.cls, VK_MUSE_CPU_READ, bytes);
         vk_mem_count(VK_MCLS_SCRATCH, VK_MUSE_IB, 2 * bytes);
         uint16_t *ix = malloc(sizeof *ix * (size_t)d->count);
@@ -5944,7 +6006,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
         bind_index(ex, ix, sizeof *ix * (size_t)d->count, VK_INDEX_TYPE_UINT16);
         free(ix);
     } else if (sp.offset % isize[d->itype]) {
-        return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf);
+        return warn_once(W_INDEX, "index buffer %#llx is not aligned to its index size: draw skipped", (unsigned long long)d->ibuf), 0;
     } else {
         VK_MEM_USE(sp);
         VK_MEM_CENSUS(sp, bytes);
@@ -5974,6 +6036,7 @@ static void op_draw_idx(VkExec *ex, const p_draw_idx *d) {
     GPU_COND_END(ex);
     ex->recorded++;
     if (d->itype != NVN_INDEX_TYPE_UNSIGNED_BYTE) mvobj_draw(ex, d, sp.buffer, sp.offset);
+    return 1;
 }
 
 // DrawElementsIndirect: the arguments are read by the GPU from the pool buffer (they are often written by an earlier
@@ -7603,7 +7666,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
             rt_log("DISPLOG %llu %02x%02x%02x%02x%02x%02x%02x%02x %d %d %d lr %#llx", (unsigned long long)f, iid[0], iid[1], iid[2], iid[3], iid[4], iid[5], iid[6], iid[7], (int)d->x, (int)d->y, (int)d->z, (unsigned long long)d->caller);
         }
     }
-    if (vk_dlaa_dispatch(ex, cs)) return;   // the game's scaling dispatch: DLSS wrote its picture instead
+    if (vk_dlaa_dispatch(ex, cs, d->caller)) return;   // the game's scaling dispatch: DLSS wrote its picture instead
     vk_exec_dispatch_barrier(ex);   // ends the pass; earlier writes are visible to the shader
     bind_pipeline(ex, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     c0_dim[0] = (uint32_t)d->x, c0_dim[1] = (uint32_t)d->y, c0_dim[2] = (uint32_t)d->z;
@@ -7647,6 +7710,7 @@ static void op_dispatch(VkExec *ex, const p_dispatch *d) {
     GPU_COND_END(ex);
     vk_pass_mark_end(ex->cb, m);
     ex->dispatch_end_at = ++ex->recorded;
+    vk_dlaa_dispatch_recorded(ex);
     pk_record(ex, 0, d->caller);   // DEBUG-PEEK
     if (vk_dump_armed) vk_dump_dispatch(ex, cs, p, info, d);
     vk_probe_dispatch(ex, cs, info);   // DEBUG-PROBE
@@ -8095,6 +8159,116 @@ void vk_exec_draw_marks_report(uint32_t reached, uint32_t finished) {
     dc_write_shaders(list, nl);
 }
 
+static void bloom_draw(VkExec *execution, uint32_t operation, const void *payload, unsigned stage) {
+    const int dof = (stage & DRAW_ROLE_DOF) != 0;
+    const unsigned tagged_role = stage & VK_BLOOM_ROLE_MASK;
+    unsigned role = dof ? DRAW_ROLE_DOF :
+        (tagged_role == VK_BLOOM_BLUR_X || tagged_role == VK_BLOOM_BLUR_Y) ? VK_BLOOM_PYRAMID : tagged_role;
+    unsigned level = stage >> (dof ? DRAW_ROLE_DOF_LEVEL_SHIFT : VK_BLOOM_LEVEL_SHIFT);
+    int rendering_enabled = !execution->render_disabled;
+#ifdef GAME_NS2
+    rendering_enabled &= !execution->gpu_cond;
+#endif
+    if (role == VK_BLOOM_EXTRACT && rendering_enabled) {
+        // Match the scene image and subresource, not the numerical sampler slot.
+        for (unsigned slot = 0; slot < 128 && !vk_dlaa_prebloom_active(); slot++)
+            if (execution->tex[NVN_STAGE_FS][slot]) vk_dlaa_prebloom(execution, execution->tex[NVN_STAGE_FS][slot], role);
+    }
+    const tex_t *depth = execution->rt.depth;
+    VkExecTarget guest_targets[8];
+    const int had_guest_scissor = execution->has_scissor;
+    float guest_viewport[6];
+    memcpy(guest_viewport, execution->vp[0], sizeof guest_viewport);
+    p_scissor guest_scissor = execution->scissor;
+    unsigned guest_width = 0, guest_height = 0;
+    int private_route = 0;
+    int omit_depth = 0;
+    const int dof_composite = dof && level == 3;
+    const int dof_ready = dof && rendering_enabled && execution->rt.n > 0 &&
+        (dof_composite || !depth || (!execution->pipe.ds.dt && !execution->pipe.ds.dw && !execution->pipe.ds.st)) &&
+        vk_dlaa_dof_begin(execution, level);
+    if (rendering_enabled && execution->rt.n > 0 &&
+        (dof_composite || !depth || (!execution->pipe.ds.dt && !execution->pipe.ds.dw && !execution->pipe.ds.st)) &&
+        (dof ? dof_ready : vk_dlaa_prebloom_active())) {
+        vk_exec_pass_end(execution);
+        if (depth && !dof_composite) {
+            omit_depth = 1;
+            execution->rt.depth = NULL;
+            execution->rt_resolved = 0;
+        }
+        cb_res(execution);
+        vk_exec_resolve_targets(execution);
+        memcpy(guest_targets, execution->color, sizeof guest_targets);
+        guest_width = execution->pass_w;
+        guest_height = execution->pass_h;
+        if (dof_composite) {
+            private_route = vk_dlaa_dof_composite(execution, &guest_targets[0]);
+        } else if (role == VK_BLOOM_TONEMAP) {
+            if (execution->pass_ncolor == 1)
+                private_route = vk_dlaa_prebloom_tonemap(execution, &execution->color[0]);
+        } else {
+            private_route = vk_dlaa_bloom_targets(execution, role, level, guest_targets);
+        }
+        if (private_route) {
+            unsigned attachment = 0;
+            while (!execution->color[attachment].private_attachment_view) ++attachment;
+            execution->pass_w = execution->color[attachment].width;
+            execution->pass_h = execution->color[attachment].height;
+            execution->pass_scale = 1;
+            const double scale_x = (double)execution->pass_w / guest_width;
+            const double scale_y = (double)execution->pass_h / guest_height;
+            // Keep the normalized rectangle, including inset auxiliary draws, while changing its pixel extent.
+            execution->vp[0][0] *= (float)scale_x;
+            execution->vp[0][1] *= (float)scale_y;
+            execution->vp[0][2] *= (float)scale_x;
+            execution->vp[0][3] *= (float)scale_y;
+            if (had_guest_scissor) {
+                int64_t right = (int64_t)guest_scissor.x + guest_scissor.w;
+                int64_t bottom = (int64_t)guest_scissor.y + guest_scissor.h;
+                if (right > guest_width) right = guest_width;
+                if (bottom > guest_height) bottom = guest_height;
+                execution->scissor.x = (int32_t)floor(fmax(0, guest_scissor.x) * scale_x);
+                execution->scissor.y = (int32_t)floor(fmax(0, guest_scissor.y) * scale_y);
+                execution->scissor.w = guest_scissor.w <= 0 ? 0 : (int32_t)ceil(right * scale_x) - execution->scissor.x;
+                execution->scissor.h = guest_scissor.h <= 0 ? 0 : (int32_t)ceil(bottom * scale_y) - execution->scissor.y;
+            }
+            execution->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
+            vk_exec_draw_new_cb();
+        } else if (omit_depth) {
+            execution->rt.depth = depth;
+            execution->rt_resolved = 0;
+        }
+    }
+    if (private_route && role == VK_BLOOM_PYRAMID && vk_dlaa_pathlog())
+        rt_log("PATHLOG bloom pyramid guest level %u -> %ux%u (private)", level, execution->pass_w, execution->pass_h);
+    if (!dof && role != VK_BLOOM_PYRAMID && rendering_enabled && execution->rt.n > 0 && execution->rt.color[0] && vk_dlaa_pathlog()) {
+        const char *stage_name = role == VK_BLOOM_EXTRACT ? "extract" : role == VK_BLOOM_AUXILIARY ? "aux" : "tonemap";
+        unsigned width = execution->rt.color[0]->d.width, height = execution->rt.color[0]->d.height;
+        rt_log("PATHLOG bloom %s guest %ux%u -> %ux%u (%s)", stage_name, width, height,
+               private_route ? execution->pass_w : width, private_route ? execution->pass_h : height,
+               private_route ? "private" : "guest");
+    }
+    execution->draw_role = private_route ? (dof ? stage : tagged_role) : 0;
+    int drew = operation == OP_DRAW ? op_draw(execution, payload) : op_draw_idx(execution, payload);
+    execution->draw_role = 0;
+    if (role == VK_BLOOM_EXTRACT)
+        vk_dlaa_scene_bloom(execution, private_route && drew);
+    if (private_route) {
+        vk_exec_pass_end(execution);
+        if (dof) vk_dlaa_dof_finish(execution, guest_targets, level, drew);
+        else if (role != VK_BLOOM_TONEMAP) vk_dlaa_bloom_finish(execution, guest_targets, drew);
+        else if (drew) vk_dlaa_prebloom_finish_tonemap(execution, &guest_targets[0]);
+        memcpy(execution->vp[0], guest_viewport, sizeof guest_viewport);
+        execution->scissor = guest_scissor;
+        execution->rt.depth = depth;
+        execution->rt_resolved = 0;
+        execution->dirty |= VK_EXEC_DIRTY_VIEWPORT | VK_EXEC_DIRTY_SCISSOR;
+        vk_exec_draw_new_cb();
+    } else if (dof_ready || dof_composite) {
+        vk_dlaa_dof_finish(execution, NULL, level, 0);
+    }
+}
+
 void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
     if (__builtin_expect(dc_on < 0, 0)) draw_marks_on();
     if (dc_on && ex->cb && (op == OP_DRAW || op == OP_DRAW_IDX || op == OP_DRAW_IDX_IND
@@ -8230,8 +8404,22 @@ void vk_exec_op_draw(VkExec *ex, uint32_t op, const void *payload) {
         break;
     }
     case OP_UPDATE_UB: op_update_ub(ex, payload); break;
-    case OP_DRAW: op_draw(ex, payload); break;
-    case OP_DRAW_IDX: op_draw_idx(ex, payload); break;
+    case OP_DRAW: case OP_DRAW_IDX: {
+        unsigned recorded_role = op == OP_DRAW ? ((const p_draw *)payload)->draw_role : ((const p_draw_idx *)payload)->draw_role;
+        ex->scene_output_role = recorded_role & (DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP);
+        unsigned bloom_role = recorded_role & ~(DRAW_ROLE_SCENE_OUTPUT | DRAW_ROLE_SCENE_TONEMAP | DRAW_ROLE_DOF_MASK);
+#ifdef GAME_OOT
+        if (!bloom_role && ex->scene_output_role == DRAW_ROLE_SCENE_TONEMAP &&
+            (ex->prebloom_tonemap || vk_dlaa_prebloom_active()))
+            bloom_role = VK_BLOOM_TONEMAP;
+#endif
+        if (recorded_role & DRAW_ROLE_DOF) bloom_draw(ex, op, payload, recorded_role & DRAW_ROLE_DOF_MASK);
+        else if (bloom_role) bloom_draw(ex, op, payload, bloom_role);
+        else if (op == OP_DRAW) op_draw(ex, payload);
+        else op_draw_idx(ex, payload);
+        ex->scene_output_role = 0;
+        break;
+    }
     case OP_DISPATCH: op_dispatch(ex, payload); break;
     case OP_DRAW_IDX_IND: op_draw_idx_ind(ex, payload); break;
     case OP_DISPATCH_IND: op_dispatch_ind(ex, payload); break;
