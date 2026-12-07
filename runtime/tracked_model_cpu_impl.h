@@ -218,10 +218,11 @@ static void model_buffers_hook(Cpu *c) {
     if (c->x[0]) model_refresh(wrapper);
 }
 
-// Slots 0xb90..0xbb0: 0xd60..0xd80 (where arnaudcouturier/rekarina put them) are v2.0.10 hooks here.
+// Slots 0xb50..0xb70: 0xd60..0xd80 (where arnaudcouturier/rekarina put them) are v2.0.10 hooks here, and
+// 0xb80..0xbb0 are wide_ui's (feat/arnaud-ui-sliders-hud).
 __attribute__((constructor)) static void model_hooks_register(void) {
-    rt_register_host(RT_PATCH_PAGE + 0xb90, model_destroy_hook);
-    rt_register_host(RT_PATCH_PAGE + 0xba0, model_construct_hook);
-    rt_register_host(RT_PATCH_PAGE + 0xbb0, model_buffers_hook);
+    rt_register_host(RT_PATCH_PAGE + 0xb50, model_destroy_hook);
+    rt_register_host(RT_PATCH_PAGE + 0xb60, model_construct_hook);
+    rt_register_host(RT_PATCH_PAGE + 0xb70, model_buffers_hook);
 }
 #endif

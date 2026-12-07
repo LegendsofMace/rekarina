@@ -13,7 +13,7 @@ translations, same shader cache keys.
 
 | Piece | Where | Off |
 | --- | --- | --- |
-| Tracked model hooks (`set tracked_models REKARINA_SKIN_MOTION 0`), page slots 0xb90/0xba0/0xbb0 | `recomp/patches-oot-v111.txt`, `runtime/tracked_model_cpu_impl.h` | the game runs its original `bl` instructions |
+| Tracked model hooks (`set tracked_models REKARINA_SKIN_MOTION 0`), page slots 0xb50/0xb60/0xb70 | `recomp/patches-oot-v111.txt`, `runtime/tracked_model_cpu_impl.h` | the game runs its original `bl` instructions |
 | `OP_MODEL_SCOPE` records around a model's CallCommands | `runtime/nvn_api_cmd.c`, `runtime/vk_exec.c` | never recorded |
 | Matrix palette reflection of vertex shaders | `runtime/gfx_shader.c reflect_palette` | not run |
 | `"mvprev_ampere": true` in translator jobs, `TKMV\1` key tag | `runtime/gfx_shader.c`, `tools/xlate/Program.cs`, patch 0049 | not sent / not added |
