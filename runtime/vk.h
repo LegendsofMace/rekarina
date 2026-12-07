@@ -37,6 +37,7 @@ typedef struct VkCtx {
         has_robustness2, has_sparse_buffer, has_buffer_device_address, has_fragment_shader_interlock, has_buffer_marker,
         has_nv_checkpoints,                 // VK_NV_device_diagnostic_checkpoints (REKARINA_PASS_CRUMBS=1, vk_crumbs.c)
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
+        has_fragment_stores,                // fragmentStoresAndAtomics (32x18 HDR eye-adaptation meter)
         has_calibrated,                     // VK_KHR/EXT_calibrated_timestamps (GPU idle split in the perf line)
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
         has_map_placed,                     // VK_EXT_map_memory_placed with memoryMapPlaced and memoryUnmapReserve (Linux: driver-backed guest memory)
@@ -232,6 +233,9 @@ void vk_color_not_drawn_hdr(void);
 // like vk_color_record, src's crop as PQ code values (RGBA16F, crop {0, 0, w, h}). vk_hdr_ui_target / vk_hdr_ui_compose:
 // the in-game menu's RGBA8 target, then blended onto the swapchain image. vk_hdr_to_srgb8: 10-bit PQ pixels to sRGB bytes.
 int vk_hdr_wanted(void);
+int vk_hdr_psychov(void);
+int vk_hdr_sdr_psychov(void);
+int vk_hdr_adaptation_supported(void);
 void vk_hdr_off(void);   // probes that read back 8-bit swapchain pixels: SDR whatever the setting
 int vk_hdr_surface_format(const VkSurfaceFormatKHR *f, uint32_t n, VkSurfaceFormatKHR *out);
 void vk_hdr_metadata(VkSwapchainKHR sc, int new_sc);
@@ -242,9 +246,15 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
 VkImageView vk_hdr_ui_target(VkCommandBuffer cb, uint32_t w, uint32_t h);
 void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, uint32_t w, uint32_t h);
 void vk_hdr_to_srgb8(const uint8_t *in, uint8_t *out, size_t px, int a2r);
+void vk_hdr_images_release(void);   // swapchain moved to SDR: drop transient HDR images
 void vk_hdr_release(void);   // before the device goes away
-// The support buffer's HDR parameters (vk_exec_draw.c support_fill, read by shaders/hdr_tonemap.frag).
-void vk_hdr_support(float out[4]);
+// The support buffer's HDR parameters: VK_HDR_PARAMS vec4 starting at byte VK_HDR_PARAMS_AT (vk_exec_draw.c support_fill).
+#define VK_HDR_PARAMS_AT 1440u
+#define VK_HDR_PARAMS 6u
+void vk_hdr_support(float out[4 * VK_HDR_PARAMS]);
+struct VkExec;
+VkDescriptorBufferInfo vk_hdr_meter_bind(struct VkExec *ex);
+void vk_hdr_meter_end_pass(struct VkExec *ex);
 // vk_contact.c: screen-space contact shadows on the game's composed scene colour (REKARINA_CONTACT_SHADOWS)
 int vk_contact_strength(void);   // percent, 0 = off
 void vk_contact_release(void);   // before the device goes away

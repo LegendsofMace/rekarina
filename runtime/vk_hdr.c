@@ -52,6 +52,52 @@
 
 // ---- settings
 
+#ifdef GAME_OOT
+static int g_disabled;
+
+int vk_hdr_wanted(void) {
+    static _Thread_local unsigned seen = ~0u;
+    static _Thread_local int wanted;
+    if (g_disabled) return 0;
+    unsigned v = cfg_version();
+    if (seen != v) {
+        wanted = cfg_bool("REKARINA_HDR");
+        seen = v;
+    }
+    return wanted;
+}
+
+int vk_hdr_psychov(void) {
+    static _Thread_local unsigned seen = ~0u;
+    static _Thread_local int pv;
+    unsigned v = cfg_version();
+    if (seen != v) {
+        const char *tm = cfg_value("REKARINA_HDR_TONEMAP");
+        pv = !strcmp(tm, "psychov") || !strcmp(tm, "psychov35");
+        seen = v;
+    }
+    return pv;
+}
+
+int vk_hdr_sdr_psychov(void) {
+    static _Thread_local unsigned seen = ~0u;
+    static _Thread_local int pv;
+    unsigned v = cfg_version();
+    if (seen != v) {
+        const char *tm = cfg_value("REKARINA_SDR_TONEMAP");
+        pv = !strcmp(tm, "psychov") || !strcmp(tm, "psychov35");
+        seen = v;
+    }
+    return pv;
+}
+
+int vk_hdr_adaptation_supported(void) {
+    const VkCtx *ctx = vk_ctx();
+    return ctx && ctx->has_fragment_stores;
+}
+
+void vk_hdr_off(void) { g_disabled = 1; }
+#else
 static int g_wanted = -1;
 
 int vk_hdr_wanted(void) {
@@ -59,69 +105,134 @@ int vk_hdr_wanted(void) {
     return g_wanted;
 }
 
+int vk_hdr_psychov(void) { return 0; }
+int vk_hdr_sdr_psychov(void) { return 0; }
+int vk_hdr_adaptation_supported(void) { return 0; }
 void vk_hdr_off(void) { g_wanted = 0; }
+#endif
 
-// The game's own HDR (OoT). The game asks once whether the display is HDR (ns2_host.c vi_hdr_status). Told HDR10, it
-// takes its HDR permutations: the scene mapping keeps highlights above its white up to the peak it was told, the
-// picture is composed in a float target, and its last draw PQ-encodes that into a 10-bit window texture. Told SDR, its
-// curve clamps the scene to 0..1 and nothing later can bring highlights back. So with REKARINA_HDR=1 and an HDR10
-// surface (the window is made before the game asks) the game is told HDR10; vk_hdr_draw / vk_hdr_present_source then
-// take its float picture as they do for the TotK tonemap. REKARINA_HDR_GAME_TEST=1 (DEBUG) tells it HDR10 on any
-// display, for frame dumps; without REKARINA_HDR=1 its shaders then stay the game's.
-static volatile int32_t g_game = -1;
+// The game's own HDR (OoT). Live on OoT: ns2_host.c pushes OE_MSG_OPERATION_MODE_CHANGED when HDR or the signed
+// compositor patch changes so the game re-queries vi_hdr_status and switches between SDR and HDR10 without restarting.
+static volatile int32_t g_game_logged = -1;
+
+static int hdr_game_test(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *t = cfg_env("REKARINA_HDR_GAME_TEST");
+        on = t && *t && strcmp(t, "0") != 0;
+    }
+    return on;
+}
 
 int vk_hdr_game(void) {
-    int32_t g = plat_cas32(&g_game, -1, -1);
-    if (g >= 0) return g;
-    const char *t = cfg_env("REKARINA_HDR_GAME_TEST");
-    // Before the surface exists (a start without a preparation step makes the window at the first frame, after the
-    // game asked), Windows' own HDR switch for the display answers: with it off the swapchain will be SDR, and a game
-    // told HDR10 would draw its PQ-encoded picture into a window shown as SDR. Unknown on both: HDR10, as asked.
-    int test = t && *t && strcmp(t, "0"), surf = gfx_surface_hdr10(), disp = surf < 0 ? gfx_display_hdr() : -1;
+    int test = hdr_game_test(), surf = gfx_surface_hdr10(), disp = surf < 0 ? gfx_display_hdr() : -1;
     int on = test || (vk_hdr_wanted() && surf != 0 && disp != 0);
-    if (plat_cas32(&g_game, on, -1) == -1)
+    if (plat_xchg32(&g_game_logged, on) != on)
         rt_log("hdr: the game is told the display is %s (hdr %d, surface HDR10 %d, Windows HDR %d, test %d; peak %d, "
                "white %d nits)", on ? "HDR10" : "SDR", vk_hdr_wanted(), surf, disp, test, vk_hdr_game_nits(0),
                vk_hdr_game_nits(1));
-    return plat_cas32(&g_game, -1, -1);
+    return on;
 }
 
 int vk_hdr_game_nits(int white) {
     double v = cfg_double(white ? "REKARINA_HDR_GAME_NITS" : "REKARINA_HDR_PEAK_NITS");
-    return v < 80 ? 80 : v > 10000 ? 10000 : (int)v;
+    double lo = white ? 48.0 : 80.0, hi = white ? 500.0 : 10000.0;
+    return v < lo ? (int)lo : v > hi ? (int)hi : (int)(v + 0.5);
 }
 
-// The three nits, read again when the settings change. The replay (every draw's support buffer) and the present
-// thread read them: an update fills the snapshot not in use and then publishes it.
-typedef struct { float peak, game, ui, hue, tonemap; } Nits;   // tonemap: 0 the game's, 1 PsychoV (REKARINA_HDR_TONEMAP)
-static struct { unsigned seen; int cur; Nits snap[2]; PlatMutex lock; } N = {.seen = ~0u, .lock = PLAT_MUTEX_INIT};
+static float clampf(float v, float lo, float hi) { return fminf(fmaxf(v, lo), hi); }
+
+static float eotf_code(const char *setting) {
+    return !strcmp(setting, "off") || !strcmp(setting, "0") ? 0.0f : !strcmp(setting, "2.4") ? 2.0f : 1.0f;
+}
+
+// HDR/SDR scene parameters (VK_HDR_PARAMS vec4 starting at byte VK_HDR_PARAMS_AT), refreshed on cfg_version().
+typedef struct {
+    float peak, game, ui;
+    float gamma;
+#ifdef GAME_OOT
+    float adaptation_target, adaptation_min, adaptation_max;
+#endif
+    float tm[4 * VK_HDR_PARAMS];
+} Nits;
+
+static void nits_read(Nits *n) {
+    memset(n, 0, sizeof *n);
+    n->peak = clampf((float)cfg_double("REKARINA_HDR_PEAK_NITS"), 80.0f, 10000.0f);
+    n->game = clampf((float)cfg_double("REKARINA_HDR_GAME_NITS"), 48.0f, 500.0f);
+    n->ui = clampf((float)cfg_double("REKARINA_HDR_UI_NITS"), 48.0f, 500.0f);
+#ifdef GAME_OOT
+    n->gamma = eotf_code(cfg_value("REKARINA_HDR_GAMMA"));
+    float mapper = vk_hdr_psychov() ? 9.0f : 0.0f;
+    float *t = n->tm;
+    t[0] = n->peak, t[1] = n->game, t[2] = n->ui, t[3] = mapper;
+    t[4] = clampf((float)cfg_double("REKARINA_HDR_EXPOSURE"), 0.0f, 800.0f) / 100.0f;
+    t[5] = clampf((float)cfg_double("REKARINA_HDR_HIGHLIGHTS"), 0.0f, 100.0f) / 50.0f;
+    t[6] = clampf((float)cfg_double("REKARINA_HDR_SHADOWS"), 0.0f, 100.0f) / 50.0f;
+    t[7] = clampf((float)cfg_double("REKARINA_HDR_CONTRAST"), 0.0f, 100.0f) / 50.0f;
+    t[8] = clampf((float)cfg_double("REKARINA_HDR_SATURATION"), 0.0f, 100.0f) / 50.0f;
+    t[14] = n->gamma;
+    t[15] = clampf((float)cfg_double("REKARINA_HDR_TONE_SLOPE"), 0.0f, 100.0f) / 50.0f;
+    t[16] = clampf((float)cfg_double("REKARINA_HDR_HUE"), 0.0f, 100.0f) / 100.0f;
+    const char *midgray = cfg_value("REKARINA_HDR_MIDGRAY");
+    int adapt_ok = vk_hdr_adaptation_supported();
+    t[17] = !strcmp(midgray, "render") ? 0.0f : (adapt_ok && !strcmp(midgray, "adaptation")) ? 2.0f : 1.0f;
+    t[18] = cfg_bool("REKARINA_HDR_MATCH_SLOPE") ? 1.0f : 0.0f;
+    t[19] = 0.0f;   // UI EOTF (wired in 30b)
+    t[20] = clampf((float)cfg_double("REKARINA_HDR_BLOOM"), 0.0f, 100.0f) / 50.0f;
+    t[21] = clampf((float)cfg_double("REKARINA_HDR_LOCAL_EXPOSURE"), 0.0f, 100.0f) / 50.0f;
+    n->adaptation_target = clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_TARGET"), 1.0f, 100.0f) / 100.0f;
+    n->adaptation_min = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MIN_STOPS"), -16.0f, 0.0f));
+    n->adaptation_max = exp2f(clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_MAX_STOPS"), 0.0f, 8.0f));
+#else
+    n->tm[0] = n->game / n->ui;
+    n->tm[1] = n->peak > n->game ? n->peak / n->game : 1.0f;
+    n->tm[2] = clampf((float)cfg_double("REKARINA_HDR_HUE"), 0.0f, 100.0f) / 100.0f;
+    n->tm[3] = 0.0f;
+#endif
+}
 
 static Nits nits(void) {
+    static _Thread_local unsigned seen = ~0u;
+    static _Thread_local Nits current;
     unsigned v = cfg_version();
-    if (__atomic_load_n(&N.seen, __ATOMIC_ACQUIRE) != v) {
-        plat_mutex_lock(&N.lock);
-        if (N.seen != v) {
-            Nits *n = &N.snap[!N.cur];
-            n->peak = fmaxf((float)cfg_double("REKARINA_HDR_PEAK_NITS"), 80.0f);
-            n->game = fmaxf((float)cfg_double("REKARINA_HDR_GAME_NITS"), 80.0f);
-            n->ui = fmaxf((float)cfg_double("REKARINA_HDR_UI_NITS"), 80.0f);
-            n->hue = fminf(fmaxf((float)cfg_double("REKARINA_HDR_HUE"), 0.0f), 100.0f) / 100.0f;
-            n->tonemap = !strcmp(cfg_value("REKARINA_HDR_TONEMAP"), "psychov") ? 1.0f : 0.0f;
-            __atomic_store_n(&N.cur, !N.cur, __ATOMIC_RELEASE);
-            __atomic_store_n(&N.seen, v, __ATOMIC_RELEASE);
-        }
-        plat_mutex_unlock(&N.lock);
+    if (seen != v) {
+        nits_read(&current);
+        seen = v;
     }
-    return N.snap[__atomic_load_n(&N.cur, __ATOMIC_ACQUIRE)];
+    return current;
 }
 
-void vk_hdr_support(float out[4]) {
+static volatile int32_t g_compositor_signed = -1;
+
+void vk_hdr_support(float out[4 * VK_HDR_PARAMS]) {
     Nits n = nits();
-    out[0] = n.game / n.ui;                              // the picture's white against the HUD's
-    out[1] = n.peak > n.game ? n.peak / n.game : 1.0f;   // the peak against the picture's white
-    out[2] = n.hue;                                      // hue correction of highlights (hdr_tonemap.frag, hdr_scene.frag)
-    out[3] = n.tonemap;                                  // the tone mapper (hdr_scene.frag)
+    memcpy(out, n.tm, sizeof n.tm);
+#ifdef GAME_OOT
+    if (!vk_hdr_active()) {
+        out[0] = out[1] = out[2] = 203.0f;
+        out[3] = vk_hdr_sdr_psychov() ? 8.0f : -1.0f;
+        out[14] = 0.0f;   // no HDR render EOTF in SDR
+        out[19] = 0.0f;
+        out[22] = 0.0f;   // BT.709 in SDR
+    } else {
+        int comp_signed = plat_cas32(&g_compositor_signed, -1, -1);
+        if (comp_signed < 0) {
+            static int comp_set = -2;
+            if (comp_set == -2) comp_set = rt_patch_set("hdr_compositor");
+            comp_signed = comp_set >= 0 && rt_patch_enabled(comp_set);
+        }
+        out[22] = (out[3] == 9.0f && comp_signed) ? 1.0f : 0.0f;   // wide Rec. 2020 gamut only on signed RGBA16F
+    }
+#endif
 }
+
+#ifdef GAME_OOT
+#include "vk_hdr_adaptation.inc"
+#else
+VkDescriptorBufferInfo vk_hdr_meter_bind(VkExec *ex) { (void)ex; return (VkDescriptorBufferInfo){0}; }
+void vk_hdr_meter_end_pass(VkExec *ex) { (void)ex; }
+#endif
 
 // ---- 1. the tonemap shader
 
@@ -216,12 +327,13 @@ static uint32_t consts_found(const uint32_t *w, uint64_t n, const float *want, i
 
 // The game's shader *spirv (malloc'd, *words long) becomes ours, which declares binding k in set 0 for the game's
 // variable names[k] (k < nn <= 16): each gets the game's binding and set, so the replay binds the game's resources as it
-// would for the original, whose reflection (.res.json) still describes the shader. 0 (and *spirv untouched) when a name
-// is missing or undecorated.
-static int swap_in(uint32_t **spirv, uint64_t *words, const char *const *names, int nn, const uint32_t *spv, size_t bytes) {
+// would for the original, whose reflection (.res.json) still describes the shader. When meter_binding is non-NULL, our
+// extra binding nn (hdr_meter SSBO) is assigned max_binding + 1 in set[0] and reported in *meter_binding.
+static int swap_in(uint32_t **spirv, uint64_t *words, const char *const *names, int nn, const uint32_t *spv, size_t bytes,
+                   int *meter_binding) {
     const uint32_t *w = *spirv;
     uint64_t n = *words;
-    uint32_t ids[16] = {0}, bind[16], set[16];
+    uint32_t ids[16] = {0}, bind[16], set[16], max_bind = 0;
     int has_bind[16] = {0};
     for (uint64_t i = 5; i < n;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
@@ -234,15 +346,17 @@ static int swap_in(uint32_t **spirv, uint64_t *words, const char *const *names, 
     }
     for (int k = 0; k < nn; k++)
         if (!ids[k]) return 0;
-    for (uint64_t i = 5; i < n;) {   // the bindings and sets of those variables
+    for (uint64_t i = 5; i < n;) {   // the bindings and sets of those variables (and highest binding in the shader)
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
         const uint32_t *a = w + i + 1;
-        if (op == SPV_OP_DECORATE && len == 4)
+        if (op == SPV_OP_DECORATE && len == 4) {
+            if (a[1] == SPV_DEC_BINDING && a[2] > max_bind) max_bind = a[2];
             for (int k = 0; k < nn; k++)
                 if (a[0] == ids[k]) {
                     if (a[1] == SPV_DEC_BINDING) bind[k] = a[2], has_bind[k] |= 1;
                     else if (a[1] == SPV_DEC_SET) set[k] = a[2], has_bind[k] |= 2;
                 }
+        }
         i += len;
     }
     for (int k = 0; k < nn; k++)
@@ -256,25 +370,35 @@ static int swap_in(uint32_t **spirv, uint64_t *words, const char *const *names, 
         free(out);
         return 0;
     }
+    uint32_t meter_bind = max_bind + 1;
     for (uint64_t i = 5; i < m;) {
         uint32_t op = out[i] & 0xffff, len = out[i] >> 16;
         uint32_t *a = out + i + 1;
-        if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_BINDING && a[2] < (uint32_t)nn) {
-            if (a[0] < bound) ours[a[0]] = a[2] + 1;
-            a[2] = bind[a[2]];
+        if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_BINDING) {
+            if (a[2] < (uint32_t)nn) {
+                if (a[0] < bound) ours[a[0]] = a[2] + 1;
+                a[2] = bind[a[2]];
+            } else if (meter_binding && a[2] == (uint32_t)nn) {
+                if (a[0] < bound) ours[a[0]] = (uint32_t)nn + 1;
+                a[2] = meter_bind;
+            }
         }
         i += len;
     }
     for (uint64_t i = 5; i < m;) {
         uint32_t op = out[i] & 0xffff, len = out[i] >> 16;
         uint32_t *a = out + i + 1;
-        if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_SET && a[0] < bound && ours[a[0]]) a[2] = set[ours[a[0]] - 1];
+        if (op == SPV_OP_DECORATE && len == 4 && a[1] == SPV_DEC_SET && a[0] < bound && ours[a[0]]) {
+            uint32_t idx = ours[a[0]] - 1;
+            a[2] = idx < (uint32_t)nn ? set[idx] : set[0];
+        }
         i += len;
     }
     free(ours);
     free(*spirv);
     *spirv = out;
     *words = m;
+    if (meter_binding) *meter_binding = (int)meter_bind;
     return 1;
 }
 
@@ -300,17 +424,6 @@ static const char *const SC_NAMES_HDRLE[6] = {"support_buffer", "fp_c3", "fp_c4"
 static const float sc_aces[5] = {2.51f, 2.43f, 0.59f, 0.14f, 10000.0f};
 static const float sc_hdr[2] = {0.5866f, 0.1144f};
 static const float sc_le[2] = {0.7152f, 0.0722f};
-
-// REKARINA_SDR_TONEMAP=psychov (a test, read at start): the SDR permutation runs as ours too, with PsychoV fitted to the
-// SDR range (RenoDX's addon does this when PsychoV is chosen); otherwise SDR keeps the game's shader untouched.
-static int sdr_psychov(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = cfg_get("REKARINA_SDR_TONEMAP");
-        on = e && !strcmp(e, "psychov");
-    }
-    return on;
-}
 
 // The translator's resource names in a shader (support_buffer, fp_c<n>, fp_t_...): space-separated into out for the
 // log (NULL: not written); returns how many there are.
@@ -342,14 +455,16 @@ static int has_name(const uint32_t *w, uint64_t n, const char *name) {   // an O
 }
 
 // 1: swapped, 0: not one of them, -1: one of them that stays the game's
-static int scene_swap(uint32_t **spirv, uint64_t *words) {
+// Swaps all 5 OoT SDR and HDR scene permutations at load time so SDR <-> HDR, tonemapper, grading, bloom,
+// local exposure, and eye adaptation all switch live without restarting.
+static int scene_swap(uint32_t **spirv, uint64_t *words, int *meter_binding) {
+    if (g_disabled) return 0;
     if (consts_found(*spirv, *words, sc_aces, 5) != 31) return 0;
     int hdr = consts_found(*spirv, *words, sc_hdr, 2) == 3, le = consts_found(*spirv, *words, sc_le, 2) == 3;
     int spot = !le && has_name(*spirv, *words, "fp_c4") && has_name(*spirv, *words, "fp_t_tcb_C");
     const char *what;
     int ok;
-    if (hdr && !vk_hdr_wanted()) return -1;   // no swap for REKARINA_HDR_GAME_TEST alone: the game's own HDR
-    if (!hdr && !sdr_psychov()) return -1;
+    if (hdr && hdr_game_test() && !vk_hdr_wanted()) return -1;   // REKARINA_HDR_GAME_TEST alone keeps the game's own HDR
     const char *dump = cfg_env("REKARINA_HDR_SWAP_DUMP");   // DEBUG: the game's originals as <dir>/<kind><n>.spv
     if (dump && *dump) {
         static volatile int32_t nd;
@@ -361,8 +476,6 @@ static int scene_swap(uint32_t **spirv, uint64_t *words) {
     }
     const char *kind = hdr ? le ? "HDR, local exposure" : spot ? "HDR, spotlight" : "HDR"
                            : le ? "SDR, local exposure" : spot ? "SDR, spotlight" : "SDR";
-    // ours takes the resources it names, no more: a permutation with others (or the SDR spotlight, which has no
-    // replacement) stays the game's
     if (resource_names(*spirv, *words, NULL, 0) != (le || spot ? SC_N_HDRLE : SC_N_HDR) || (spot && !hdr)) {
         char names[512];
         resource_names(*spirv, *words, names, sizeof names);
@@ -370,12 +483,11 @@ static int scene_swap(uint32_t **spirv, uint64_t *words) {
                "game's", kind, names);
         return -1;
     }
-    // the permutations with and without local exposure name their resources alike in SDR and HDR
-    if (hdr && le) what = "hdr_scene_hdrle.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_hdrle_spv, sizeof hdr_scene_hdrle_spv);
-    else if (hdr && spot) what = "hdr_scene_hdrspot.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_hdrspot_spv, sizeof hdr_scene_hdrspot_spv);
-    else if (hdr) what = "hdr_scene_hdr.frag", ok = swap_in(spirv, words, SC_NAMES_HDR, SC_N_HDR, hdr_scene_hdr_spv, sizeof hdr_scene_hdr_spv);
-    else if (le) what = "hdr_scene_sdrle.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_sdrle_spv, sizeof hdr_scene_sdrle_spv);
-    else what = "hdr_scene_sdr.frag", ok = swap_in(spirv, words, SC_NAMES_HDR, SC_N_HDR, hdr_scene_sdr_spv, sizeof hdr_scene_sdr_spv);
+    if (hdr && le) what = "hdr_scene_hdrle.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_hdrle_spv, sizeof hdr_scene_hdrle_spv, meter_binding);
+    else if (hdr && spot) what = "hdr_scene_hdrspot.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_hdrspot_spv, sizeof hdr_scene_hdrspot_spv, meter_binding);
+    else if (hdr) what = "hdr_scene_hdr.frag", ok = swap_in(spirv, words, SC_NAMES_HDR, SC_N_HDR, hdr_scene_hdr_spv, sizeof hdr_scene_hdr_spv, meter_binding);
+    else if (le) what = "hdr_scene_sdrle.frag", ok = swap_in(spirv, words, SC_NAMES_HDRLE, SC_N_HDRLE, hdr_scene_sdrle_spv, sizeof hdr_scene_sdrle_spv, meter_binding);
+    else what = "hdr_scene_sdr.frag", ok = swap_in(spirv, words, SC_NAMES_HDR, SC_N_HDR, hdr_scene_sdr_spv, sizeof hdr_scene_sdr_spv, meter_binding);
     static volatile int32_t n;
     if (ok) rt_log("hdr: the game's scene mapping (%s) runs as shaders/%s (%d so far)", kind, what, plat_inc32(&n));
     else {
@@ -388,10 +500,11 @@ static int scene_swap(uint32_t **spirv, uint64_t *words) {
 }
 #endif
 
-void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
+void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words, int *meter_binding) {
+    if (meter_binding) *meter_binding = -1;
     if (!*spirv || *words < 5) return;
 #ifdef GAME_OOT
-    if ((vk_hdr_wanted() || sdr_psychov()) && scene_swap(spirv, words)) return;
+    if (scene_swap(spirv, words, meter_binding)) return;
 #endif
     if (!vk_hdr_wanted()) return;
     int unclamped = fsr_unclamp(*spirv, words);
@@ -410,7 +523,7 @@ void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words) {
     // the game's constants: the BT.601 red weight, -1/ln 2 (e^-x as exp2), 2/3 (the grade's red weight), the bloom clamp
     static const float want[4] = {0.298900008f, -1.44269502f, 0.666666687f, 10000.0f};
     if (consts_found(*spirv, *words, want, 4) != 15 ||
-        !swap_in(spirv, words, tm_names, 5, hdr_tonemap_spv, sizeof hdr_tonemap_spv))
+        !swap_in(spirv, words, tm_names, 5, hdr_tonemap_spv, sizeof hdr_tonemap_spv, NULL))
         return;
     static volatile int32_t swaps;
     rt_log("hdr: the game's tonemap shader runs as shaders/hdr_tonemap.frag (%d so far)", plat_inc32(&swaps));
@@ -424,7 +537,15 @@ static PlatMutex rec_lock = PLAT_MUTEX_INIT;
 static struct { VkImage win, src; VkFormat fmt; } recs[4];   // per presented window image: what the last draw copied
 static int nrecs;
 
-void vk_hdr_set_active(int on) { plat_xchg32(&g_active, on); }
+void vk_hdr_set_active(int on) {
+    plat_xchg32(&g_active, on);
+    if (!on) {
+        plat_xchg32(&g_compositor_signed, -1);
+        plat_mutex_lock(&rec_lock);
+        for (int i = 0; i < nrecs; i++) recs[i].src = VK_NULL_HANDLE, recs[i].fmt = VK_FORMAT_UNDEFINED;
+        plat_mutex_unlock(&rec_lock);
+    }
+}
 int vk_hdr_active(void) { return plat_cas32(&g_active, 0, 0); }
 
 static int is_float(VkFormat f) {
@@ -450,8 +571,11 @@ void vk_hdr_draw(VkExec *ex, const VkPipeInfo *info) {
     }
     if (ntex == 1 && slot >= 0 && slot < 128 && ex->tex[1][slot]) {
         const VkTexImage *s = vk_texture_by_id(NVN_HANDLE_TEX(ex->tex[1][slot]), NULL, NULL);
-        if (s && is_float(s->format) && s->width == t->width && s->height == t->height && s->samples == 1)
+        if (s && is_float(s->format) && s->width == t->width && s->height == t->height && s->samples == 1) {
             src = s->image, fmt = s->format;
+            int is_signed = s->format == VK_FORMAT_R16G16B16A16_SFLOAT || s->format == VK_FORMAT_R32G32B32A32_SFLOAT;
+            plat_xchg32(&g_compositor_signed, is_signed);
+        }
     }
     plat_mutex_lock(&rec_lock);
     for (int i = 0; i < nrecs; i++)
@@ -817,8 +941,26 @@ void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, u
     vkCmdEndRendering(cb);
 }
 
+void vk_hdr_images_release(void) {
+    VkCtx *c = vk_ctx();
+    if (!c) return;
+    int any = H.out.img != VK_NULL_HANDLE || H.menu.img != VK_NULL_HANDLE;
+    for (int i = 0; i < SLOTS && !any; i++) any = H.src_view[i] != VK_NULL_HANDLE;
+    if (!any) return;
+    vk_queue_lock();
+    vkDeviceWaitIdle(c->device);
+    vk_queue_unlock();
+    for (int i = 0; i < SLOTS; i++)
+        if (H.src_view[i]) vkDestroyImageView(c->device, H.src_view[i], NULL), H.src_view[i] = VK_NULL_HANDLE;
+    img_free(c, &H.out);
+    img_free(c, &H.menu);
+}
+
 void vk_hdr_release(void) {
     VkCtx *c = vk_ctx();
+#ifdef GAME_OOT
+    hdr_meter_release(c->vma);
+#endif
     for (int i = 0; i < SLOTS; i++)
         if (H.src_view[i]) vkDestroyImageView(c->device, H.src_view[i], NULL), H.src_view[i] = VK_NULL_HANDLE;
     img_free(c, &H.out);

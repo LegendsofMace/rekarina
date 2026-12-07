@@ -1283,6 +1283,7 @@ static int create_device(void) {
     // the device reports, and a graphics queue that takes binds
     g_vk.has_sparse_buffer = h->sparseBinding && h->sparseResidencyBuffer && g_gfx_sparse;
     g_vk.has_astc_ldr = h->textureCompressionASTC_LDR;
+    g_vk.has_fragment_stores = h->fragmentStoresAndAtomics;
     {
         const char *e = cfg_get("REKARINA_FEEDBACK");
         int layout_ok = has_fbl && has_lr && c->fbl.attachmentFeedbackLoopLayout && c->lr.dynamicRenderingLocalRead;

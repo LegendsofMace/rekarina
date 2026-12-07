@@ -1,42 +1,42 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// The game's scene mapping in its own HDR, the permutation with local exposure (runtime/vk_hdr.c scene_swap puts it in
-// place of the translated shader when the game is told the display is HDR10). The main block (CB) holds the colour
-// matrix (floats 0-11), the bloom's decode (13), the exposure gain (14), the peak (16) and the expansion (17-19); the
-// local exposure's block (LE) floats 0-11 and its grid (shaders/hdr_scene_game.glsl); 1.0 is the picture's white. The
-// tone mapper (support hdr.w): 0 the game's (local exposure, ACES, its expansion at the peak it worked out at start),
-// 1 RenoDX's PsychoV on the scene before the gain, without the local exposure, as RenoDX's addon has it
-// (hdr_scene.glsl), at the setting's peak (hdr.y), so a change applies at once. Either is put at the picture's white
-// against the HUD's (hdr.x).
-// Bindings are those of the game's translated shader: vk_hdr.c rewrites them from the original's names.
-#include "hdr_scene.glsl"
-#include "hdr_scene_game.glsl"
-
+// The game's scene mapping in its own HDR, the permutation with local exposure (runtime/vk_hdr.c scene_swap).
+// Bindings 0..5 match the game's translated shader; binding 6 is the host-owned 32x18 eye-adaptation meter SSBO.
 layout(location = 0) in vec4 uv;
 layout(location = 0) out vec4 color;
 
 layout(set = 0, binding = 0, std140) uniform SupportBuffer {
     vec4 pad[90];
-    vec4 hdr;   // byte 1440 (vk_exec_draw.c support_fill): game white / HUD white, peak / game white, hue clip, tone mapper
+    vec4 p0;
+    vec4 p1;
+    vec4 p2;
+    vec4 p3;
+    vec4 p4;
+    vec4 p5;
 } support_buffer;
 layout(set = 0, binding = 1, std140) uniform LE { vec4 v[4096]; } le;
 layout(set = 0, binding = 2, std140) uniform CB { vec4 v[4096]; } cb;
 layout(set = 0, binding = 3) uniform sampler2D scene_tex;
 layout(set = 0, binding = 4) uniform sampler2D bloom_tex;
 layout(set = 0, binding = 5) uniform sampler3D grid_tex;
+layout(set = 0, binding = 6, std430) buffer HdrAdaptationMeter {
+    vec4 viewport;
+    vec4 anchor;
+    uint samples[];
+} hdr_meter;
+
+#include "hdr_scene_game.glsl"
+#include "hdr_scene.glsl"
 
 void main() {
     vec4 s = texture(scene_tex, uv.xy);
-    vec3 x = game_scene(s, texture(bloom_tex, uv.xy).rgb, cb.v[0], cb.v[1], cb.v[2], cb.v[3].y);
-    float gain = cb.v[3].z, white = support_buffer.hdr.x > 0.0 ? support_buffer.hdr.x : 1.0;
-    float peak = support_buffer.hdr.y > 1.0 ? support_buffer.hdr.y : 1.0;   // PsychoV's: the setting's
-    vec3 o;
-    if (support_buffer.hdr.w > 0.5) {
-        o = scene_psychov(x, gain, peak, clamp(support_buffer.hdr.z, 0.0, 1.0), false);
-    } else {
-        vec3 lit = x * gain;
-        lit *= game_local_exposure(grid_tex, uv.xy, lit, le.v[0], le.v[1], le.v[2]);
-        o = game_expand(scene_aces(lit), cb.v[4].x, cb.v[4].y, cb.v[4].z, cb.v[4].w);
-    }
-    color = vec4(max(o * white, vec3(0.0)), s.w);
+    vec3 x = game_scene(s, texture(bloom_tex, uv.xy).rgb, cb.v[0], cb.v[1], cb.v[2], cb.v[3].y, support_buffer.p5.x);
+    float gain = cb.v[3].z;
+    vec4 adaptation = hdr_measure(x, gain, gl_FragCoord, support_buffer.p4);
+    float le_factor = support_buffer.p0.w == 9.0
+                          ? 1.0
+                          : game_local_exposure(grid_tex, uv.xy, x * gain, le.v[0], le.v[1], le.v[2], support_buffer.p5.y);
+    vec3 o = hdr_scene_map_hdr(x, gain, support_buffer.p0, support_buffer.p1, support_buffer.p2,
+                               support_buffer.p3, support_buffer.p4, support_buffer.p5, adaptation, le_factor, cb.v[4]);
+    color = vec4(o, s.w);
 }

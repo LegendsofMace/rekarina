@@ -334,11 +334,18 @@ static void window_settings_live(void) {
     static unsigned seen;
     static int started;
     static char present[16];   // the REKARINA_VK_PRESENT the swapchain was made with
+    static int hdr_wanted = -1;
     unsigned v = cfg_version();
     if (started && v == seen) return;
     seen = v;
     res_fov_live();
     oot_options_live();   // OoT: text speed and the stick camera speed (oot_options.c)
+#ifdef GAME_OOT
+    ns2_hdr_capability_changed();
+#endif
+    int want_hdr = vk_hdr_wanted();
+    if (started && want_hdr != hdr_wanted) plat_xchg32(&g_dirty, 1);
+    hdr_wanted = want_hdr;
     const char *e = cfg_value("REKARINA_VK_PRESENT");
     if (!started || strncmp(e, present, sizeof present - 1)) {
         snprintf(present, sizeof present, "%s", e);
@@ -665,6 +672,14 @@ static int create_swapchain_(void) {
             ci.pNext = NULL;
             r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
         }
+        if (r != VK_SUCCESS && ci.oldSwapchain) {
+            // A failed vkCreateSwapchainKHR can still retire oldSwapchain; destroy it and retry fresh.
+            rt_log("gfx: swap chain replacement failed (%d); retrying without retired handle", (int)r);
+            vkDestroySwapchainKHR(c->device, ci.oldSwapchain, NULL);
+            ci.oldSwapchain = VK_NULL_HANDLE;
+            old = g_sc = VK_NULL_HANDLE;
+            r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+        }
         if (r == VK_SUCCESS && want_pt) pt_setup(c->device, g_sc);
         else pt_on = 0;
         if (r == VK_SUCCESS && ci.pNext == &lat) vk_reflex_swapchain(g_sc);
@@ -682,10 +697,12 @@ static int create_swapchain_(void) {
     }
     if (old && vk_dlssg_active()) vk_dlssg_destroy_swapchain(c->device, old);
     else if (old) vkDestroySwapchainKHR(c->device, old, NULL);
+    int prev_hdr = g_sc_hdr;
     g_sc_fmt = sf.format;
     g_sc_hdr = hdr;
     vk_hdr_set_active(hdr);
     if (hdr) vk_hdr_metadata(g_sc, 1);
+    else if (prev_hdr) vk_hdr_images_release();
     {   // the first one is in gfx_window_start's line; a remade one (a resize, a mode change) says its size here
         static int made;
         if (made++ && (ext.width != g_sc_ext.width || ext.height != g_sc_ext.height))

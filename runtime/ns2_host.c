@@ -35,7 +35,31 @@ static uint64_t bound_event(Cpu *c, int signalled) {   // a SystemEvent the host
 // ---- vi: HDR, VRR, refresh rate. The host presents at the display's rate; HDR as vk_hdr.c vk_hdr_game decides.
 // Result QueryDisplayHdrStatus(bool *on, HdrOutputFormat *fmt, u16 *peak, const Display *). Format 1 is HDR10: the game
 // then renders its own HDR picture and PQ-encodes it into a 10-bit window texture (vk_hdr.c, "the game's own HDR").
+#ifdef GAME_OOT
+void ns2_hdr_capability_changed(void) {
+    static PlatMutex lock = PLAT_MUTEX_INIT;
+    static int previous = -1, previous_signed = -1, comp_set = -2;
+    plat_mutex_lock(&lock);
+    if (comp_set == -2) comp_set = rt_patch_set("hdr_compositor");
+    int capability = vk_hdr_game();
+    int signed_compositor = capability && vk_hdr_psychov();
+    if (comp_set >= 0) rt_patch_switch(comp_set, signed_compositor);
+    int notify = previous >= 0 && (previous != capability || previous_signed != signed_compositor);
+    if (previous != capability || previous_signed != signed_compositor) {
+        rt_log("ns2: HDR capability %s, compositor %s", capability ? "HDR10" : "SDR",
+               signed_compositor ? "RGBA16F (signed Rec. 2020)" : "R11G11B10F");
+    }
+    previous = capability;
+    previous_signed = signed_compositor;
+    plat_mutex_unlock(&lock);
+    if (notify) oe_push_message(OE_MSG_OPERATION_MODE_CHANGED);
+}
+#endif
+
 static void vi_hdr_status(Cpu *c) {
+#ifdef GAME_OOT
+    ns2_hdr_capability_changed();
+#endif
     uint8_t *on = arg_p(c, 0);
     uint32_t *fmt = arg_p(c, 1);
     uint16_t *peak = arg_p(c, 2);

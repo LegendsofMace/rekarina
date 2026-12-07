@@ -1004,7 +1004,19 @@ static GfxShader *shader_of(const uint8_t key[32], const uint8_t *iid, uint8_t *
         if (spirv_early_tests(&s->spirv, &s->words) && plat_inc32(&n_early) == 1)
             rt_log("gfx_shader: NVN2 fragment programs that ask for early depth and stencil tests get them in their module");
     }
-    if (s->stage == GFX_STAGE_FS) vk_hdr_shader_swap(&s->spirv, &s->words);   // the in-memory copy; the cache keeps its own
+    if (s->stage == GFX_STAGE_FS) {
+        int meter_binding = -1;
+        vk_hdr_shader_swap(&s->spirv, &s->words, &meter_binding);   // the in-memory copy; the cache keeps its own
+        if (meter_binding >= 0) {
+            int n = s->nres[GFX_RES_SSBO];
+            GfxShaderRes *res = realloc(s->res[GFX_RES_SSBO], (size_t)(n + 1) * sizeof *res);
+            if (!res) rt_fatal("gfx_shader: out of memory adding HDR eye adaptation binding");
+            res[n] = (GfxShaderRes){.set = 0, .binding = (uint16_t)meter_binding, .slot = -1, .count = 1,
+                                    .flags = 1, .cbuf_slot = GFX_CB_HDR_METER};
+            s->res[GFX_RES_SSBO] = res;
+            s->nres[GFX_RES_SSBO] = n + 1;
+        }
+    }
     ndc_twin_make(s);   // DEBUG-DEPTHNDC
     return s;
 }

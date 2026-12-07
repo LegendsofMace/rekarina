@@ -1629,21 +1629,57 @@ static void tab_screen(float scale) {
     opt_group(UI_MENU_HDR_GROUP);
     opt_toggle("REKARINA_HDR", UI_MENU_HDR, UI_MENU_HDR_DESC);
 #ifdef GAME_OOT
-    {   // the tone mapper of the game's own HDR (vk_hdr.c, shaders/hdr_scene.frag); RenoDX's name is its own, untranslated
+    const bool hdr_on = cfg_bool("REKARINA_HDR") != 0;
+    const bool hdr_pv = !strcmp(cfg_value("REKARINA_HDR_TONEMAP"), "psychov") || !strcmp(cfg_value("REKARINA_HDR_TONEMAP"), "psychov35");
+    const bool sdr_pv = !strcmp(cfg_value("REKARINA_SDR_TONEMAP"), "psychov") || !strcmp(cfg_value("REKARINA_SDR_TONEMAP"), "psychov35");
+    const bool active_pv = hdr_on ? hdr_pv : sdr_pv;
+    {
         static const char *const tm[] = {"game", "psychov"};
         const char *tm_names[] = {menu_text(UI_MENU_HDR_TONEMAP_GAME), "PsychoV (RenoDX)"};
         opt_choice_list("REKARINA_HDR_TONEMAP", UI_MENU_HDR_TONEMAP, tm, tm_names, 2, UI_MENU_HDR_TONEMAP_DESC);
+        opt_choice_list("REKARINA_SDR_TONEMAP", UI_MENU_SDR_TONEMAP, tm, tm_names, 2, UI_MENU_SDR_TONEMAP_DESC);
     }
 #endif
     opt_slider("REKARINA_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f", nullptr, nullptr, true);
     // brightness in nits: logarithmic bars, as the eye takes light; the 203 default near the middle
-    opt_slider("REKARINA_HDR_GAME_NITS", UI_MENU_HDR_GAME, 80, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f", nullptr, nullptr, true);
-    opt_slider("REKARINA_HDR_UI_NITS", UI_MENU_HDR_UI, 80, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_GAME_NITS", UI_MENU_HDR_GAME, 48, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_UI_NITS", UI_MENU_HDR_UI, 48, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f", nullptr, nullptr, true);
 #ifdef GAME_OOT
-    // the game's own tone mapper bends hues as its SDR picture does already; the correction is PsychoV's (hdr_scene.frag)
-    if (strcmp(cfg_value("REKARINA_HDR_TONEMAP"), "psychov")) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
-#endif
+    {
+        static const char *const eotf_vals[] = {"off", "2.2", "2.4"};
+        const char *eotf_names[] = {menu_text(UI_MENU_OFF), "2.2", "2.4"};
+        if (!hdr_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
+        opt_choice_list("REKARINA_HDR_GAMMA", UI_MENU_HDR_GAMMA, eotf_vals, eotf_names, 3, UI_MENU_HDR_GAMMA_DESC);
+    }
+    if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
     opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
+    {
+        static const char *const mg_vals[] = {"vanilla", "render", "adaptation"};
+        const char *mg_names[] = {menu_text(UI_MENU_HDR_MIDGRAY_VANILLA), menu_text(UI_MENU_HDR_MIDGRAY_RENDER),
+                                  menu_text(UI_MENU_HDR_MIDGRAY_ADAPTATION)};
+        if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
+        opt_choice_list("REKARINA_HDR_MIDGRAY", UI_MENU_HDR_MIDGRAY, mg_vals, mg_names, 3, UI_MENU_HDR_MIDGRAY_DESC);
+        if (active_pv && !strcmp(cfg_value("REKARINA_HDR_MIDGRAY"), "adaptation")) {
+            opt_slider("REKARINA_HDR_ADAPTATION_TARGET", UI_MENU_HDR_ADAPTATION_TARGET, 1, 100, UI_MENU_HDR_ADAPTATION_TARGET_DESC, 1, "%.0f %%");
+            opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN, -16, 0, UI_MENU_HDR_ADAPTATION_MIN_DESC, 0.5f, "%.1f EV");
+            opt_slider("REKARINA_HDR_ADAPTATION_MAX_STOPS", UI_MENU_HDR_ADAPTATION_MAX, 0, 8, UI_MENU_HDR_ADAPTATION_MAX_DESC, 0.5f, "%.1f EV");
+        }
+    }
+    if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
+    opt_toggle("REKARINA_HDR_MATCH_SLOPE", UI_MENU_HDR_MATCH_SLOPE, UI_MENU_HDR_MATCH_SLOPE_DESC);
+    if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
+    opt_slider("REKARINA_HDR_TONE_SLOPE", UI_MENU_HDR_TONE_SLOPE, 0, 100, UI_MENU_HDR_TONE_SLOPE_DESC, 1, "%.0f");
+    opt_slider("REKARINA_HDR_EXPOSURE", UI_MENU_HDR_EXPOSURE, 0, 800, UI_MENU_HDR_EXPOSURE_DESC, 5, "%.0f %%", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_HIGHLIGHTS", UI_MENU_HDR_HIGHLIGHTS, 0, 100, UI_MENU_HDR_HIGHLIGHTS_DESC, 1, "%.0f");
+    opt_slider("REKARINA_HDR_SHADOWS", UI_MENU_HDR_SHADOWS, 0, 100, UI_MENU_HDR_SHADOWS_DESC, 1, "%.0f");
+    opt_slider("REKARINA_HDR_CONTRAST", UI_MENU_HDR_CONTRAST, 0, 100, UI_MENU_HDR_CONTRAST_DESC, 1, "%.0f");
+    opt_slider("REKARINA_HDR_SATURATION", UI_MENU_HDR_SATURATION, 0, 100, UI_MENU_HDR_SATURATION_DESC, 1, "%.0f");
+    opt_slider("REKARINA_HDR_BLOOM", UI_MENU_HDR_BLOOM, 0, 100, UI_MENU_HDR_BLOOM_DESC, 1, "%.0f");
+    if (active_pv) opt_disable_next(UI_MENU_HDR_LOCAL_EXPOSURE_GAME);
+    opt_slider("REKARINA_HDR_LOCAL_EXPOSURE", UI_MENU_HDR_LOCAL_EXPOSURE, 0, 100, UI_MENU_HDR_LOCAL_EXPOSURE_DESC, 1, "%.0f");
+#else
+    opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
+#endif
     opt_end();
 }
 

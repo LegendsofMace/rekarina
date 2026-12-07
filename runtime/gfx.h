@@ -68,6 +68,7 @@ extern int gfx_shader_coop_matrix;   // HMMA.16816 f16 on cooperative matrices (
 extern int gfx_shader_mesh_whole;    // mesh shaders store a primitive's indices whole (vk_device.c; translator patch 0041)
 #define GFX_CB_GMEM (-2)
 #endif
+#define GFX_CB_HDR_METER (-3)   // host-owned 32x18 eye adaptation storage buffer (vk_hdr_adaptation.inc)
 // Translator answers for this device (vk_caps.c): shaderFloat64, storage offset rounding, subgroup size per vs/fs/cs.
 void gfx_shader_set_host(int float64, uint32_t sbuf_align, const uint32_t subgroup[3], uint32_t gather_bits, int zero_locals);
 // The subgroup size task and mesh shaders run at when it is not the fragment stage's (vk_caps.c pins them to 32 on a
@@ -121,13 +122,18 @@ uint64_t gfx_shader_words(const GfxShader *s);             // the SPIR-V's size 
 // A shader of the runtime's own (SPIR-V and a .res.json text as the translator writes them), outside the cache and
 // never freed; its key is the sha256 of both. NULL when the SPIR-V is malformed.
 const GfxShader *gfx_shader_own(const uint32_t *spirv, uint64_t words, const char *res_json);
-// vk_hdr.c: with REKARINA_HDR=1, replaces a fragment shader's SPIR-V (malloc'd, *words long) by the HDR tonemap when it is
-// the game's tonemap; gfx_shader.c calls it for every fragment shader entering the cache.
-void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words);
-// vk_hdr.c, the game's own HDR (OoT): vk_hdr_game is 1 when the game is told the display is HDR10 (decided at its first
-// call, ns2_host.c vi_hdr_status); vk_hdr_game_nits(0) the peak and (1) the picture's white it is told, in nits.
+// vk_hdr.c: replaces a fragment shader's SPIR-V (malloc'd, *words long) by our HDR/SDR scene shader or TotK tonemap;
+// gfx_shader.c calls it for every fragment shader entering the cache. When *meter_binding >= 0, gfx_shader.c appends
+// the host-owned eye-adaptation SSBO (GFX_CB_HDR_METER) at that binding.
+void vk_hdr_shader_swap(uint32_t **spirv, uint64_t *words, int *meter_binding);
+// vk_hdr.c, the game's own HDR (OoT): vk_hdr_game is 1 when the game is told the display is HDR10 (live on OoT,
+// ns2_host.c vi_hdr_status); vk_hdr_game_nits(0) the peak and (1) the picture's white it is told, in nits.
 int vk_hdr_game(void);
 int vk_hdr_game_nits(int white);
+#ifdef GAME_OOT
+int vk_hdr_psychov(void);
+void ns2_hdr_capability_changed(void);
+#endif
 // gfx_present.c: 1 when the window's surface offers HDR10 (ST 2084, 10-bit), 0 when not, -1 before the surface exists.
 int gfx_surface_hdr10(void);
 // gfx_window_win.c: 1 when Windows' HDR ("Use HDR") is on for the window's display (the primary one before the window

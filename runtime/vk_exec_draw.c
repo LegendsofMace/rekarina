@@ -36,8 +36,7 @@
 #define MAX_DESC 1024
 #define CHUNK_BYTES (4u << 20)
 #define ZERO_BYTES 65536u
-#define SUPPORT_BYTES 1456u   // Ryujinx SupportBuffer (std140): alpha_test, is_bgra[8], viewport_inverse, viewport_size, ...;
-                              // 1408 pcss and 1424 shadow_spread (translator patches 0010, 0011), 1440 HDR (support_fill)
+#define SUPPORT_BYTES (VK_HDR_PARAMS_AT + 16u * VK_HDR_PARAMS)   // Ryujinx SupportBuffer (std140) + 6 HDR vec4 at 1440..1535
 #define NVN_STAGE_VS 0
 #define NVN_STAGE_FS 1
 #define NVN_STAGE_CS 5
@@ -155,6 +154,8 @@ static _Thread_local struct {
     int vb_valid;
     uint8_t support[SUPPORT_BYTES];      // last support buffer and where it lives
     float sup_in[3];                     // the support_fill arguments it was filled from
+    unsigned sup_ver;                    // cfg_version() when support was filled
+    int sup_hdr;                         // vk_hdr_active() when support was filled
     VkBuffer sup_buf;
     VkDeviceSize sup_off;
     int sup_valid;
@@ -3494,11 +3495,19 @@ static void support_fill(uint8_t *b, float w, float h, float point_size) {
     memcpy(b + 1408, pcss_params(), 16);   // pcss (translator patch 0010): soft sun shadows in the cascade compares
     memcpy(b + 1424, shadow_spread_params(), 16);    // shadow_spread (translator patch 0011): sun shadow filter width
     for (int i = 0; i < 73; i++) memcpy(b + 192 + 16 * i, &one, 4);   // render scale 1: the host renders at guest size
-    if (vk_hdr_wanted()) {   // read by the HDR tonemap only (shaders/hdr_tonemap.frag), which declares it past the translator's
-        float hdr[4];
+#ifdef GAME_OOT
+    {   // always fill the 6 HDR/SDR scene parameter vec4 (live SDR/HDR & tonemapper switching, grading, bloom, adaptation)
+        float hdr[4 * VK_HDR_PARAMS];
         vk_hdr_support(hdr);
-        memcpy(b + 1440, hdr, 16);
+        memcpy(b + VK_HDR_PARAMS_AT, hdr, sizeof hdr);
     }
+#else
+    if (vk_hdr_wanted()) {   // read by the HDR tonemap only (shaders/hdr_tonemap.frag), which declares it past the translator's
+        float hdr[4 * VK_HDR_PARAMS];
+        vk_hdr_support(hdr);
+        memcpy(b + VK_HDR_PARAMS_AT, hdr, sizeof hdr);
+    }
+#endif
 }
 
 // REKARINA_BIND_STATS=1: bindings and descriptors per draw of each stage (Task 2.2's choice of the pushed stage), and how
@@ -3631,6 +3640,9 @@ static const RsList *rs_list(const VkExec *ex, const VkPipeInfo *info) {
 #endif
                 }   // slot 1: the program (bind_sig); others: the zero buffer
             } else if (b->kind == GFX_RES_SSBO) {   // every descriptor of the binding is the same range
+#ifdef GAME_OOT
+                if (r->cbuf_slot == GFX_CB_HDR_METER) { ok = 0; break; }   // a separate readback slot per draw
+#endif
                 int ubo, slot = ssbo_slot(r, st, &ubo);
                 if (slot >= 0 && slot < 16) {
                     rs_add(tmp, &n, ex, ubo ? &ex->ubo[st][slot] : &ex->ssbo[st][slot], sizeof(p_bind_buf));
@@ -3836,10 +3848,13 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
         if (b->kind == VK_PIPE_SUPPORT) {
             float in[3];
             support_in(ex, in);
-            if (!B.sup_valid || memcmp(in, B.sup_in, sizeof in)) {   // support_fill reads only these
+            unsigned sv = cfg_version();
+            int shdr = vk_hdr_active();
+            if (!B.sup_valid || B.sup_ver != sv || B.sup_hdr != shdr || memcmp(in, B.sup_in, sizeof in)) {
                 uint8_t tmp[SUPPORT_BYTES];
                 support_fill(tmp, in[0], in[1], in[2]);
                 memcpy(B.sup_in, in, sizeof in);
+                B.sup_ver = sv, B.sup_hdr = shdr;
                 if (!B.sup_valid || memcmp(tmp, B.support, SUPPORT_BYTES)) {   // a new buffer only when the contents changed
                     VkBuffer sb;
                     VkDeviceSize so;
@@ -3884,16 +3899,24 @@ static void bind_resources_(VkExec *ex, const VkPipeInfo *info) {
                 SC.misses++;
             }
         } else if (b->kind == GFX_RES_SSBO) {
-            {   // DEBUG-POOLTAB
-                static int tab = -1;
-                if (tab < 0) { const char *e = cfg_get("REKARINA_POOLTAB"); tab = e && *e == '1'; }
-                if (tab && info->pool && r->cbuf_slot != GFX_CB_GMEM) pooltab_log(ex, st, r, b->binding);
+#ifdef GAME_OOT
+            if (r->cbuf_slot == GFX_CB_HDR_METER) {
+                o->buffer = vk_hdr_meter_bind(ex);
+                if (!o->buffer.buffer) o->buffer = zero_info(VK_WHOLE_SIZE);
+            } else
+#endif
+            {
+                {   // DEBUG-POOLTAB
+                    static int tab = -1;
+                    if (tab < 0) { const char *e = cfg_get("REKARINA_POOLTAB"); tab = e && *e == '1'; }
+                    if (tab && info->pool && r->cbuf_slot != GFX_CB_GMEM) pooltab_log(ex, st, r, b->binding);
+                }
+                for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, r->flags & GFX_SSBO_FADD ? 2 : r->flags & 1);
             }
-            for (uint32_t k = 0; k < cnt; k++) o[k].buffer = ssbo_info(ex, st, r, r->flags & GFX_SSBO_FADD ? 2 : r->flags & 1);
 #ifdef GAME_NS2
             // a storage buffer of a draw that reads the texture pool: one of the tables its shaders take texture
             // handles from (vk_texture.c "handle tables")
-            if (info->pool && r->cbuf_slot != GFX_CB_GMEM) {
+            if (info->pool && r->cbuf_slot != GFX_CB_GMEM && r->cbuf_slot != GFX_CB_HDR_METER) {
                 int ubo, slot = ssbo_slot(r, st, &ubo);
                 uint64_t ta = 0;
                 if (slot >= 0 && slot < 16) ta = ubo ? ex->ubo[st][slot].addr : ex->ssbo[st][slot].addr;

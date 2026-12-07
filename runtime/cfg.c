@@ -56,8 +56,8 @@ static const char *const known[] = {
     "DAYTIME", "DEFER_GRACE", "POOL_QUARANTINE", "DESC_TEMPLATE", "DEVICE_PROFILE", "DISCORD_APP_ID", "DISCORD_IMAGE", "DISCORD_RPC", "DLAA", "DLAA_JITTER", "DLAA_MV", "DLAA_MASKDEBUG", "DLAA_MVDEBUG", "DLAA_OBJMV", "DLAA_PJITTER", "DLAA_PJ_YS", "DLAA_SURVEY", "DLAA_TIMES", "DLSS", "DLSSG_UNAVAILABLE", "DLSS_CHAR_MASK", "DLSS_CUT", "DLSS_PRESET", "DLSS_REACTIVE", "DLSS5", "DLSS5_SCALE", "DLSS5_DETAIL", "DLSS5_COLOR", "DLSS5_GUARD", "DLSS5_STYLE", "DLSS5_INTENSITY", "DLSS5_STRUCTURE", "DLSS5_TONE", "DLSS5_SKIN", "DLSS5_DEBUG", "DLSS5_LINUX", "DUMP", "DUMP_BUF", "DUMP_DIR",
     "DUMP_LOG", "DUMP_RETURN", "EDGE_AA", "EXEFS", "FEEDBACK", "FIX_C0", "FIX_ZERO", "FLIGHT", "FLIGHT_AT", "FLIGHT_DIR", "FLIGHT_FRAMES",
     "FLIGHT_SPIKE_MS", "FLIGHT_THUMB", "FLIGHT_THUMBS", "PERFMON_GUARD_DIR", "ROOM_RELEASED_AGE", "TEX_MAKE_AHEAD_SHORT_MB", "FLUSH_SPAN", "FLUSH_UPLOAD", "TEX_EVICT", "FOLIAGE_SHADOW_CULL", "FOLIAGE_SHADOW_VRS", "FOV", "FOV_PATCH", "FPS60", "FPS_LIMIT", "FRAMETIMES", "FREEZE_IDLE", "FREEZE_WHOLE", "FREE_CORES",
-    "FAST_FORWARD", "FAST_FORWARD_HOLD", "FAST_RETIRE", "FAST_FORWARD_SPEED", "FAST_TEXT", "FS_CONTRACT", "FULLSCREEN", "FXAA", "GMEM_NOINLINE", "GMEM_CACHE", "PIPE_EVICT_SECS", "PIPE_EVICT_LINE", "GPL", "GPL_DRAW_BUILD", "GPU", "GPU_INDEX", "GPU_NAME", "HDR", "HDR_GAME_NITS", "HDR_HUE", "HDR_TONEMAP", "HEAP_COMMIT",
-    "HDR_PEAK_NITS", "HDR_UI_NITS", "HIGHFPS_FIX", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "LANG", "LIB_PREBUILD",
+    "FAST_FORWARD", "FAST_FORWARD_HOLD", "FAST_RETIRE", "FAST_FORWARD_SPEED", "FAST_TEXT", "FS_CONTRACT", "FULLSCREEN", "FXAA", "GMEM_NOINLINE", "GMEM_CACHE", "PIPE_EVICT_SECS", "PIPE_EVICT_LINE", "GPL", "GPL_DRAW_BUILD", "GPU", "GPU_INDEX", "GPU_NAME", "HDR", "HDR_ADAPTATION_MAX_STOPS", "HDR_ADAPTATION_MIN_STOPS", "HDR_ADAPTATION_TARGET", "HDR_BLOOM", "HDR_CONTRAST", "HDR_EXPOSURE", "HDR_GAME_NITS", "HDR_GAMMA", "HDR_HIGHLIGHTS", "HDR_HUE", "HDR_LOCAL_EXPOSURE", "HDR_MATCH_SLOPE", "HDR_MIDGRAY", "HDR_SATURATION", "HDR_SHADOWS", "HDR_TONEMAP", "HDR_TONE_SLOPE", "HEAP_COMMIT",
+    "HDR_PEAK_NITS", "HDR_UI_NITS", "SDR_TONEMAP", "HIGHFPS_FIX", "INPUT", "INPUT_RECORD", "INPUT_SCRIPT", "LANG", "LIB_PREBUILD",
     "LIB_PREBUILD_KEEP", "LIB_PREBUILD_THREADS", "LOCALE", "LOD_GUARD", "LSTICK_DEADZONE", "MEMORY", "LINUX_GUEST_MEMORY", "SHADOW_PAGE_PRE", "SHADOW_GMEM_PRE", "MENU_LANG", "MENU_TEST", "MESH_ASYNC",
     "MESH_GPL", "MESH_EMULATE", "MESH_EMU_BARRIER", "MESH_EMU_BATCH", "FG_PRESENT_QUEUE", "FG_ASYNC", "FG_PACING_LINES", "FG_PRESENT_TIMES", "FG_VERSION", "DIRTY_HOT", "DIRTY_CENSUS", "GPU_CLOCK", "MESH_EMU_OPT", "MESH_EMU_DEPTH", "MESH_EMU_COND", "MESH_WAIT_MS", "MESH_KEYS_DROP", "MESH_LIB_PREPARE", "MESH_COLD", "MESH_ALT_ONLY", "MESH_FS_AHEAD",
     "MENU_CURSOR", "MENU_CURSOR_LOG", "MENU_MOUSE_PATCH", "MENU_MOUSE_LOG", "MENU_TEST_DIR", "MENU_TEST_SET", "MIC", "MINIMAL_LAYOUT", "PAUSE_KEY", "PAUSE_TEST", "BG_PAUSE", "MIRROR_GAP", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MODS_REBUILD", "MOTION", "GYRO_CALIBRATION", "GYRO_BIAS", "PAD_FOLLOW", "PAD_DRIVER", "PAD_SPEAKER", "PAD_SPEAKER_VOLUME", "PAD_SPEAKER_GAIN", "PAD_SPEAKER_TRACE", "PAD_SPEAKER_VOICE", "PAD_SPEAKER_TARGET", "PAD_SPEAKER_COMPANION", "PAD_SPEAKER_MUSIC", "PAD_SPEAKER_PICKUP", "PAD_SPEAKER_HEALTH", "PAD_SPEAKER_ITEMS", "PAD_SPEAKER_CUES", "PAD_SPEAKER_MENU", "CURSOR_HIDE", "BG_MUTE", "MENU_SCRIPT", "KBM_OFF", "KEY_STATE", "MENU_GUIDE", "SCREENSHOT_KEY", "SCREENSHOT_OVERLAY", "TEST_FAULT", "TEST_RAM_MB", "TEST_RESIZE", "PIPE_AUTOSAVE", "REPORT_NO_OPEN", "NO_CRASH_BOX", "MOUSE_MODE", "MOUSE_DIRECT_PATCH", "MOUSE_SENS", "MOUSE_SENS_Y", "MOUSE_INVERT_Y", "MOUSE_RAW", "MOVIE_HOST", "MOVIE_PACE",
@@ -99,7 +99,12 @@ static const struct { const char *key, *section; } sections[] = {
     {"COLOR_PRESET", "display"},
     {"COLOR_BRIGHTNESS", "display"}, {"COLOR_CONTRAST", "display"}, {"COLOR_SATURATION", "display"},
     {"COLOR_GAMMA", "display"}, {"COLOR_VISION", "display"}, {"COLOR_VISION_STRENGTH", "display"}, {"HDR", "display"}, {"HDR_PEAK_NITS", "display"}, {"HDR_GAME_NITS", "display"},
-    {"HDR_UI_NITS", "display"}, {"HDR_HUE", "display"}, {"HDR_TONEMAP", "display"}, {"SHADOW_RES", "display"}, {"SUN_SHADOW", "display"}, {"FAR_SHADOW", "display"}, {"GRASS_DISTANCE", "display"},
+    {"HDR_UI_NITS", "display"}, {"HDR_GAMMA", "display"}, {"HDR_HUE", "display"}, {"HDR_TONEMAP", "display"}, {"SDR_TONEMAP", "display"},
+    {"HDR_MIDGRAY", "display"}, {"HDR_MATCH_SLOPE", "display"}, {"HDR_TONE_SLOPE", "display"}, {"HDR_EXPOSURE", "display"},
+    {"HDR_HIGHLIGHTS", "display"}, {"HDR_SHADOWS", "display"}, {"HDR_CONTRAST", "display"}, {"HDR_SATURATION", "display"},
+    {"HDR_BLOOM", "display"}, {"HDR_LOCAL_EXPOSURE", "display"},
+    {"HDR_ADAPTATION_TARGET", "display"}, {"HDR_ADAPTATION_MIN_STOPS", "display"}, {"HDR_ADAPTATION_MAX_STOPS", "display"},
+    {"SHADOW_RES", "display"}, {"SUN_SHADOW", "display"}, {"FAR_SHADOW", "display"}, {"GRASS_DISTANCE", "display"},
     {"DLAA", "display"}, {"DLSS", "display"}, {"DLSS_PRESET", "display"}, {"DLSS5", "display"}, {"DLSS5_SCALE", "display"}, {"DLSS5_DETAIL", "display"}, {"DLSS5_COLOR", "display"}, {"DLSS5_GUARD", "display"}, {"DLSS5_STYLE", "display"}, {"DLSS5_INTENSITY", "display"}, {"DLSS5_STRUCTURE", "display"}, {"DLSS5_TONE", "display"}, {"DLSS5_SKIN", "display"}, {"FSR_VERSION", "display"}, {"FSR_LIB", "display"}, {"DLSS_CHAR_MASK", "display"}, {"FXAA", "display"},
     {"TAA", "display"}, {"FRAMEGEN", "display"}, {"FRAMEGEN_MULT", "display"}, {"REFLEX", "display"}, {"ANTILAG", "display"}, {"GAME_ASPECT", "display"}, {"GAME_RES", "display"}, {"HUD_EDGES", "display"},
     {"DEVICE_PROFILE", "display"}, {"ASSUME_FOCUS", "display"},
@@ -173,11 +178,24 @@ static const CfgMeta metas[] = {
     {"COLOR_CONTRAST", "100", "70..150", LIVE}, {"COLOR_SATURATION", "100", "50..200", LIVE},
     {"COLOR_GAMMA", "1", "0.8..1.2", LIVE},
     {"COLOR_VISION", "off", "off|protan|deutan|tritan", LIVE}, {"COLOR_VISION_STRENGTH", "100", "0..100", LIVE},
-    // HDR output (vk_hdr.c): on at start (the tonemap shader is swapped as shaders load); the nits apply at once
+    // HDR output (vk_hdr.c): live on OoT (swaps all 5 scene permutations at load time and signals mode change to the game)
+#ifdef GAME_OOT
+    {"HDR", "0", "0|1", LIVE}, {"HDR_PEAK_NITS", "1000", "400..10000", LIVE}, {"HDR_GAME_NITS", "203", "48..500", LIVE},
+    {"HDR_UI_NITS", "203", "48..500", LIVE}, {"HDR_GAMMA", "off", "off|2.2|2.4", LIVE}, {"HDR_HUE", "80", "0..100", LIVE},
+    {"HDR_TONEMAP", "game", "game|psychov", LIVE}, {"SDR_TONEMAP", "game", "game|psychov", LIVE},
+    {"HDR_MIDGRAY", "vanilla", "vanilla|render|adaptation", LIVE}, {"HDR_MATCH_SLOPE", "1", "0|1", LIVE},
+    {"HDR_TONE_SLOPE", "50", "0..100", LIVE},
+    {"HDR_ADAPTATION_TARGET", "18", "1..100", LIVE},
+    {"HDR_ADAPTATION_MIN_STOPS", "-4", "-16..0", LIVE}, {"HDR_ADAPTATION_MAX_STOPS", "2", "0..8", LIVE},
+    {"HDR_EXPOSURE", "100", "0..800", LIVE}, {"HDR_HIGHLIGHTS", "50", "0..100", LIVE},
+    {"HDR_SHADOWS", "50", "0..100", LIVE}, {"HDR_CONTRAST", "50", "0..100", LIVE},
+    {"HDR_SATURATION", "50", "0..100", LIVE}, {"HDR_BLOOM", "50", "0..100", LIVE},
+    {"HDR_LOCAL_EXPOSURE", "50", "0..100", LIVE},
+#else
     {"HDR", "0", "0|1", RESTART}, {"HDR_PEAK_NITS", "1000", "400..10000", LIVE}, {"HDR_GAME_NITS", "203", "80..500", LIVE},
     {"HDR_UI_NITS", "203", "80..500", LIVE}, {"HDR_HUE", "80", "0..100", LIVE},
-    // the tone mapper of the game's own HDR (hdr_scene.frag): the game's, or RenoDX's PsychoV
     {"HDR_TONEMAP", "game", "game|psychov", LIVE},
+#endif
     {"DEVICE_PROFILE", "auto", "auto|desktop|deck|handheld", RESTART},
     {"SHADOW_RES", "game", "game|256|512|768|1024|1536|2048", RESTART},
 #ifdef GAME_OOT   // the sun cascades' map, set sunfit (oot_sunfit.c sun_wanted): read again on each settings change

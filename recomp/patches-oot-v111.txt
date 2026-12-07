@@ -778,3 +778,9 @@ set notekeys REKARINA_NOTE_KEYS_PATCH 1
 # Longshot project (game/sites/sites.toml, the note-wait sites; GPL-3.0, read for behaviour), whose main is this one.
 # The function saved x30 in its prologue.
 site notekeys main 2889298 39406008 39406008 94985e66   # ldrb w8, [x0, #0x18] -> the same; bl page+0xc30
+
+# Select signed RGBA16F storage for the game's float display composite so PsychoV35's Rec. 2020 colors survive in
+# signed linear BT.709 without clamping negative channels. Switched live by runtime/ns2_host.c while HDR PsychoV35
+# runs; SDR and Game/Vanilla HDR keep R11G11B10F. Allocation site verified by RenoDX (ShortFuse, OoT addon.cpp OnInit).
+set hdr_compositor REKARINA_PATCH_HDR_COMPOSITOR 0
+site hdr_compositor main 65234c 52800349 52800589   # mov w9, #26 (R11G11B10F) -> mov w9, #44 (RGBA16F)

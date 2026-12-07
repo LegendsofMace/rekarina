@@ -16,6 +16,7 @@ covers the recipe, FFX_DEFINES and every file of the SDK folder, so any change t
 import argparse
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,12 @@ def ffx_recipe(src):
 
 
 def source_hash(src):
-    h = hashlib.sha256(src.read_bytes().replace(b'\r\n', b'\n'))   # the same on a CRLF checkout
+    data = src.read_bytes().replace(b'\r\n', b'\n')   # the same on a CRLF checkout
+    h = hashlib.sha256(data)
+    for include in re.findall(rb'^\s*#include\s+"([^"]+)"', data, re.MULTILINE):
+        inc_path = src.parent / os.fsdecode(include)
+        if inc_path.is_file():
+            h.update(bytes.fromhex(source_hash(inc_path)))
     if src.suffix == '.ffx':
         h.update('\n'.join(FFX_DEFINES).encode())
         sdk = ffx_sdk(src)
@@ -103,7 +109,8 @@ def compile_one(src):
             source, defines = ffx_recipe(src)
             what = ['-I', str(ffx_sdk(src) / 'include' / 'FidelityFX' / 'gpu')] + \
                    [f'-D{d}' for d in FFX_DEFINES + defines] + [str(source)]
-        subprocess.run([str(BIN / 'glslc.exe') if WIN else 'glslc', '-O', f'--target-env={TARGET}', f'-fshader-stage={STAGES[src.suffix]}',
+        opt = [] if src.suffix != '.ffx' and '// build_shaders: keep functions' in src.read_text(encoding='utf-8') else ['-O']
+        subprocess.run([str(BIN / 'glslc.exe') if WIN else 'glslc', *opt, f'--target-env={TARGET}', f'-fshader-stage={STAGES[src.suffix]}',
                         '-o', str(spv)] + what, check=True)
         subprocess.run([str(BIN / 'spirv-val.exe') if WIN else 'spirv-val', f'--target-env', TARGET, str(spv)], check=True)
         data = spv.read_bytes()

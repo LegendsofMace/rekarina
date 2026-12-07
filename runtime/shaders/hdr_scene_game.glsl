@@ -3,18 +3,18 @@
 // reads the game's uniform block by float index (c).
 
 // The scene's light through the colour matrix (rows m0..m2, each with an offset in .w, clamped to 0..10000) plus the
-// bloom, which the game stores as log2 (decoded with bloom_k): the scene before the exposure gain.
-vec3 game_scene(vec4 s, vec3 bloom, vec4 m0, vec4 m1, vec4 m2, float bloom_k) {
+// bloom, which the game stores as log2 (decoded with bloom_k and scaled by bloom_scale): the scene before exposure gain.
+vec3 game_scene(vec4 s, vec3 bloom, vec4 m0, vec4 m1, vec4 m2, float bloom_k, float bloom_scale) {
     vec3 lin = vec3(fma(s.z, m0.z, fma(s.x, m0.x, s.y * m0.y)) + m0.w, fma(s.z, m1.z, fma(s.x, m1.x, s.y * m1.y)) + m1.w,
                     fma(s.z, m2.z, fma(s.x, m2.x, s.y * m2.y)) + m2.w);
-    return clamp(lin, 0.0, 10000.0) + exp2(log2(abs(bloom)) * bloom_k);
+    return clamp(lin, 0.0, 10000.0) + exp2(log2(abs(bloom)) * bloom_k) * bloom_scale;
 }
 
 // game_scene with the light (not the bloom) times keep, the share the spotlight leaves (game_spot).
-vec3 game_scene_kept(vec4 s, vec3 bloom, vec4 m0, vec4 m1, vec4 m2, float bloom_k, float keep) {
+vec3 game_scene_kept(vec4 s, vec3 bloom, vec4 m0, vec4 m1, vec4 m2, float bloom_k, float keep, float bloom_scale) {
     vec3 lin = vec3(fma(s.z, m0.z, fma(s.x, m0.x, s.y * m0.y)) + m0.w, fma(s.z, m1.z, fma(s.x, m1.x, s.y * m1.y)) + m1.w,
                     fma(s.z, m2.z, fma(s.x, m2.x, s.y * m2.y)) + m2.w);
-    return clamp(lin, 0.0, 10000.0) * keep + exp2(log2(abs(bloom)) * bloom_k);
+    return clamp(lin, 0.0, 10000.0) * keep + exp2(log2(abs(bloom)) * bloom_k) * bloom_scale;
 }
 
 // The game's spotlight (the game over screen): the pixel's view-space position from its depth (z = -cam.x / (1 - depth
@@ -29,17 +29,15 @@ float game_spot(float depth, vec2 ray, vec4 cam, vec4 c, vec4 r) {
 }
 
 // The local exposure: the pixel's log2 luminance (Rec. 709, of the scene after the gain) looked up in a 3D grid over
-// the picture (x, y: the pixel; z: that luminance, by p[1].x (offset) and p[2].x (scale)); the grid's mean log
-// luminance there (.x / .y; the pixel's own where the cell is empty) sets a target, a gentler slope above p[2].y
-// (p[0].x above, p[0].y below), and only what lies outside the dead zone -p[0].z .. p[0].w around the pixel moves it,
-// clamped to p[2].z .. p[2].w stops. p: the block's floats 0-11 as three vec4. Returns the factor.
-float game_local_exposure(sampler3D grid, vec2 uv, vec3 lit, vec4 p0, vec4 p1, vec4 p2) {
+// the picture; le_scale scales the log2 exposure correction in stops (1.0 = game default, 0.0 = off).
+float game_local_exposure(sampler3D grid, vec2 uv, vec3 lit, vec4 p0, vec4 p1, vec4 p2, float le_scale) {
+    if (le_scale == 0.0) return 1.0;
     float l = log2(max(dot(lit, vec3(0.2126, 0.7152, 0.0722)), 0.001));
     vec4 g = texture(grid, vec3(uv, clamp((l - p1.y) * p2.x, 0.0, 1.0)));
     float m = g.y != 0.0 ? fma(g.x / g.y, p1.w, p1.y) : l;
     float v = fma(m - p2.y, m >= p2.y ? p0.x : p0.y, (l - m) * p1.x) + p2.y - l;
     float e = v < -p0.z ? v + p0.z : v > p0.w ? v - p0.w : 0.0;
-    return exp2(clamp(e, p2.z, p2.w));
+    return exp2(clamp(e, p2.z, p2.w) * le_scale);
 }
 
 // The game's HDR expansion of its ACES picture a (0..1): the BT.601 luminance above the knee k rises to the peak with

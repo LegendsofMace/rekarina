@@ -318,23 +318,39 @@
 # fxaa = 1
 
 # HDR output: hdr = 1 sends the picture as HDR10 (needs HDR on in Windows, "Use HDR", or a Wayland compositor with
-# colour management; without it the picture stays SDR); the game is then told the display is HDR and renders its own
-# HDR picture. The game's tonemap keeps highlights up to hdr_peak_nits (your
-# display's peak); hdr_game_nits is the picture's white (paper white, 203 is the HDR reference) and hdr_ui_nits the
-# HUD's and the menu's. hdr is read at start, the nits at once. The colour profile above also applies in HDR, to the
-# picture relative to its white, highlights included.
+# colour management; without it the picture stays SDR); on OoT this switches live without restarting.
+# hdr_peak_nits is your display's peak, hdr_game_nits is the picture's white (paper white, 203 is the HDR reference),
+# and hdr_ui_nits is the HUD's and menu's white.
 # hdr = 0
-# The tone mapper of the game's own HDR (this game only): game (its own mapping, as on a console with an HDR TV) or
-# psychov (RenoDX's PsychoV by ShortFuse: the game's mid tones, colour kept further into bright light). Changes take
-# effect at once.
+# Tone mapper for HDR and SDR output: game (the game's own mapping) or psychov (RenoDX PsychoV35 by ShortFuse:
+# observer-response cone mapping, signed Rec. 2020 gamut in HDR, live switching).
 # hdr_tonemap = game
+# sdr_tonemap = game
 # hdr_peak_nits = 1000
 # hdr_game_nits = 203
 # hdr_ui_nits = 203
-# Highlight hue correction in percent (0 to 100): bright colours such as fire turn towards white as in the game's SDR
-# picture, matching the light they cast; 0 keeps them fully saturated (with hdr_tonemap = psychov only, on this game).
-# Changes take effect at once.
+# Render EOTF emulation for HDR PsychoV35: off (linear), 2.2, or 2.4 (fits peak so highlights still reach hdr_peak_nits).
+# hdr_gamma = off
+# Highlight hue clip emulation in percent (0 to 100; PsychoV only).
 # hdr_hue = 80
+# PsychoV35 mid-grey anchor: vanilla (matches the game's ACES curve), render (0.18 linear), or adaptation (32x18 eye
+# adaptation controller from RenoDX).
+# hdr_midgray = vanilla
+# hdr_adaptation_target = 18
+# hdr_adaptation_min_stops = -4
+# hdr_adaptation_max_stops = 2
+# Match PsychoV35's base slope to the game's ACES curve (1) and fine tone slope multiplier (50 = neutral).
+# hdr_match_slope = 1
+# hdr_tone_slope = 50
+# Pre-tonemap scene grading (applies to both Game and PsychoV, SDR and HDR; 100 / 50 are neutral).
+# hdr_exposure = 100
+# hdr_highlights = 50
+# hdr_shadows = 50
+# hdr_contrast = 50
+# hdr_saturation = 50
+# Pre-tonemap bloom strength (50 = game default, 0 = off) and Game-tonemap local exposure scale (50 = game default, 0 = off).
+# hdr_bloom = 50
+# hdr_local_exposure = 50
 
 [language]
 # Language: a Windows locale such as de-DE, or a Switch code (en-US, ja, zh-Hant, ...). Default: the Windows locale.

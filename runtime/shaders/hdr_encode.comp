@@ -1,17 +1,11 @@
 #version 450
-// HDR10 encode on the present (runtime/vk_hdr.c vk_hdr_encode): the game's picture, crop rectangle at offset, linear
-// Rec. 709 with the HUD's white at 1.0 (an sRGB view decodes the 8-bit window texture), into an RGBA16F image of PQ
-// code values in Rec. 2020 that FSR 1 or the blit then scale into the HDR10 swapchain. p.x: nits of 1.0, p.y: the
-// display's peak in nits, p.z: 1 when the source holds sRGB-encoded values in a UNORM format.
-// The colour profile (q.x 1; vk_color.c, the same four values as the SDR pass shaders/color_grade.comp): the SDR pass
-// grades sRGB code values of a picture whose white is 1.0, so here the linear picture is taken relative to its own
-// white (q.y, the picture's white against 1.0), given sRGB code values by the sRGB curve continued above 1 (highlights
-// above the white become codes above 1), graded with color_grade.comp's formulas in its order without the clamp to 1,
-// and decoded by the same curve: a value at or under the white grades as on SDR, a highlight follows the same curves.
-// The colour vision correction (cv[0].w 1; vk_color.c vision_matrix, as in color_grade.comp) follows the grade, in the
-// same linear Rec. 709 light, with the display's peak (p.y over p.x) as the top of the range instead of 1.
-// PQ: SMPTE ST 2084; the Rec. 709 to Rec. 2020 matrix: ITU-R BT.2087. The probe (color_probe.c) holds a CPU copy of
-// these formulas.
+#extension GL_GOOGLE_include_directive : require
+#include "hdr_transfer.glsl"
+// HDR10 encode on the present (runtime/vk_hdr.c vk_hdr_encode): linear Rec. 709 (extended/signed when PsychoV35
+// targets Rec. 2020 on RGBA16F, with the HUD's white at 1.0) into an RGBA16F image of PQ code values in Rec. 2020.
+// Preserves v2.0.10 colour grading (q.x) and colour-vision correction (cv[0].w), adds RenoDX signed Rec. 2020 gamut
+// compression and ratio-preserving peak clamp (MIT, Copyright (C) 2025-2026 Carlos Lopez / ShortFuse).
+// p.x: nits of 1.0 (UI white), p.y: display peak in nits, p.z: 1 for UNORM sRGB decode, p.w: UI EOTF mode (0 off, 1: 2.2, 2: 2.4).
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(binding = 0) uniform sampler2D src;
 layout(binding = 1, rgba16f) uniform writeonly image2D dst;
@@ -33,7 +27,7 @@ vec3 srgb_encode(vec3 c) {   // c >= 0; continues above 1
 }
 
 vec3 grade(vec3 c) {
-    vec3 e = srgb_encode(c / pc.q.y);
+    vec3 e = srgb_encode(max(c, vec3(0.0)) / pc.q.y);
     e += pc.adj.x;
     e = (e - 0.5) * pc.adj.y + 0.5;
     e = mix(vec3(dot(e, vec3(0.2126, 0.7152, 0.0722))), e, pc.adj.z);
@@ -60,11 +54,29 @@ vec3 pq(vec3 nits) {
 void main() {
     ivec2 at = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(at, pc.size))) return;
-    vec3 c = max(texelFetch(src, at + pc.offset, 0).rgb, vec3(0.0));
+    vec3 c = texelFetch(src, at + pc.offset, 0).rgb;
     if (pc.p.z > 0.5) c = srgb_decode(clamp(c, 0.0, 1.0));
+    c = mix(c, vec3(0.0), isnan(c));
+    if (pc.p.w != 0.0) c = hdr_eotf(c, pc.p.w);
     if (pc.q.x > 0.5) c = grade(c);
     if (pc.cv[0].w > 0.5) c = vision(max(c, vec3(0.0)), pc.p.y / pc.p.x);
-    const mat3 to2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
-    vec3 nits = min(max(to2020 * c, vec3(0.0)) * pc.p.x, vec3(pc.p.y));
-    imageStore(dst, at, vec4(pq(nits), 1.0));
+    // Rec. 709 -> Rec. 2020 (ITU-R BT.2087, row-major via c * M)
+    const mat3 BT709_TO_BT2020 = mat3(0.6274038960, 0.3292830384, 0.0433130657,
+                                      0.0690972894, 0.9195403951, 0.0113623156,
+                                      0.0163914388, 0.0880133078, 0.8955952532);
+    c = c * BT709_TO_BT2020;
+    // Mid-grey gamut compression for any negative Rec. 2020 excursion (identity when all channels >= 0)
+    float gray = dot(c, vec3(0.2627002120, 0.6779980715, 0.0593017165));
+    const float MID_GRAY_GAMMA = log(1.0 / pow(10.0, 0.75)) / log(0.5);
+    vec3 encoded = hdr_signed_pow(c, 1.0 / MID_GRAY_GAMMA);
+    float encoded_gray = pow(max(gray, 0.0), 1.0 / MID_GRAY_GAMMA);
+    float lowest = min(0.0, min(encoded.r, min(encoded.g, encoded.b)));
+    float distance = encoded_gray - lowest;
+    float ratio = distance == 0.0 ? 0.0 : -lowest / distance;
+    c = hdr_signed_pow(mix(vec3(encoded_gray), encoded, 1.0 - ratio), MID_GRAY_GAMMA);
+    // Scale by UI reference white and apply ratio-preserving peak clamp
+    c *= pc.p.x;
+    float max_c = max(max(max(c.r, c.g), c.b), pc.p.y);
+    c *= pc.p.y / max_c;
+    imageStore(dst, at, vec4(pq(max(c, vec3(0.0))), 1.0));
 }

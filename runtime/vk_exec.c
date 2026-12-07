@@ -1245,6 +1245,9 @@ void vk_exec_pass_end(VkExec *ex) {
     ex->in_pass = 0;
     vk_exec_pass_ends++;
     int end_at = ex->recorded;
+#ifdef GAME_OOT
+    if (ex->hdr_meter_written) vk_hdr_meter_end_pass(ex);
+#endif
 #ifdef GAME_NS2
     vk_exec_oq_after_pass(ex);   // the predicate words of the samples-passed reports of the pass
 #endif
@@ -1823,6 +1826,9 @@ static void par_fragment_barrier(VkCommandBuffer cb) {   // as relaxed_pass_barr
 void vk_exec_par_restart(VkExec *ex) {
     vk_exec_oq_worker_close(ex);
     vkCmdEndRendering(ex->cb);
+#ifdef GAME_OOT
+    if (ex->hdr_meter_written) vk_hdr_meter_end_pass(ex);
+#endif
     memory_barrier(ex->cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                    VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
     vkCmdBeginRendering(ex->cb, par_ri);
