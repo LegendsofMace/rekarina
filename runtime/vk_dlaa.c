@@ -3086,7 +3086,7 @@ int vk_dlaa_hudless_wanted;
 uint32_t vk_dlaa_hl_want_w, vk_dlaa_hl_want_h;   // the game picture's size the present takes the copy at (gfx_present.c)
 static void hudless(VkCommandBuffer cb, VkImage src, uint32_t w, uint32_t h) {
     const VkCtx *c = vk_ctx();
-    int hdr = vk_hdr_wanted() && !vk_hdr_native();
+    int hdr = vk_hdr_active() && !vk_hdr_native();
     if (vk_hdr_native()) return;
     VkFormat fmt = hdr ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     if (D.hl && (D.hl_w != w || D.hl_h != h || D.hl_fmt != fmt)) {

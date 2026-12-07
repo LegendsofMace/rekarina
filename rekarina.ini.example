@@ -329,6 +329,8 @@
 # hdr_peak_nits = 1000
 # hdr_game_nits = 203
 # hdr_ui_nits = 203
+# UI EOTF emulation for HDR PsychoV35 (applies to both the game HUD and the Rekarina menu): off (sRGB), 2.2, or 2.4.
+# hdr_ui_eotf = 2.2
 # Render EOTF emulation for HDR PsychoV35: off (linear), 2.2, or 2.4 (fits peak so highlights still reach hdr_peak_nits).
 # hdr_gamma = off
 # Highlight hue clip emulation in percent (0 to 100; PsychoV only).

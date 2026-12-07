@@ -1649,6 +1649,8 @@ static void tab_screen(float scale) {
         static const char *const eotf_vals[] = {"off", "2.2", "2.4"};
         const char *eotf_names[] = {menu_text(UI_MENU_OFF), "2.2", "2.4"};
         if (!hdr_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
+        opt_choice_list("REKARINA_HDR_UI_EOTF", UI_MENU_HDR_UI_EOTF, eotf_vals, eotf_names, 3, UI_MENU_HDR_UI_EOTF_DESC);
+        if (!hdr_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
         opt_choice_list("REKARINA_HDR_GAMMA", UI_MENU_HDR_GAMMA, eotf_vals, eotf_names, 3, UI_MENU_HDR_GAMMA_DESC);
     }
     if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);

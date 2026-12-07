@@ -151,6 +151,7 @@ typedef struct {
     float peak, game, ui;
     float gamma;
 #ifdef GAME_OOT
+    float ui_eotf;
     float adaptation_target, adaptation_min, adaptation_max;
 #endif
     float tm[4 * VK_HDR_PARAMS];
@@ -163,6 +164,7 @@ static void nits_read(Nits *n) {
     n->ui = clampf((float)cfg_double("REKARINA_HDR_UI_NITS"), 48.0f, 500.0f);
 #ifdef GAME_OOT
     n->gamma = eotf_code(cfg_value("REKARINA_HDR_GAMMA"));
+    n->ui_eotf = eotf_code(cfg_value("REKARINA_HDR_UI_EOTF"));
     float mapper = vk_hdr_psychov() ? 9.0f : 0.0f;
     float *t = n->tm;
     t[0] = n->peak, t[1] = n->game, t[2] = n->ui, t[3] = mapper;
@@ -178,7 +180,7 @@ static void nits_read(Nits *n) {
     int adapt_ok = vk_hdr_adaptation_supported();
     t[17] = !strcmp(midgray, "render") ? 0.0f : (adapt_ok && !strcmp(midgray, "adaptation")) ? 2.0f : 1.0f;
     t[18] = cfg_bool("REKARINA_HDR_MATCH_SLOPE") ? 1.0f : 0.0f;
-    t[19] = 0.0f;   // UI EOTF (wired in 30b)
+    t[19] = mapper == 9.0f ? n->ui_eotf : 0.0f;
     t[20] = clampf((float)cfg_double("REKARINA_HDR_BLOOM"), 0.0f, 100.0f) / 50.0f;
     t[21] = clampf((float)cfg_double("REKARINA_HDR_LOCAL_EXPOSURE"), 0.0f, 100.0f) / 50.0f;
     n->adaptation_target = clampf((float)cfg_double("REKARINA_HDR_ADAPTATION_TARGET"), 1.0f, 100.0f) / 100.0f;
@@ -832,9 +834,14 @@ VkImage vk_hdr_encode(VkCommandBuffer cb, unsigned slot, VkImage src, VkFormat f
          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &oi}};
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.enc);
     rec_push(H.push, cb, VK_PIPELINE_BIND_POINT_COMPUTE, H.enc_layout, 0, 2, w);
+#ifdef GAME_OOT
+    float ui_eotf = vk_hdr_psychov() ? n.ui_eotf : 0.0f;
+#else
+    float ui_eotf = 0.0f;
+#endif
     struct { int32_t offset[2], size[2]; float p[4], adj[4], q[4], cv[12]; } pc = {
-        {crop[0], crop[1]}, {crop[2], crop[3]}, {n.ui, n.peak, decode ? 1.0f : 0.0f, 0}, {adj[0], adj[1], adj[2], adj[3]},
-        {grade ? 1.0f : 0.0f, n.game / n.ui, 0, 0}, {0}};
+        {crop[0], crop[1]}, {crop[2], crop[3]}, {n.ui, n.peak, decode ? 1.0f : 0.0f, ui_eotf},
+        {adj[0], adj[1], adj[2], adj[3]}, {grade ? 1.0f : 0.0f, n.game / n.ui, 0, 0}, {0}};
     memcpy(pc.cv, cv, sizeof pc.cv);
     vkCmdPushConstants(cb, H.enc_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cb, ((uint32_t)crop[2] + 7) / 8, ((uint32_t)crop[3] + 7) / 8, 1);
@@ -935,7 +942,13 @@ void vk_hdr_ui_compose(VkCommandBuffer cb, VkImageView dst_view, VkFormat fmt, u
     VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = 0, .descriptorCount = 1,
                                .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
     rec_push(H.push, cb, VK_PIPELINE_BIND_POINT_GRAPHICS, H.ui_layout, 0, 1, &wr);
-    float pc[4] = {nits().ui, 0, 0, 0};
+    Nits n = nits();
+#ifdef GAME_OOT
+    float eotf = vk_hdr_psychov() ? n.ui_eotf : 0.0f;
+#else
+    float eotf = 0.0f;
+#endif
+    float pc[4] = {n.ui, eotf, 0, 0};
     vkCmdPushConstants(cb, H.ui_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
     vkCmdDraw(cb, 3, 1, 0, 0);
     vkCmdEndRendering(cb);
