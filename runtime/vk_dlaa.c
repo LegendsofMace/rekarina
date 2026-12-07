@@ -1757,6 +1757,7 @@ static void fg_camera(const float *v, const double m[16]) {
 // The pass, recorded through the recorder like the replay's own commands. 0: no camera this frame (the vectors stay
 // zero and DLSS starts a new history). bias > 0 with this frame's G-buffer classes (D.ids) also writes e->mask, the
 // bias mask (dlaa_mv.comp); *masked says whether it did.
+static void skin_pose_note(const struct Size *e, int zfit, float jx, float jy);   // REKARINA_SKIN_MOTION (end of file)
 static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float jy, float bias, int *masked,
                    const float *projection_camera, ProjectionHistory *next) {
     *masked = 0;
@@ -1958,6 +1959,16 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     // the characters' own motion over the camera's (vk_exec_draw.c, per-object motion)
     uint64_t c0 = T.on > 0 ? kern_now_ns() : 0;
     if (D.cam_size == CAM_BLOCK && vk_mvobj_execute(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h)) full_barrier(cb);
+#ifdef GAME_OOT
+    // REKARINA_SKIN_MOTION (docs/skin-motion.md): OoT's skinned draws over the camera's motion, from their last-frame
+    // pose (vk_exec_draw.c, vk_skin_motion.inc). Off: vk_dlaa_model_motion is 0 and nothing here runs.
+    if (vk_dlaa_model_motion() && D.cam_size == OCAM_BLOCK && cr) {
+        uint64_t skin_token = projection_camera ? D.projection.sample.token : 0;
+        if (vk_fg_pose_prepare(ex, D.cam_addr, D.depth.image, w, h, skin_token) && !D.reset &&
+            vk_mvobj_execute_tok(ex, D.cam_addr, e->mv_view, zv, D.depth.format, w, h, skin_token))
+            full_barrier(cb);
+    }
+#endif
     if (T.on > 0) T.cpu_mv += kern_now_ns() - c0;
     times_mark(cb, T_OBJ);
     if (T.on > 0) T.used[T.slot] = 1;   // the DLSS marks follow in evaluate
@@ -1967,6 +1978,7 @@ static int mv_pass(VkExec *ex, struct Size *e, VkImageView zv, float jx, float j
     else e->chars_ok = 0;
     if (zfit && bias > 0) D.masked++;
     e->dist_cur ^= 1, e->dist_ok = zfit;
+    skin_pose_note(e, zfit, jx, jy);   // REKARINA_SKIN_MOTION: returns at once when off
     *masked = use || (zfit && bias > 0);
     return 1;
 }
