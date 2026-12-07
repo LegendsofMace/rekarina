@@ -209,10 +209,12 @@ extern "C" NX2SL_API int nx2sl_frame_with_interface(VkCommandBuffer cb, const Nx
     sl::FrameToken *t = token(frame);
     if (!t) return 0;
     sl::ViewportHandle vp(0);
-    const bool valid_inputs = enable && depth && mv && cam;
-    bool recompose = valid_inputs && hudless && interface_coverage &&
+    const bool have_inputs = enable && depth && mv && cam;
+    bool recompose = have_inputs && hudless && interface_coverage &&
         interface_coverage->width == out_w && interface_coverage->height == out_h &&
         hudless->width == out_w && hudless->height == out_h;
+    if (g_recomposition && !recompose) enable = 0;
+    const bool valid_inputs = enable && depth && mv && cam;
     RecompositionMetadata metadata{};
     if (recompose) {
         metadata = {out_w, out_h, mv->width, mv->height, uint32_t(hudless->format), uint32_t(mv->format),
@@ -239,7 +241,7 @@ extern "C" NX2SL_API int nx2sl_frame_with_interface(VkCommandBuffer cb, const Nx
         c.depthInverted = sl::Boolean::eFalse;
         c.cameraMotionIncluded = sl::Boolean::eTrue;
         c.motionVectors3D = sl::Boolean::eFalse;
-        c.reset = cam->reset || g_recomposition != recompose || metadata_changed ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+        c.reset = cam->reset || g_mode != 1 || g_recomposition != recompose || metadata_changed ? sl::Boolean::eTrue : sl::Boolean::eFalse;
         p_constants(c, *t, vp);
     }
     sl::Resource depth_resource = valid_inputs ? resource(depth) : sl::Resource{};
@@ -264,6 +266,7 @@ extern "C" NX2SL_API int nx2sl_frame_with_interface(VkCommandBuffer cb, const Nx
         tagging = (t = token(frame)) ? p_tag(*t, vp, tags, 4, (sl::CommandBuffer *)cb) : sl::Result::eErrorMissingInputParameter;
     }
     if (tagging != sl::Result::eOk) enable = 0;
+    if (g_recomposition && !recompose) enable = 0;
     // Off keeps the resources (the SDK's guide for pause menus): the game turns generation off in every frame without
     // a camera, which the pause screens are, and on again when the camera is back. Freeing them at each switch cost
     // 400-750 ms a frame for four or five frames when they were made again; kept on instead, generation blended whole
@@ -274,23 +277,25 @@ extern "C" NX2SL_API int nx2sl_frame_with_interface(VkCommandBuffer cb, const Nx
     if (dynamic && g_dynamic_ok == 0) dynamic = 0;
     int changed = enable && (frames != g_set_frames || dynamic != g_set_dynamic || (dynamic && g_target != g_set_target));
     if (changed && g_mode == 1) g_mode = -1;
-    if ((enable != 0) != g_mode || recompose != g_recomposition || (recompose && metadata_changed)) {
+    bool want_recompose = enable ? recompose : g_recomposition;
+    const RecompositionMetadata active_metadata = recompose ? metadata : g_recomposition_metadata;
+    if ((enable != 0) != g_mode || want_recompose != g_recomposition || (recompose && metadata_changed)) {
         sl::DLSSGOptions o{};
         o.mode = !enable ? sl::DLSSGMode::eOff : dynamic ? sl::DLSSGMode::eDynamic : sl::DLSSGMode::eOn;
         o.numFramesToGenerate = (uint32_t)(frames < 1 ? 1 : frames);
         o.dynamicTargetFrameRate = dynamic ? g_target : 0.0f;
         o.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
-        o.enableUserInterfaceRecomposition = recompose ? sl::Boolean::eTrue : sl::Boolean::eFalse;
-        if (recompose) {
-            o.colorWidth = out_w;
-            o.colorHeight = out_h;
-            o.colorBufferFormat = hudless->format;
-            o.mvecDepthWidth = mv->width;
-            o.mvecDepthHeight = mv->height;
-            o.mvecBufferFormat = mv->format;
-            o.depthBufferFormat = depth->format;
-            o.hudLessBufferFormat = hudless->format;
-            o.uiBufferFormat = interface_coverage->format;
+        o.enableUserInterfaceRecomposition = want_recompose ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+        if (want_recompose) {
+            o.colorWidth = active_metadata[0];
+            o.colorHeight = active_metadata[1];
+            o.colorBufferFormat = active_metadata[4];
+            o.mvecDepthWidth = active_metadata[2];
+            o.mvecDepthHeight = active_metadata[3];
+            o.mvecBufferFormat = active_metadata[5];
+            o.depthBufferFormat = active_metadata[6];
+            o.hudLessBufferFormat = active_metadata[4];
+            o.uiBufferFormat = active_metadata[7];
         }
         sl::Result r = p_dlssg_options(vp, o);
         static int said;
@@ -300,17 +305,18 @@ extern "C" NX2SL_API int nx2sl_frame_with_interface(VkCommandBuffer cb, const Nx
             else if (dynamic) say("dlssg: frame generation on, dynamic, aiming at %.0f fps (%d), output %ux%u", g_target, (int)r, out_w, out_h);
             else say("dlssg: frame generation on, %dx (%d), output %ux%u", frames + 1, (int)r, out_w, out_h);
         }
-        if (r != sl::Result::eOk && recompose) {
+        if (r != sl::Result::eOk && want_recompose && enable) {
             // Ordinary FG can still use the accepted HUD-less and UI Alpha tags.
             o.enableUserInterfaceRecomposition = sl::Boolean::eFalse;
+            want_recompose = false;
             recompose = false;
             r = p_dlssg_options(vp, o);
             say("dlssg: frame generation retry without interface recomposition (%d), keeping UI inputs", (int)r);
         }
         if (r != sl::Result::eOk) return 0;
-        if (recompose != g_recomposition) say("dlssg: interface recomposition %s", recompose ? "on" : "off");
-        g_recomposition = recompose;
-        g_recomposition_metadata = recompose ? metadata : RecompositionMetadata{};
+        if (want_recompose != g_recomposition) say("dlssg: interface recomposition %s", want_recompose ? "on" : "off");
+        g_recomposition = want_recompose;
+        g_recomposition_metadata = want_recompose ? active_metadata : RecompositionMetadata{};
         g_mode = enable != 0;
         if (enable) g_set_frames = frames, g_set_dynamic = dynamic, g_set_target = g_target;
     }

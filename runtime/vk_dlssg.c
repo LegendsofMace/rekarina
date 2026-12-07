@@ -571,8 +571,12 @@ int vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImageV
     // frame before it is the last one before the pause. A library of version 3 frees them when off (400-750 ms a
     // frame for four or five frames at each inventory opening): with it generation stays on through such frames once
     // it went on, as before.
-    static int went_on, was_on;
+    int have_hudless = have && hudless && hudless_view;
+    int have_coverage = have_hudless && interface_coverage && interface_coverage_view;
+    static int went_on, was_on, recomp_seen;
+    if (have_coverage && !menu_is_open() && S.retains && S.frame_with_interface) recomp_seen = 1;
     int on = (have || (went_on && !S.retains)) && !menu_is_open();
+    if (S.retains && S.frame_with_interface && recomp_seen && !have_coverage) on = 0;
     if (on) went_on = 1;
     if (on && have && S.retains && !was_on) reset = 1;
     was_on = on;
@@ -609,8 +613,6 @@ int vk_dlssg_frame(VkCommandBuffer cb, VkExtent2D ext, VkImage hudless, VkImageV
     Nx2SlImage zc = {interface_coverage, interface_coverage_view, VK_FORMAT_R16_SFLOAT, ext.width, ext.height,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT};
-    int have_hudless = have && hudless && hudless_view;
-    int have_coverage = have_hudless && interface_coverage && interface_coverage_view;
     gs_note(S.cur, have, reset, on, k.pos, k.fwd);
     if (S.frame_with_interface) {
         S.frame_with_interface(cb, have ? &zd : NULL, have ? &zm : NULL, have_hudless ? &zh : NULL,
