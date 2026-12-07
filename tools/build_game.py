@@ -233,9 +233,9 @@ DEFAULT_DEPS = ROOT / 'toolchain' / 'deps-mingw'
 # Runtime sources compiled per install, not in the library: romfs.c includes romfs_config.h, patches.c and ov_zstd.c
 # the patches.h of the player's game version (its patch page is the page after that version's main; ov_zstd.c's host
 # functions sit on it). mouse_direct.c, oot_fps.c, oot_dash.c, oot_sunfit.c, oot_farshadow.c, oot_options.c,
-# oot_menu_mouse.c, oot_texheap.c and oot_boxlight.c also register host callbacks relative to that version's patch page.
+# oot_menu_mouse.c, oot_texheap.c, oot_boxlight.c and wide_ui.c also register host callbacks relative to that version's patch page.
 INSTALL_SIDE = {'romfs.c', 'patches.c', 'ov_zstd.c', 'mouse_direct.c', 'oot_fps.c', 'oot_dash.c', 'oot_sunfit.c',
-                'oot_farshadow.c', 'oot_options.c', 'oot_menu_mouse.c', 'oot_texheap.c', 'oot_boxlight.c'}
+                'oot_farshadow.c', 'oot_options.c', 'oot_menu_mouse.c', 'oot_texheap.c', 'oot_boxlight.c', 'wide_ui.c'}
 LIB_NAME = 'librekarina.a'
 AR = UCRT / 'llvm-ar.exe' if WIN else on_path('llvm-ar')
 WINDRES = UCRT / 'windres.exe'   # runtime/rekarina.rc: the manifest of rekarina.exe

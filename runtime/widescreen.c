@@ -32,6 +32,7 @@
 #include "host.h"
 #include "ui/menu.h"
 #include "vk_dlaa.h"
+#include "wide_ui.h"
 
 #define GAME_W 2560   // the picture, main+0x1202ee0 and main+0x31f39f4
 #define GAME_H 1440
@@ -90,6 +91,9 @@ static unsigned picture_height(void) {
 static double scale_k = 1.0;
 double wide_scale_k(void) { return scale_k; }
 
+static float active_aspect = (float)GAME_W / (float)GAME_H;
+float wide_aspect_ratio(void) { return active_aspect; }
+
 // A picture narrower than 16:9: the factor the camera's vertical angle takes (the set fov, resolution.c res_fov_live)
 // so it sees across what 16:9 sees. It multiplies the angle, not its tangent: (16/9) / ratio is exact for small
 // angles and widens a 45 to 60 degree view by up to 1 to 2 % more across than 16:9 at 16:10 (1.111 against the exact
@@ -145,6 +149,7 @@ uint64_t wide_heap_extra_kib(void) {
 void wide_init(void) {
     int so = rt_patch_set("wide_out"), ss = rt_patch_set("wide_scene"), sa = rt_patch_set("wide_aspect"),
         sh = rt_patch_set("wide_hud"), sm = rt_patch_set("wide_movie");
+    wide_ui_init();   // active at 16:9 too so Custom HUD placement works live without restart
     // The scene's share of the picture is not a size in this set: the game's GPU-time dynamic resolution sets it each
     // frame (3/4 of the picture at most), and writing other sizes into wide_scene's constant or the 1920x1080 render
     // sizes left the light target where the controller put it. DLSS's modes fix the share through res_fixed instead
@@ -164,6 +169,7 @@ void wide_init(void) {
     // wider than 16:9: the UI squeezed across, the movies with margins at the sides; narrower: squeezed from top and
     // bottom, the movies with margins above and below
     float match = 16.0f / 9.0f, ratio = (float)ow / oh, tolerance = 0.01f;
+    active_aspect = ratio;
     float squeeze = ratio > match ? match / ratio : 1.0f, squeeze_y = ratio < match ? ratio / match : 1.0f;
     float ui[2] = {2.0f / 3840.0f, 2.0f / 2160.0f}, squeeze4[4] = {squeeze, squeeze, squeeze, squeeze};
     float squeeze4_y[4] = {squeeze_y, squeeze_y, squeeze_y, squeeze_y};

@@ -1288,28 +1288,43 @@ static void row_game_lang(void) {
     opt_choice_list("REKARINA_LANG", UI_MENU_GAME_LANG, vals, names, n + 1, UI_MENU_GAME_LANG_DESC, cur);
 }
 
-// The frame limit (frame_rate.c): unset, the older fps60 = 0 still means 30. The monitor choice shows the rate it gives.
+// The frame limit (frame_rate.c limit_parse): the monitor's rate, or Custom with a slider for any whole rate from 30 to
+// 240 (a fixed list of 30, 60, 120 ... left the rates between out, 72 or 141 on a 144 Hz monitor). The first row is
+// "##fps_mode", so the slider keeps the setting's own key (the Mods tab's frame limit button goes to "fps_mode").
 static void row_fps_limit() {
-    // 40 and 45: the Steam Deck's screen runs at 40 to 60 Hz (the OLED to 90); 40 divides 40 and 120 Hz evenly
-    // 240: the most the game's physics takes (frame_rate.c LIMIT_MAX_HZ), "no limit" for every monitor up to 240 Hz
-    // half: the monitor's rate halved, two refreshes a frame with V-Sync (frame_rate.c limit_div)
-    static const char *const vals[] = {"30", "40", "45", "60", "90", "120", "144", "240", "half", "display"};
-    static const UiTextId ids[] = {UI_MENU_FPS_30,  UI_MENU_FPS_40,  UI_MENU_FPS_45,       UI_MENU_FPS_60,   UI_MENU_FPS_90,
-                                   UI_MENU_FPS_120, UI_MENU_FPS_144, UI_MENU_FPS_UNLIMITED, UI_MENU_FPS_HALF, UI_MENU_FPS_DISPLAY};
-    enum { N = sizeof vals / sizeof *vals };
-    const char *names[N];
-    for (int i = 0; i < N; i++) names[i] = menu_text(ids[i]);
-    static char display[64], half[96];
-    double hz = gfx_window_refresh_hz();
-    if (hz > 0) {
-        snprintf(display, sizeof display, menu_text(UI_MENU_FPS_DISPLAY_HZ), hz);
-        names[N - 1] = display;
-        snprintf(half, sizeof half, menu_text(UI_MENU_FPS_HALF_HZ), hz / 2 < 30 ? 30.0 : hz / 2);
-        names[N - 2] = half;
-    }
+#ifndef GAME_OOT   // TotK: unset with the older fps60 = 0 is a limit of 30; written as such, the limit stays the same
     const char *set = cfg_get("REKARINA_FPS_LIMIT"), *old = cfg_get("REKARINA_FPS60");
-    int cur = (!set || !*set) && old && !strcmp(old, "0") ? 0 : -1;
-    opt_choice_list("REKARINA_FPS_LIMIT", UI_MENU_FPS_LIMIT, vals, names, N, UI_MENU_FPS_LIMIT_DESC, cur);
+    if ((!set || !*set) && old && !strcmp(old, "0")) cfg_set("REKARINA_FPS_LIMIT", "30");
+#endif
+    static int last_custom;   // the slider's value when Monitor was chosen, for a way back to it this session
+    const bool custom = strcmp(cfg_value("REKARINA_FPS_LIMIT"), "display") != 0;
+    static char monitor[64];
+    const double hz = gfx_window_refresh_hz();
+    if (hz > 0) snprintf(monitor, sizeof monitor, menu_text(UI_MENU_FPS_DISPLAY_HZ), hz);
+    else snprintf(monitor, sizeof monitor, "%s", menu_text(UI_MENU_FPS_DISPLAY));
+    static char env_note[96];   // the slider below is greyed out by its own key; this row is not a setting's row
+    snprintf(env_note, sizeof env_note, "%s REKARINA_FPS_LIMIT", menu_text(UI_MENU_SET_BY_ENV));
+    if (cfg_from_env("REKARINA_FPS_LIMIT")) opt_disable_next_text(env_note);
+    const int step = opt_text_choice("##fps_mode", UI_MENU_FPS_LIMIT, custom ? menu_text(UI_MENU_FPS_CUSTOM) : monitor,
+                                     nullptr, UI_MENU_FPS_LIMIT_DESC);
+    const bool want = step == 2 ? !custom : step ? step > 0 : custom;   // Monitor, Custom: left / right stop at the ends
+    if (want != custom) {
+        char rate[16];
+        if (want) {   // Custom starts at the rate the monitor gave, so the limit does not jump, or where it was left
+            const int from_monitor = hz >= 30 ? (int)fmin(240, floor(hz + 0.5)) : 60;
+            snprintf(rate, sizeof rate, "%d", last_custom ? last_custom : from_monitor);
+        } else {
+            last_custom = (int)fmin(240, fmax(30, cfg_double("REKARINA_FPS_LIMIT")));
+            snprintf(rate, sizeof rate, "display");
+        }
+        cfg_set("REKARINA_FPS_LIMIT", rate);
+        opt_save_soon();
+        return;   // the slider shows from the next frame on
+    }
+    if (!custom) return;
+    opt_slider("REKARINA_FPS_LIMIT", UI_MENU_FPS_CUSTOM_LIMIT, 30, 240, UI_MENU_FPS_CUSTOM_LIMIT_DESC, 1, "%.0f FPS");
+    // Back to the default (Y, Delete) is the monitor's rate in OoT: the slider goes, the cursor goes to the row above
+    if (!strcmp(cfg_value("REKARINA_FPS_LIMIT"), "display")) opt_focus_key("fps_mode");
 }
 
 // The menu's name of a REKARINA_VK_PRESENT mode (gfx_window_present_mode); NULL for another.
@@ -1352,10 +1367,10 @@ static void rows_color(void) {
     }
     bool moved = opt_slider("REKARINA_COLOR_BRIGHTNESS", UI_MENU_COLOR_BRIGHTNESS, -30, 30, UI_MENU_COLOR_BRIGHTNESS_DESC, 1,
                             "%+.0f %%");
-    moved |= opt_slider("REKARINA_COLOR_CONTRAST", UI_MENU_COLOR_CONTRAST, 70, 150, UI_MENU_COLOR_CONTRAST_DESC, 5, "%.0f %%");
-    moved |= opt_slider("REKARINA_COLOR_SATURATION", UI_MENU_COLOR_SATURATION, 50, 200, UI_MENU_COLOR_SATURATION_DESC, 5,
+    moved |= opt_slider("REKARINA_COLOR_CONTRAST", UI_MENU_COLOR_CONTRAST, 70, 150, UI_MENU_COLOR_CONTRAST_DESC, 1, "%.0f %%");
+    moved |= opt_slider("REKARINA_COLOR_SATURATION", UI_MENU_COLOR_SATURATION, 50, 200, UI_MENU_COLOR_SATURATION_DESC, 1,
                         "%.0f %%", nullptr, nullptr, true);   // a factor: logarithmic, 100 % in the middle
-    moved |= opt_slider("REKARINA_COLOR_GAMMA", UI_MENU_COLOR_GAMMA, 0.8f, 1.2f, UI_MENU_COLOR_GAMMA_DESC, 0.02f, "%.2f");
+    moved |= opt_slider("REKARINA_COLOR_GAMMA", UI_MENU_COLOR_GAMMA, 0.8f, 1.2f, UI_MENU_COLOR_GAMMA_DESC, 0.01f, "%.2f");
     if (moved && strcmp(cfg_value("REKARINA_COLOR_PRESET"), "custom")) {
         cfg_set("REKARINA_COLOR_PRESET", "custom");
         cfg_save();
@@ -1366,10 +1381,11 @@ static void rows_color(void) {
     opt_choice("REKARINA_COLOR_VISION", UI_MENU_COLOR_VISION, kinds, 4, UI_MENU_COLOR_VISION_DESC);
     if (strcmp(cfg_value("REKARINA_COLOR_VISION"), "off"))
         opt_slider("REKARINA_COLOR_VISION_STRENGTH", UI_MENU_COLOR_VISION_STRENGTH, 0, 100,
-                   UI_MENU_COLOR_VISION_STRENGTH_DESC, 5, "%.0f %%");
+                   UI_MENU_COLOR_VISION_STRENGTH_DESC, 1, "%.0f %%");
 }
 
 extern "C" int wide_available(void);
+extern "C" int wide_ui_available(void);
 extern "C" const char *vk_ffx_versions(void);   // vk_ffx.cpp: "" until AMD's library is loaded
 extern "C" const char *vk_ffx_running(void);    // vk_ffx.cpp: the version of the newest FSR context, "" before one
 extern "C" int vk_ffx_fsr4_offered(int *why);   // vk_ffx.cpp: FSR 4.1 can run here; *why 1 card or driver, 2 old library
@@ -1542,9 +1558,9 @@ static void rows_upscale(void) {
         if (!vk_dlss5_offered()) opt_disable_next_text(nr_note);
         opt_toggle("REKARINA_DLSS5", UI_MENU_DLSS5, UI_MENU_DLSS5_DESC);
         if (vk_dlss5_offered() && cfg_bool("REKARINA_DLSS5")) {
-            opt_slider("REKARINA_DLSS5_SCALE", UI_MENU_DLSS5_SCALE, 25, 100, UI_MENU_DLSS5_SCALE_DESC, 5, "%.0f %%", nr_note);
-            opt_slider("REKARINA_DLSS5_DETAIL", UI_MENU_DLSS5_DETAIL, 0, 300, UI_MENU_DLSS5_DETAIL_DESC, 2, "%.0f %%");
-            opt_slider("REKARINA_DLSS5_COLOR", UI_MENU_DLSS5_COLOR, 0, 200, UI_MENU_DLSS5_COLOR_DESC, 2, "%.0f %%");
+            opt_slider("REKARINA_DLSS5_SCALE", UI_MENU_DLSS5_SCALE, 25, 100, UI_MENU_DLSS5_SCALE_DESC, 1, "%.0f %%", nr_note);
+            opt_slider("REKARINA_DLSS5_DETAIL", UI_MENU_DLSS5_DETAIL, 0, 300, UI_MENU_DLSS5_DETAIL_DESC, 1, "%.0f %%");
+            opt_slider("REKARINA_DLSS5_COLOR", UI_MENU_DLSS5_COLOR, 0, 200, UI_MENU_DLSS5_COLOR_DESC, 1, "%.0f %%");
             static const UiTextId styles[] = {UI_MENU_DLSS5_STANDARD, UI_MENU_DLSS5_NATURAL, UI_MENU_DLSS5_CINEMATIC};
             opt_choice("REKARINA_DLSS5_STYLE", UI_MENU_DLSS5_STYLE, styles, 3, UI_MENU_DLSS5_STYLE_DESC);
         }
@@ -1584,16 +1600,44 @@ static void tab_screen(float scale) {
         static const char *const shape[] = {"16:9", "window", "16:10", "21:9", "32:9"};
         const char *shape_names[] = {"16:9", menu_text(UI_MENU_GAME_RES_NATIVE), "16:10", "21:9", "32:9"};
         opt_choice_list("REKARINA_GAME_ASPECT", UI_MENU_GAME_ASPECT, shape, shape_names, 5, UI_MENU_GAME_ASPECT_DESC);
-#ifdef GAME_OOT   // the HUD's groups at the picture's edges (oot_hud_edges.c)
-        opt_toggle("REKARINA_HUD_EDGES", UI_MENU_HUD_EDGES, UI_MENU_HUD_EDGES_DESC);
+#ifdef GAME_OOT   // ultrawide HUD edge anchoring and custom placement (wide_ui.c, replacing oot_hud_edges.c)
+        if (wide_ui_available()) {
+            static const UiTextId hud_modes[] = {UI_MENU_HUD_LAYOUT_EDGES, UI_MENU_HUD_CENTER, UI_MENU_HUD_CUSTOM};
+            opt_choice("REKARINA_HUD_LAYOUT", UI_MENU_HUD_LAYOUT, hud_modes, 3, UI_MENU_HUD_LAYOUT_DESC);
+            if (!strcmp(cfg_value("REKARINA_HUD_LAYOUT"), "custom")) {
+                opt_slider("REKARINA_HUD_HEALTH_X", UI_MENU_HUD_HEALTH_X, -15, 15, UI_MENU_HUD_POS_X_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_HEALTH_Y", UI_MENU_HUD_HEALTH_Y, -15, 15, UI_MENU_HUD_POS_Y_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_HEALTH_SCALE", UI_MENU_HUD_HEALTH_SCALE, 75, 125, UI_MENU_HUD_SCALE_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_BUTTONS_X", UI_MENU_HUD_BUTTONS_X, -15, 15, UI_MENU_HUD_POS_X_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_BUTTONS_Y", UI_MENU_HUD_BUTTONS_Y, -15, 15, UI_MENU_HUD_POS_Y_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_BUTTONS_SCALE", UI_MENU_HUD_BUTTONS_SCALE, 75, 125, UI_MENU_HUD_SCALE_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_MINIMAP_X", UI_MENU_HUD_MINIMAP_X, -15, 15, UI_MENU_HUD_POS_X_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_MINIMAP_Y", UI_MENU_HUD_MINIMAP_Y, -15, 15, UI_MENU_HUD_POS_Y_DESC, 1, "%.0f %%");
+                opt_slider("REKARINA_HUD_MINIMAP_SCALE", UI_MENU_HUD_MINIMAP_SCALE, 75, 125, UI_MENU_HUD_SCALE_DESC, 1, "%.0f %%");
+                if (opt_button("##hud_reset", UI_MENU_HUD_RESET, UI_MENU_HUD_RESET_DESC)) {
+                    cfg_set("REKARINA_HUD_HEALTH_X", "0");
+                    cfg_set("REKARINA_HUD_HEALTH_Y", "0");
+                    cfg_set("REKARINA_HUD_HEALTH_SCALE", "100");
+                    cfg_set("REKARINA_HUD_BUTTONS_X", "0");
+                    cfg_set("REKARINA_HUD_BUTTONS_Y", "0");
+                    cfg_set("REKARINA_HUD_BUTTONS_SCALE", "100");
+                    cfg_set("REKARINA_HUD_MINIMAP_X", "0");
+                    cfg_set("REKARINA_HUD_MINIMAP_Y", "0");
+                    cfg_set("REKARINA_HUD_MINIMAP_SCALE", "100");
+                    opt_save_soon();
+                }
+            }
+        } else {
+            opt_toggle("REKARINA_HUD_EDGES", UI_MENU_HUD_EDGES, UI_MENU_HUD_EDGES_DESC);
+        }
 #endif
     }
     row_render_scale();   // OoT: the picture's size is the game resolution row above; the scene scale applies at once
-    opt_slider("REKARINA_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 5, "%.0f %%");
+    opt_slider("REKARINA_SHARPNESS", UI_MENU_SHARPNESS, 0, 100, UI_MENU_SHARPNESS_DESC, 1, "%.0f %%");
 #ifndef GAME_OOT   // the field of view and the shadow settings are patches of TotK
-    opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 5, "%.0f %%");
+    opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC, 1, "%.0f %%");
 #else   // OoT's field of view: the set fov of recomp/patches-oot-v111.txt, when the generated C has it
-    if (rt_patch_set("fov") >= 0) opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC_OOT, 5, "%.0f %%");
+    if (rt_patch_set("fov") >= 0) opt_slider("REKARINA_FOV", UI_MENU_FOV, 70, 140, UI_MENU_FOV_DESC_OOT, 1, "%.0f %%");
 #endif
     opt_group(UI_MENU_GROUP_DETAIL);
 #ifdef GAME_OOT
@@ -1617,8 +1661,8 @@ static void tab_screen(float scale) {
 #ifndef GAME_OOT
     row_shadow_scale();
     row_shadow_range();
-    opt_slider("REKARINA_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 10, "%.0f %%");
-    opt_slider("REKARINA_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 10, "%.0f %%");
+    opt_slider("REKARINA_PCSS", UI_MENU_PCSS, 0, 200, UI_MENU_PCSS_DESC, 1, "%.0f %%");
+    opt_slider("REKARINA_CONTACT_SHADOWS", UI_MENU_CONTACT_SHADOWS, 0, 100, UI_MENU_CONTACT_SHADOWS_DESC, 1, "%.0f %%");
 #endif
     opt_group(UI_MENU_UPSCALE_GROUP);
     rows_upscale();
@@ -1640,10 +1684,10 @@ static void tab_screen(float scale) {
         opt_choice_list("REKARINA_SDR_TONEMAP", UI_MENU_SDR_TONEMAP, tm, tm_names, 2, UI_MENU_SDR_TONEMAP_DESC);
     }
 #endif
-    opt_slider("REKARINA_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 50, "%.0f", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_PEAK_NITS", UI_MENU_HDR_PEAK, 400, 10000, UI_MENU_HDR_PEAK_DESC, 1, "%.0f", nullptr, nullptr, true);
     // brightness in nits: logarithmic bars, as the eye takes light; the 203 default near the middle
-    opt_slider("REKARINA_HDR_GAME_NITS", UI_MENU_HDR_GAME, 48, 500, UI_MENU_HDR_GAME_DESC, 5, "%.0f", nullptr, nullptr, true);
-    opt_slider("REKARINA_HDR_UI_NITS", UI_MENU_HDR_UI, 48, 500, UI_MENU_HDR_UI_DESC, 5, "%.0f", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_GAME_NITS", UI_MENU_HDR_GAME, 48, 500, UI_MENU_HDR_GAME_DESC, 1, "%.0f", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_UI_NITS", UI_MENU_HDR_UI, 48, 500, UI_MENU_HDR_UI_DESC, 1, "%.0f", nullptr, nullptr, true);
 #ifdef GAME_OOT
     {
         static const char *const eotf_vals[] = {"off", "2.2", "2.4"};
@@ -1654,7 +1698,7 @@ static void tab_screen(float scale) {
         opt_choice_list("REKARINA_HDR_GAMMA", UI_MENU_HDR_GAMMA, eotf_vals, eotf_names, 3, UI_MENU_HDR_GAMMA_DESC);
     }
     if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
-    opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
+    opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 1, "%.0f %%");
     {
         static const char *const mg_vals[] = {"vanilla", "render", "adaptation"};
         const char *mg_names[] = {menu_text(UI_MENU_HDR_MIDGRAY_VANILLA), menu_text(UI_MENU_HDR_MIDGRAY_RENDER),
@@ -1663,15 +1707,15 @@ static void tab_screen(float scale) {
         opt_choice_list("REKARINA_HDR_MIDGRAY", UI_MENU_HDR_MIDGRAY, mg_vals, mg_names, 3, UI_MENU_HDR_MIDGRAY_DESC);
         if (active_pv && !strcmp(cfg_value("REKARINA_HDR_MIDGRAY"), "adaptation")) {
             opt_slider("REKARINA_HDR_ADAPTATION_TARGET", UI_MENU_HDR_ADAPTATION_TARGET, 1, 100, UI_MENU_HDR_ADAPTATION_TARGET_DESC, 1, "%.0f %%");
-            opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN, -16, 0, UI_MENU_HDR_ADAPTATION_MIN_DESC, 0.5f, "%.1f EV");
-            opt_slider("REKARINA_HDR_ADAPTATION_MAX_STOPS", UI_MENU_HDR_ADAPTATION_MAX, 0, 8, UI_MENU_HDR_ADAPTATION_MAX_DESC, 0.5f, "%.1f EV");
+            opt_slider("REKARINA_HDR_ADAPTATION_MIN_STOPS", UI_MENU_HDR_ADAPTATION_MIN, -16, 0, UI_MENU_HDR_ADAPTATION_MIN_DESC, 0.1f, "%.1f EV");
+            opt_slider("REKARINA_HDR_ADAPTATION_MAX_STOPS", UI_MENU_HDR_ADAPTATION_MAX, 0, 8, UI_MENU_HDR_ADAPTATION_MAX_DESC, 0.1f, "%.1f EV");
         }
     }
     if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
     opt_toggle("REKARINA_HDR_MATCH_SLOPE", UI_MENU_HDR_MATCH_SLOPE, UI_MENU_HDR_MATCH_SLOPE_DESC);
     if (!active_pv) opt_disable_next(UI_MENU_HDR_HUE_PSYCHOV);
     opt_slider("REKARINA_HDR_TONE_SLOPE", UI_MENU_HDR_TONE_SLOPE, 0, 100, UI_MENU_HDR_TONE_SLOPE_DESC, 1, "%.0f");
-    opt_slider("REKARINA_HDR_EXPOSURE", UI_MENU_HDR_EXPOSURE, 0, 800, UI_MENU_HDR_EXPOSURE_DESC, 5, "%.0f %%", nullptr, nullptr, true);
+    opt_slider("REKARINA_HDR_EXPOSURE", UI_MENU_HDR_EXPOSURE, 0, 800, UI_MENU_HDR_EXPOSURE_DESC, 1, "%.0f %%", nullptr, nullptr, true);
     opt_slider("REKARINA_HDR_HIGHLIGHTS", UI_MENU_HDR_HIGHLIGHTS, 0, 100, UI_MENU_HDR_HIGHLIGHTS_DESC, 1, "%.0f");
     opt_slider("REKARINA_HDR_SHADOWS", UI_MENU_HDR_SHADOWS, 0, 100, UI_MENU_HDR_SHADOWS_DESC, 1, "%.0f");
     opt_slider("REKARINA_HDR_CONTRAST", UI_MENU_HDR_CONTRAST, 0, 100, UI_MENU_HDR_CONTRAST_DESC, 1, "%.0f");
@@ -1680,7 +1724,7 @@ static void tab_screen(float scale) {
     if (active_pv) opt_disable_next(UI_MENU_HDR_LOCAL_EXPOSURE_GAME);
     opt_slider("REKARINA_HDR_LOCAL_EXPOSURE", UI_MENU_HDR_LOCAL_EXPOSURE, 0, 100, UI_MENU_HDR_LOCAL_EXPOSURE_DESC, 1, "%.0f");
 #else
-    opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 5, "%.0f %%");
+    opt_slider("REKARINA_HDR_HUE", UI_MENU_HDR_HUE, 0, 100, UI_MENU_HDR_HUE_DESC, 1, "%.0f %%");
 #endif
     opt_end();
 }
@@ -1788,7 +1832,7 @@ static void row_microphone(void) {
 
 static void tab_sound(float scale) {
     opt_begin("##sound", scale);
-    opt_slider("REKARINA_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 5, "%.0f %%");
+    opt_slider("REKARINA_VOLUME", UI_MENU_VOLUME, 0, 100, UI_MENU_VOLUME_DESC, 1, "%.0f %%");
     static const UiTextId channels[] = {UI_MENU_CHANNELS_AUTO, UI_MENU_CHANNELS_STEREO, UI_MENU_CHANNELS_51};
     opt_choice("REKARINA_AUDIO_CHANNELS", UI_MENU_AUDIO_CHANNELS, channels, 3, UI_MENU_AUDIO_CHANNELS_DESC);
     opt_toggle("REKARINA_BG_MUTE", UI_MENU_BG_MUTE, UI_MENU_BG_MUTE_DESC);
@@ -1800,7 +1844,7 @@ static void tab_sound(float scale) {
     opt_toggle("REKARINA_PAD_SPEAKER", UI_MENU_PAD_SPEAKER, UI_MENU_PAD_SPEAKER_DESC);
     if (cfg_bool("REKARINA_PAD_SPEAKER")) {
         if (!pad_speaker_playing()) opt_text(UI_MENU_PAD_SPEAKER_IDLE);
-        opt_slider("REKARINA_PAD_SPEAKER_VOLUME", UI_MENU_PAD_SPEAKER_VOLUME, 0, 200, UI_MENU_PAD_SPEAKER_VOLUME_DESC, 10, "%.0f %%");
+        opt_slider("REKARINA_PAD_SPEAKER_VOLUME", UI_MENU_PAD_SPEAKER_VOLUME, 0, 200, UI_MENU_PAD_SPEAKER_VOLUME_DESC, 1, "%.0f %%");
         static const UiTextId modes[] = {UI_MENU_OFF, UI_MENU_PAD_ROUTE_PAD, UI_MENU_PAD_ROUTE_BOTH};
         static const struct { const char *key; UiTextId label; } rows[] = {
             {"REKARINA_PAD_SPEAKER_VOICE", UI_MENU_PAD_VOICE},   {"REKARINA_PAD_SPEAKER_COMPANION", UI_MENU_PAD_COMPANION},
@@ -2028,8 +2072,8 @@ static void tab_controls(float scale) {
         if (!input_pad_dualsense()) opt_disable_next(UI_MENU_DS_EXTRAS_NOTE);   // a DualSense's own (rumble_rh.c rh_extras)
         opt_toggle("REKARINA_DUALSENSE_EXTRAS", UI_MENU_DS_EXTRAS, UI_MENU_DS_EXTRAS_DESC);
     }
-    opt_slider("REKARINA_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 10, "%.0f %%");
-    opt_slider("REKARINA_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.05f, "%.2f", nullptr, nullptr,
+    opt_slider("REKARINA_RUMBLE_STRENGTH", UI_MENU_RUMBLE_STRENGTH, 0, 300, UI_MENU_RUMBLE_STRENGTH_DESC, 1, "%.0f %%");
+    opt_slider("REKARINA_RUMBLE_CURVE", UI_MENU_RUMBLE_CURVE, 0.2f, 1.5f, UI_MENU_RUMBLE_CURVE_DESC, 0.01f, "%.2f", nullptr, nullptr,
                true);   // an exponent: logarithmic, the 0.6 default near the middle
     opt_toggle("REKARINA_RUMBLE_TRIGGERS", UI_MENU_RUMBLE_TRIGGERS, UI_MENU_RUMBLE_TRIGGERS_DESC);
     opt_group(UI_MENU_GROUP_MOUSE_KEYS);
@@ -2045,8 +2089,8 @@ static void tab_controls(float scale) {
     }
     // multipliers: on a logarithmic bar the default 1 sits in the middle of the mouse speed's 0.1..10 and fine steps
     // stay reachable at both ends (0 at the left end turns the mouse camera off)
-    opt_slider("REKARINA_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.05f, "%.2f", nullptr, nullptr, true);
-    opt_slider("REKARINA_MOUSE_SENS_Y", UI_MENU_MOUSE_SENS_Y, 0.25f, 3, UI_MENU_MOUSE_SENS_Y_DESC, 0.05f, "%.2f", nullptr, nullptr,
+    opt_slider("REKARINA_MOUSE_SENS", UI_MENU_MOUSE_SENS, 0, 10, UI_MENU_MOUSE_SENS_DESC, 0.01f, "%.2f", nullptr, nullptr, true);
+    opt_slider("REKARINA_MOUSE_SENS_Y", UI_MENU_MOUSE_SENS_Y, 0.25f, 3, UI_MENU_MOUSE_SENS_Y_DESC, 0.01f, "%.2f", nullptr, nullptr,
                true);   // from 0.25: the default 1 near the middle (rekarina.ini still takes 0.1)
     opt_toggle("REKARINA_MOUSE_INVERT_Y", UI_MENU_MOUSE_INVERT_Y, UI_MENU_MOUSE_INVERT_Y_DESC);
 #ifdef _WIN32   // read by input_win.c mouse_raw only: the SDL back end (input_sdl.c) always takes relative motion
@@ -2082,10 +2126,10 @@ static void tab_controls(float scale) {
     opt_slider("REKARINA_RSTICK_DEADZONE", UI_MENU_RSTICK_DEADZONE, 0, 50, UI_MENU_STICK_DEADZONE_DESC, 1, "%.0f %%",
                pad ? stick_note[1] : nullptr, "REKARINA_STICK_DEADZONE");
 #ifndef GAME_OOT   // multiplies TotK's camera pack (camera_speed.c, romfs.c camera_overlay); a Switch 2 game has no such file
-    opt_slider("REKARINA_STICK_SENS", UI_MENU_STICK_SENS, 0.1f, 3, UI_MENU_STICK_SENS_DESC, 0.05f, "%.2f");
+    opt_slider("REKARINA_STICK_SENS", UI_MENU_STICK_SENS, 0.1f, 3, UI_MENU_STICK_SENS_DESC, 0.01f, "%.2f");
 #else   // multiplies the stick camera's turn speeds through the patch set camspeed, live (oot_options.c)
     if (rt_patch_set("camspeed") >= 0)
-        opt_slider("REKARINA_STICK_SENS", UI_MENU_STICK_SENS, 0.1f, 3, UI_MENU_STICK_SENS_DESC_OOT, 0.05f, "%.2f", nullptr,
+        opt_slider("REKARINA_STICK_SENS", UI_MENU_STICK_SENS, 0.1f, 3, UI_MENU_STICK_SENS_DESC_OOT, 0.01f, "%.2f", nullptr,
                    nullptr, true);   // a multiplier: logarithmic, the default 1 near the middle
     if (rt_patch_set("camcenter") >= 0)   // the patch set camcenter, live (oot_options.c)
         opt_toggle("REKARINA_NO_CAMERA_CENTERING", UI_MENU_NO_CAMERA_CENTERING, UI_MENU_NO_CAMERA_CENTERING_DESC);
@@ -2471,7 +2515,7 @@ static void mods_builtin_rows(void) {
     const char *lim = cfg_value("REKARINA_FPS_LIMIT");
     if (!strcmp(lim, "display")) snprintf(fps, sizeof fps, "%s", menu_text(UI_MENU_FPS_DISPLAY));
     else snprintf(fps, sizeof fps, "%s FPS", lim);
-    if (opt_button("##mods_fps60", UI_MENU_MODS_FPS60, UI_MENU_MODS_FPS60_DESC, fps)) go_to(TAB_GAME, "REKARINA_FPS_LIMIT");
+    if (opt_button("##mods_fps60", UI_MENU_MODS_FPS60, UI_MENU_MODS_FPS60_DESC, fps)) go_to(TAB_GAME, "fps_mode");
 #ifdef GAME_OOT   // OoT: the real-time step is its only built-in patch with a switch
     (void)res;
     opt_toggle("REKARINA_REALTIME", UI_MENU_REALTIME, UI_MENU_REALTIME_DESC);

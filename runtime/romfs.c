@@ -1112,7 +1112,8 @@ static void common_ui_overlay(void) {
     if (!wide_ui_cover(&fx, &fy)) return;
     uint64_t gi = lower(COMMON_UI);
     if (gi >= file_count || strcmp(entry_name(entry(gi)), COMMON_UI)) return;
-    int edges = cfg_bool("REKARINA_HUD_EDGES");
+    int wide_ui_available(void);
+    int edges = wide_ui_available() ? 0 : cfg_bool("REKARINA_HUD_EDGES");
     static const char keeps[] = "the game over screen covers only the middle 16:9 of the picture and the HUD stays there";
     double t0 = now_s();
     Overlay *base;

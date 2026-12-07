@@ -814,3 +814,19 @@ site predof_sr main 261554 94000f1b 9530fd9f   # scene composite -> bl page+0xbd
 # Relocated to free RT_PATCH_PAGE slot 0xbc0 (all v2.0.10 hooks live in 0xc30..0xff0, Substep 30c in 0xbd0..0xc20).
 set interface_draw_scope REKARINA_PATCH_INTERFACE_DRAW_SCOPE 1
 site interface_draw_scope main 154a95c 97ff6f59 94e55899   # bl main+0x15266c0 -> bl page+0xbc0 (scene_interface_draw)
+
+# Ultrawide HUD placement and custom HUD layout (runtime/wide_ui.c). On screens wider than 16:9, wide_hud squeezes the
+# 2D canvas horizontally to keep 16:9 proportions; wide_ui hooks the 2D layout engine's pane transform and size paths so
+# gameplay HUD panes can anchor to the screen's edges, span the full width, or use live custom offsets and scaling.
+# Patch page +224 (0xe0) holds a 32-bit dirty-bit mask (0 or 0x40) written by wide_ui_tick to force static panes to
+# recompute transforms after a live setting or plan change; host callbacks sit at page +0xb80..+0xbb0 (relocated from
+# +0xcc0..+0xcf0 to avoid v2.0.10 hooks).
+# Which layout functions and pane offsets the game uses are from Hookshot PR #2843 and Longshot (GPL-3.0, read for what
+# the game does; the runtime implementation is our own).
+set wide_ui REKARINA_PATCH_WIDE_UI 0
+site wide_ui main 152a730 b9400008 b9400008 @page:x16 b940e211 2a110108 b9000008   # calculate pass dirty bits: OR page+224 and store back
+site wide_ui main 152caa0 b9400008 b9400008 @page:x16 b940e211 2a110108            # transform pass dirty bits: OR page+224
+site wide_ui main 152cd98 ad4207e0 ad4207e0 94e5cf86                               # no-parent join: ldp q0, q1, [sp, #0x40]; bl page+0xbb0
+site wide_ui main 152cdd4 b9403008 b9403008 94e5cf73                               # parent transform: ldr w8, [x0, #0x30]; bl page+0xba0
+site wide_ui main 152ce64 fc04c263 fc04c263 94e5cf4b                               # translation stored: stur d3, [x19, #0x4c]; bl page+0xb90
+site wide_ui main 152ac40 2d4b0400 2d4b0400 94e5d7d0                               # drawn size: ldp s0, s1, [x0, #0x58]; bl page+0xb80

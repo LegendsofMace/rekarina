@@ -893,6 +893,32 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_PREP_NOTE] = "Builds what the game will draw before play starts, so that play never stops for it. It takes long only the first time and after a graphics driver update.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "about %d min left",
+    [UI_MENU_HUD_LAYOUT] = "HUD layout",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Where the gameplay HUD sits. Screen's edges anchors the hearts, buttons and minimap to the "
+                                "sides on ultrawide displays. Custom starts at the screen's edges and lets you move and "
+                                "resize each group. Changes at once.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Screen's edges",
+    [UI_MENU_HUD_CENTER] = "Middle 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Custom",
+    [UI_MENU_HUD_HEALTH_X] = "Hearts and magic horizontal",
+    [UI_MENU_HUD_HEALTH_Y] = "Hearts and magic vertical",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Hearts and magic size",
+    [UI_MENU_HUD_BUTTONS_X] = "Action and item buttons horizontal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Action and item buttons vertical",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Action and item buttons size",
+    [UI_MENU_HUD_MINIMAP_X] = "Minimap horizontal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minimap vertical",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Minimap size",
+    [UI_MENU_HUD_POS_X_DESC] = "Move left or right as a share of the picture's width.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Move down or up as a share of the picture's height.",
+    [UI_MENU_HUD_SCALE_DESC] = "Resize this HUD group.",
+    [UI_MENU_HUD_RESET] = "Reset HUD placement",
+    [UI_MENU_HUD_RESET_DESC] = "Restore the three HUD groups to their default positions and sizes.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Custom", [UI_MENU_FPS_CUSTOM_LIMIT] = "Custom limit",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Any rate from 30 to 240 frames per second. Unless the monitor runs with "
+                                      "variable refresh (G-Sync, FreeSync), a rate that divides its refresh rate is "
+                                      "the smoothest: 72 or 48 on 144 Hz, 80 or 60 on 240 Hz.",
     [UI_PREP_LEFT_LT1] = "under a minute left",
 };
 
@@ -1717,6 +1743,33 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_PREP_NOTE] = "Собирает всё, что игра будет рисовать, до начала игры, чтобы она потом не останавливалась. Долго — только в первый раз и после обновления драйвера видеокарты.",
     [UI_PREP_SECONDS] = "%d с",
     [UI_PREP_LEFT_MIN] = "осталось около %d мин",
+    [UI_MENU_HUD_LAYOUT] = "Расположение HUD",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Где находится игровой интерфейс. По краям экрана прижимает сердца, кнопки и миникарту к "
+                                "краям на сверхшироких экранах. Настраиваемое начинает от краёв и позволяет сдвигать и "
+                                "масштабировать каждую группу. Применяется сразу.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "По краям экрана",
+    [UI_MENU_HUD_CENTER] = "По центру 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Настраиваемое",
+    [UI_MENU_HUD_HEALTH_X] = "Сердца и магия: по горизонтали",
+    [UI_MENU_HUD_HEALTH_Y] = "Сердца и магия: по вертикали",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Сердца и магия: размер",
+    [UI_MENU_HUD_BUTTONS_X] = "Кнопки действий и предметов: по горизонтали",
+    [UI_MENU_HUD_BUTTONS_Y] = "Кнопки действий и предметов: по вертикали",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Кнопки действий и предметов: размер",
+    [UI_MENU_HUD_MINIMAP_X] = "Миникарта: по горизонтали",
+    [UI_MENU_HUD_MINIMAP_Y] = "Миникарта: по вертикали",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Миникарта: размер",
+    [UI_MENU_HUD_POS_X_DESC] = "Сдвиг влево или вправо в процентах ширины изображения.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Сдвиг вниз или вверх в процентах высоты изображения.",
+    [UI_MENU_HUD_SCALE_DESC] = "Изменяет размер этой группы HUD.",
+    [UI_MENU_HUD_RESET] = "Сбросить расположение HUD",
+    [UI_MENU_HUD_RESET_DESC] = "Вернуть все три группы HUD к стандартным положениям и размерам.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Своё", [UI_MENU_FPS_CUSTOM_LIMIT] = "Своё ограничение",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Любая частота от 30 до 240 кадров в секунду. Если монитор работает без "
+                                      "переменной частоты обновления (G-Sync, FreeSync), плавнее всего частота, на "
+                                      "которую нацело делится частота монитора: 72 или 48 при 144 Гц, 80 или 60 при "
+                                      "240 Гц.",
     [UI_PREP_LEFT_LT1] = "осталось меньше минуты",
 };
 
@@ -2502,6 +2555,32 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_PREP_NOTE] = "Monta tudo o que o jogo vai desenhar antes de começar, para que ele nunca pare por isso. Só demora na primeira vez e após atualizar o driver de vídeo.",
     [UI_PREP_SECONDS] = "%d s",
     [UI_PREP_LEFT_MIN] = "faltam cerca de %d min",
+    [UI_MENU_HUD_LAYOUT] = "Posição do HUD",
+    [UI_MENU_HUD_LAYOUT_DESC] = "Onde fica o HUD durante o jogo. Bordas da tela ancora corações, botões e minimapa nas "
+                                "laterais em telas ultrawide. Personalizado parte das bordas e permite mover e "
+                                "redimensionar cada grupo. Aplica imediatamente.",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "Bordas da tela",
+    [UI_MENU_HUD_CENTER] = "Centro 16:9",
+    [UI_MENU_HUD_CUSTOM] = "Personalizado",
+    [UI_MENU_HUD_HEALTH_X] = "Corações e magia horizontal",
+    [UI_MENU_HUD_HEALTH_Y] = "Corações e magia vertical",
+    [UI_MENU_HUD_HEALTH_SCALE] = "Tamanho de corações e magia",
+    [UI_MENU_HUD_BUTTONS_X] = "Botões de ação e itens horizontal",
+    [UI_MENU_HUD_BUTTONS_Y] = "Botões de ação e itens vertical",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "Tamanho dos botões de ação e itens",
+    [UI_MENU_HUD_MINIMAP_X] = "Minimapa horizontal",
+    [UI_MENU_HUD_MINIMAP_Y] = "Minimapa vertical",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "Tamanho do minimapa",
+    [UI_MENU_HUD_POS_X_DESC] = "Move para a esquerda ou direita em porcentagem da largura da imagem.",
+    [UI_MENU_HUD_POS_Y_DESC] = "Move para baixo ou para cima em porcentagem da altura da imagem.",
+    [UI_MENU_HUD_SCALE_DESC] = "Redimensiona este grupo do HUD.",
+    [UI_MENU_HUD_RESET] = "Redefinir posição do HUD",
+    [UI_MENU_HUD_RESET_DESC] = "Restaura os três grupos do HUD para as posições e tamanhos padrão.",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "Personalizado", [UI_MENU_FPS_CUSTOM_LIMIT] = "Limite personalizado",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "Qualquer taxa de 30 a 240 quadros por segundo. Se o monitor não usa taxa de "
+                                      "atualização variável (G-Sync, FreeSync), a mais suave é uma taxa que divide "
+                                      "exatamente a do monitor: 72 ou 48 em 144 Hz, 80 ou 60 em 240 Hz.",
     [UI_PREP_LEFT_LT1] = "falta menos de um minuto",
 };
 
@@ -3346,6 +3425,28 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_PREP_NOTE] = "在开始游戏前构建游戏将要绘制的内容，以免游戏中途停顿。只有第一次和更新显卡驱动后才会较久。",
     [UI_PREP_SECONDS] = "%d 秒",
     [UI_PREP_LEFT_MIN] = "约剩 %d 分钟",
+    [UI_MENU_HUD_LAYOUT] = "HUD 布局",
+    [UI_MENU_HUD_LAYOUT_DESC] = "游戏界面元素的位置。“屏幕边缘”在超宽屏上将生命、按键和小地图贴靠到屏幕两侧。“自定义”从屏幕边缘出发，可实时调整各组的位置与大小。立即生效。",
+    [UI_MENU_HUD_LAYOUT_EDGES] = "屏幕边缘",
+    [UI_MENU_HUD_CENTER] = "居中 16:9",
+    [UI_MENU_HUD_CUSTOM] = "自定义",
+    [UI_MENU_HUD_HEALTH_X] = "生命与魔力水平位置",
+    [UI_MENU_HUD_HEALTH_Y] = "生命与魔力垂直位置",
+    [UI_MENU_HUD_HEALTH_SCALE] = "生命与魔力大小",
+    [UI_MENU_HUD_BUTTONS_X] = "操作与道具按键水平位置",
+    [UI_MENU_HUD_BUTTONS_Y] = "操作与道具按键垂直位置",
+    [UI_MENU_HUD_BUTTONS_SCALE] = "操作与道具按键大小",
+    [UI_MENU_HUD_MINIMAP_X] = "小地图水平位置",
+    [UI_MENU_HUD_MINIMAP_Y] = "小地图垂直位置",
+    [UI_MENU_HUD_MINIMAP_SCALE] = "小地图大小",
+    [UI_MENU_HUD_POS_X_DESC] = "按画面宽度的比例向左或向右移动。",
+    [UI_MENU_HUD_POS_Y_DESC] = "按画面高度的比例向下或向上移动。",
+    [UI_MENU_HUD_SCALE_DESC] = "调整此 HUD 分组的大小。",
+    [UI_MENU_HUD_RESET] = "重置 HUD 位置",
+    [UI_MENU_HUD_RESET_DESC] = "将三个 HUD 分组恢复为默认位置与大小。",
+    // the frame limit at any whole rate (ui/menu.cpp row_fps_limit)
+    [UI_MENU_FPS_CUSTOM] = "自定义", [UI_MENU_FPS_CUSTOM_LIMIT] = "自定义上限",
+    [UI_MENU_FPS_CUSTOM_LIMIT_DESC] = "30 到 240 之间的任意帧率。显示器未使用可变刷新率（G-Sync、FreeSync）时，能整除显示器刷新率的帧率最流畅：144 Hz 下为 72 或 48，240 Hz 下为 80 或 60。",
     [UI_PREP_LEFT_LT1] = "剩余不到一分钟",
 };
 
