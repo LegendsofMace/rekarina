@@ -2,7 +2,7 @@
 
 Copies tools/vendor/ryujinx to build/xlate/ryujinx, applies tools/xlate/patches/*.patch there (tools/vendor stays
 byte-identical; 0001-0004 are MNG's, 0005-0013, 0015 and 0016 are ours; 0017-0020, the Ampere / NVN2 frontend for
-Switch 2 games, are MNG's and seedds/nxnative's, 0021-0047 ours), then runs `dotnet publish`. Needs the .NET 10 SDK, the MSVC build
+Switch 2 games, are MNG's and seedds/nxnative's, 0021-0048 ours, 0049 adapted from arnaudcouturier/rekarina), then runs `dotnet publish`. Needs the .NET 10 SDK, the MSVC build
 tools and vswhere.exe (docs/building.md). Run with .venv. On Linux it builds build/xlate/totk_xlate for linux-x64, which
 NativeAOT links with the system's clang (no MSVC); NativeAOT builds for the OS it runs on only.
 
@@ -44,7 +44,7 @@ BUILD = ROOT / "build" / "xlate"
 WIN = os.name == "nt"
 EXE = "totk_xlate.exe" if WIN else "totk_xlate"
 VSWHERE_DIR = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer"
-PATCH_COUNT = 47   # tools/xlate/patches/*.patch: a missing or stray file stops the build
+PATCH_COUNT = 48   # tools/xlate/patches/*.patch: a missing or stray file stops the build
 
 
 def find_dotnet() -> str | None:
@@ -198,6 +198,14 @@ SAME_AS = {
     # (2d67c14c). Without this entry every Linux cache would go stale; the shaders with the table translate again
     # through their missing mark as on Windows.
     "4ce8e279b0960f14252a4b5b586190725c60e0392c37c78bb7f6d9a9f0374336":
+        "2d67c14c1eb1b2955c9e8203adbee3db9d87b6695bbf174cd7986e41a9e0d00e",
+    # Patch 0049 (adapted from arnaudcouturier/rekarina's 0045) and Program.cs's "mvprev_ampere" field change only
+    # Ampere jobs that carry "mvprev_ampere": true, which runtime/gfx_shader.c sends with REKARINA_SKIN_MOTION=1 alone
+    # and whose keys it tags (put_mvprev_tag); every other job is translated as before, so the earlier identity is kept.
+    # Windows (case-insensitive sort of the vendored tree) and Linux hashes of the same sources:
+    "8c605d3a7ed555f7e149746820a7b245c662bcd4003ae6043f11456a3126299e":
+        "b9d1309569a87e96595514e3e1eccb56e907a0b67a1bac3577ae00acd9c8e726",
+    "4115dcdc45a6ff487b173e50995da4b8e4a26dbea3d8c5b24981d9a2c43b1019":
         "2d67c14c1eb1b2955c9e8203adbee3db9d87b6695bbf174cd7986e41a9e0d00e",
 }   # same-as-end
 

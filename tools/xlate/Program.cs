@@ -160,8 +160,12 @@ static class SwshXlate
         // "mvprev": true: the vertex shader also writes last frame's position, computed from slots bank + 15 in place of
         // the user banks c3-c16 (patch 0015, runtime/vk_mvprev.c); res.json's "mvprev" names the output location (-1:
         // none) and "mvprev_banks" the banks the position depends on (bit n: cn).
-        // Not with Ampere code: the previous-position banks (bank + 15) overlap NVN2's push constants in c[24].
-        public bool QueryMotionPrevious() => !Ampere && _job["mvprev"] is JsonValue v && v.TryGetValue<bool>(out bool b) && b;
+        // Not with Ampere code: the previous-position banks (bank + 15) overlap NVN2's push constants in c[24]. Unless the
+        // job also carries "mvprev_ampere": true (runtime/gfx_shader.c, REKARINA_SKIN_MOTION=1 only): then patch 0049
+        // declines just the positions whose last-frame slots the shader reads itself. Without that field the Ampere
+        // translation is the plain one, as before, so the translator identity is kept (tools/build_xlate.py SAME_AS).
+        public bool QueryMotionPrevious() => (!Ampere || (_job["mvprev_ampere"] is JsonValue a && a.TryGetValue<bool>(out bool ab) && ab)) &&
+            _job["mvprev"] is JsonValue v && v.TryGetValue<bool>(out bool b) && b;
         // "zero_locals": true: function-local variables start at 0 (patch 0016, runtime/vk_caps.c decides per driver).
         public bool QueryZeroLocals() => _job["zero_locals"] is JsonValue v && v.TryGetValue<bool>(out bool b) && b;
         // "float_atomics": true: the device enabled shaderBufferFloat32AtomicAdd (runtime/vk_device.c), so float add reductions are one atomic (patch 0031).
