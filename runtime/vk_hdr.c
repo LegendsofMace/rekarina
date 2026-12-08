@@ -456,6 +456,16 @@ static int has_name(const uint32_t *w, uint64_t n, const char *name) {   // an O
     return 0;
 }
 
+// REKARINA_HDR_SDR_SWAP=1 (DEBUG, A/B): swap the SDR scene permutations whatever the SDR tone mapper is. Read once.
+static int hdr_sdr_swap_all(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *t = cfg_env("REKARINA_HDR_SDR_SWAP");
+        on = t && *t && strcmp(t, "0") != 0;
+    }
+    return on;
+}
+
 // 1: swapped, 0: not one of them, -1: one of them that stays the game's
 // Swaps all 5 OoT SDR and HDR scene permutations at load time so SDR <-> HDR, tonemapper, grading, bloom,
 // local exposure, and eye adaptation all switch live without restarting.
@@ -476,6 +486,13 @@ static int scene_swap(uint32_t **spirv, uint64_t *words, int *meter_binding) {
         FILE *f = fopen(path, "wb");
         if (f) fwrite(*spirv, 4, (size_t)*words, f), fclose(f);
     }
+    // The SDR permutations (sdr, sdrle) are swapped only with the SDR PsychoV tone mapper (REKARINA_SDR_TONEMAP /
+    // sdr_tonemap = psychov), as in 2.0.10, or with REKARINA_HDR_SDR_SWAP=1 (A/B: swap them always). The pause menu's
+    // item preview and the Equipment tab's hero view match the SDR scene mapping's constants and resource names but are
+    // not scene passes (swapped, their picture came out white inside a round blob and black around it), so by default
+    // they keep the game's own shader. The game's SDR output then has no live tone mapper, grading or bloom controls.
+    // The choice is made once per shader as it loads: a live change of sdr_tonemap reaches shaders loaded after it.
+    if (!hdr && !hdr_sdr_swap_all() && !vk_hdr_sdr_psychov()) return -1;
     const char *kind = hdr ? le ? "HDR, local exposure" : spot ? "HDR, spotlight" : "HDR"
                            : le ? "SDR, local exposure" : spot ? "SDR, spotlight" : "SDR";
     if (resource_names(*spirv, *words, NULL, 0) != (le || spot ? SC_N_HDRLE : SC_N_HDR) || (spot && !hdr)) {
