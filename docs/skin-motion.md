@@ -6,8 +6,9 @@ motion alone and smeared their surface textures. This branch ports ShortFuse's s
 `2bfab9bb`, MIT) as Arnaud Couturier integrated them into his Rekarina fork (`269486e`, `c3e6f9c`, GPL-3.0). It stays on
 this fork; see THIRD_PARTY_NOTICES.md.
 
-**Off by default.** `skin_motion = 0` (or no line) must give exactly the current build: same picture, same shader
-translations, same shader cache keys.
+**On by default.** `skin_motion = 0` under `[display]` in `rekarina.ini`, or the environment variable
+`REKARINA_SKIN_MOTION=0` (which overrides the ini), turns it off and gives exactly the build before this work: same
+picture, same shader translations, same shader cache keys.
 
 ## What the setting turns on
 
@@ -35,7 +36,7 @@ depth-checked shader (`shaders/model_motion.frag`).
 
 ## In-game test plan
 
-Use DLSS (Quality or Balanced), frame generation off first, then on. Add `skin_motion = 1` under `[display]`.
+Use DLSS (Quality or Balanced), frame generation off first, then on. `skin_motion` is on by default; no line is needed.
 
 1. **Hero's tunic, Hyrule Field:** run in circles and straight lines in daylight, camera behind and to the side. Compare
    the tunic's texture and the shield with `skin_motion = 0` and `1`, and against Arnaud's v1.2.27. With it on the
@@ -58,7 +59,8 @@ Use DLSS (Quality or Balanced), frame generation off first, then on. Add `skin_m
 
 ## Identical-output check with the setting off
 
-1. Build this branch and the base branch (ffb36db) with the same settings and no `skin_motion` line.
+1. Build this branch and the base branch (ffb36db) with the same settings and `skin_motion = 0` under `[display]`
+   (this branch is on by default, so the line is needed; the base branch has no such setting).
 2. The translator `.id` files must be the same (`translator identity 2d67c14c...` on Linux, `b9d1309...` on Windows,
    printed "kept by SAME_AS").
 3. Start from the same save with the same shader cache: the log must show no shader translated anew that the base build
