@@ -351,7 +351,7 @@ void wide_ui_plan_panes(const WidePaneInput *in, WidePanePlan *out, int count, f
 
 #if defined(GAME_OOT) && defined(RT_PATCH_PAGE)
 
-#define WIDE_UI_FORCE_OFF  224u   // patch page +0xe0: 0 or 0x40 (bit 6 forces pane transform rebuild)
+#define WIDE_UI_FORCE_OFF  256u   // patch page +0x100: 0 or 0x40 (bit 6 forces pane transform rebuild); +0xe0 is upstream's squeeze4_y
 #define HOST_WIDE_UI_SIZE  (RT_PATCH_PAGE + 0xb80)
 #define HOST_WIDE_UI_PLACE (RT_PATCH_PAGE + 0xb90)
 #define HOST_WIDE_UI_PAR1  (RT_PATCH_PAGE + 0xba0)
