@@ -267,6 +267,84 @@ class CheckTest(Sandbox):
         self.assertFalse(update.can_apply(release))             # a checkout that also has a bundled Python
 
 
+class ForkSettingTest(Sandbox):
+    """The fork setting: only this fork's GitHub releases, pre-releases included, and no install of an unsigned one."""
+
+    def test_constants(self):
+        self.assertEqual(update.REPO, 'LegendsofMace/rekarina')
+        # (Sandbox's setUp swaps FEED, TEST_FEED and SIGNING_KEYS for its local server: check the saved originals)
+        self.assertEqual((self.feed, self.test_feed, update.DOWNLOADS, update.TEST_DOWNLOADS), ('', '', '', ''))
+        self.assertTrue(update.FORK_RELEASES)
+        self.assertEqual(len(self.keys), 2)                   # upstream's keys: nothing unsigned is installed
+        self.assertEqual(update.releases_url(), '')
+
+    def only_pre_releases(self, sums=False, sig=False):
+        archive = release_zip('2.0.10-foundation-1')
+        record = release_record('2.0.10-foundation-1', archive, base=self.server.url, sums=sums, sig=sig)
+        record['prerelease'] = True
+        self.server.routes[self.latest] = (404, {}, b'{"message": "Not Found"}')
+        self.server.routes[f'/repos/{update.REPO}/releases?per_page=50'] = (200, {}, json.dumps([record]).encode())
+
+    def test_check_falls_back_to_the_newest_pre_release(self):
+        self.only_pre_releases()
+        info = update.check(self.root('2.0.9'), force=True, now=1)
+        self.assertEqual(info['status'], 'available')
+        self.assertEqual(info['version'], '2.0.10-foundation-1')
+        self.assertEqual(info['page'], f'https://github.com/{update.REPO}/releases/tag/v2.0.10-foundation-1')
+        self.assertFalse(info['can_apply'])                   # unsigned: the window offers the release page only
+
+    def test_no_fallback_when_the_fork_setting_is_off(self):
+        self.only_pre_releases()
+        fork = update.FORK_RELEASES
+        update.FORK_RELEASES = False
+        try:
+            self.assertEqual(update.check(self.root('2.0.10'), force=True, now=1)['reason'], 'no_release')
+        finally:
+            update.FORK_RELEASES = fork
+
+    def as_release_folder(self):
+        # on Windows can_apply() is true in a release folder; on Linux it is false unless an AppImage: say true here
+        saved = (update.can_apply, update.SIGNING_KEYS)
+        update.can_apply = lambda root=None: True
+        update.SIGNING_KEYS = self.keys                       # the project's keys (Sandbox's setUp empties them)
+        return saved
+
+    def restore(self, saved):
+        update.can_apply, update.SIGNING_KEYS = saved
+
+    def test_signed_release_can_be_applied(self):
+        saved = self.as_release_folder()
+        try:
+            self.serve_release('1.0.1', sums=True, sig=True)
+            info = update.check(self.root('1.0.0'), force=True, now=1)
+            self.assertTrue(info['can_apply'])
+        finally:
+            self.restore(saved)
+
+    def test_unsigned_release_is_not_applied(self):
+        saved = self.as_release_folder()
+        try:
+            for sums, sig in ((False, False), (True, False), (False, True)):   # no signature, or no checksum list
+                self.serve_release('1.0.1', sums=sums, sig=sig)
+                info = update.check(self.root('1.0.0'), force=True, now=1)
+                self.assertTrue(info['available'])
+                self.assertFalse(info['can_apply'], (sums, sig))
+        finally:
+            self.restore(saved)
+
+    def test_versions_page_offers_no_install_of_an_unsigned_release(self):
+        saved = self.as_release_folder()
+        try:
+            records = [release_record('1.0.2', release_zip('1.0.2'), base=self.server.url),
+                       release_record('1.0.1', release_zip('1.0.1'), base=self.server.url, sums=True, sig=True)]
+            self.server.routes[f'/repos/{update.REPO}/releases?per_page=50'] = (200, {}, json.dumps(records).encode())
+            listed = {r['version']: r['can_apply'] for r in update.list_releases(self.root('1.0.0'))['releases']}
+            linux = os.name != 'nt' or update.appimage() is not None   # (list_releases leaves Linux AppImages to their own rules)
+            self.assertEqual(listed, {'1.0.2': linux, '1.0.1': True})   # unsigned 1.0.2: False on Windows
+        finally:
+            self.restore(saved)
+
+
 class DownloadTest(Sandbox):
     def info(self, version='1.0.1', **kw):
         archive = self.serve_release(version, **kw)
@@ -1087,7 +1165,25 @@ class ChannelTest(SiteSandbox):
         records[1]['prerelease'] = True
         self.server.routes[f'/repos/{update.REPO}/releases?per_page=50'] = (200, {}, json.dumps(records).encode())
         os.environ['REKARINA_UPDATE_FEED'] = 'http://127.0.0.1:9/latest.json'
-        self.assertEqual([r['version'] for r in update.list_releases(self.root('1.0.1'))['releases']], ['1.0.1'])
+        fork = update.FORK_RELEASES
+        update.FORK_RELEASES = False            # upstream's rule
+        try:
+            self.assertEqual([r['version'] for r in update.list_releases(self.root('1.0.1'))['releases']], ['1.0.1'])
+        finally:
+            update.FORK_RELEASES = fork
+
+    def test_fork_lists_github_pre_releases(self):
+        records = [release_record(v, release_zip(v), base=self.server.url) for v in ('1.0.1', '2.0.0-rc.1')]
+        records[1]['prerelease'] = True
+        self.server.routes[f'/repos/{update.REPO}/releases?per_page=50'] = (200, {}, json.dumps(records).encode())
+        os.environ['REKARINA_UPDATE_FEED'] = 'http://127.0.0.1:9/latest.json'
+        fork = update.FORK_RELEASES
+        update.FORK_RELEASES = True             # the fork setting
+        try:
+            self.assertEqual([r['version'] for r in update.list_releases(self.root('1.0.1'))['releases']],
+                             ['2.0.0-rc.1', '1.0.1'])
+        finally:
+            update.FORK_RELEASES = fork
 
     @unittest.skipUnless(os.name == 'nt', 'the launcher updates itself on Windows only')
     def test_install_a_test_build(self):

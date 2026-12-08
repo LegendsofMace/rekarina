@@ -106,16 +106,31 @@ from pathlib import Path
 
 from . import ed25519, net
 
-REPO = 'hooxielooxie/Rekarina'
+# Fork setting (LegendsofMace's fork): the launcher's updater asks only this fork's GitHub releases. The site feed, the
+# test list and the site's download host are off (''), so nothing here asks rekarina.dev or upstream.
+# To restore upstream's values:
+#   REPO = 'hooxielooxie/Rekarina'
+#   FEED = 'https://rekarina.dev/releases/latest.json'
+#   HOME = 'https://rekarina.dev/'
+#   DOWNLOADS = 'https://dl.rekarina.dev/releases'
+#   TEST_FEED = 'https://rekarina.dev/releases/test.json'
+#   TEST_DOWNLOADS = 'https://dl.rekarina.dev/test'
+#   FORK_RELEASES = False
+REPO = 'LegendsofMace/rekarina'
 API = 'https://api.github.com'
-FEED = 'https://rekarina.dev/releases/latest.json'   # the site's release record; '' leaves GitHub as the only source
-HOME = 'https://rekarina.dev/'
-DOWNLOADS = 'https://dl.rekarina.dev/releases'   # the files of the site's history (docs/distribution.md)
+FEED = ''   # the site's release record; '' leaves GitHub as the only source
+HOME = 'https://github.com/LegendsofMace/rekarina/'
+DOWNLOADS = ''   # the files of the site's history (docs/distribution.md); '' with no site feed
 # The test channel (the Versions page's "Test builds" switch): the site's list of test builds and where their files are.
 # A test build is signed like a release and never named by latest.json or releases.json, so a launcher on the stable
 # channel, and every launcher made before the channel existed, never sees one.
-TEST_FEED = 'https://rekarina.dev/releases/test.json'
-TEST_DOWNLOADS = 'https://dl.rekarina.dev/test'
+TEST_FEED = ''   # fork setting: no test list (upstream: 'https://rekarina.dev/releases/test.json')
+TEST_DOWNLOADS = ''   # fork setting: no test download host (upstream: 'https://dl.rekarina.dev/test')
+# Fork setting: GitHub's /releases/latest leaves pre-releases out, and this fork publishes its test builds as GitHub
+# pre-releases. True: the update check, when GitHub has no full release, and the Versions page list the fork's
+# pre-releases too (never drafts). A pre-release without the project's signature is never installed: the window offers
+# its release page instead (release_signed).
+FORK_RELEASES = True
 CHANNELS = ('stable', 'test')
 # hex Ed25519 public keys of tools/release_sign.py keygen; () takes unsigned releases. The first signs the releases;
 # the second is the spare whose private half is kept offline, for a release after the first is lost or leaked.
@@ -331,9 +346,44 @@ def ask_release():
                 e.close()
         except (ValueError, TypeError, UnicodeDecodeError):
             pass
-    with net.open_url(f'{api()}/repos/{repo()}/releases/latest', CHECK_TIMEOUT,
+    try:
+        with net.open_url(f'{api()}/repos/{repo()}/releases/latest', CHECK_TIMEOUT,
+                          {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}) as r:
+            return {**read_release(json.loads(r.read(4 << 20).decode('utf-8'))), 'source': 'github'}
+    except urllib.error.HTTPError as e:
+        # Fork setting: GitHub answers 404 to /releases/latest while the repository has only pre-releases. The newest
+        # pre-release of the list is then the newest release (never a draft).
+        if not (FORK_RELEASES and e.code == 404):
+            raise
+        e.close()
+    return {**github_newest_prerelease(), 'source': 'github'}
+
+
+def github_newest_prerelease():
+    """read_release()'s fields of the newest pre-release GitHub lists for the repository (drafts left out). The
+    errors of the request are the caller's to sort; ValueError when the list holds none."""
+    with net.open_url(f'{api()}/repos/{repo()}/releases?per_page=50', CHECK_TIMEOUT,
                       {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}) as r:
-        return {**read_release(json.loads(r.read(4 << 20).decode('utf-8'))), 'source': 'github'}
+        records = json.loads(r.read(8 << 20).decode('utf-8'))
+    best = None
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict) or record.get('draft'):
+            continue
+        try:
+            fields = read_release(record)
+        except (ValueError, TypeError):
+            continue
+        if best is None or version_key(fields['latest']) > version_key(best['latest']):
+            best = fields
+    if best is None:
+        raise ValueError('no release in the list')
+    return best
+
+
+def release_signed(info):
+    """False when SIGNING_KEYS is set and the release lists no SHA256SUMS or no SHA256SUMS.sig: download() would refuse
+    it (expected_sha256, update.bad_signature), so the window offers its release page instead of an install."""
+    return not signing_keys() or bool(info.get('sums_url') and info.get('sig_url'))
 
 
 def result(cache, current, status, reason='', root=None):
@@ -345,7 +395,7 @@ def result(cache, current, status, reason='', root=None):
     return {'status': 'available' if available else status, 'available': available, 'current': current,
             'version': latest, 'notes': cache.get('notes') or '', 'page': cache.get('page') or '',
             **files, 'checked': cache.get('checked') or 0,
-            'can_apply': can_apply(root), 'reason': reason}
+            'can_apply': can_apply(root) and release_signed(files), 'reason': reason}
 
 
 def check(root=None, force=False, now=None):
@@ -643,8 +693,10 @@ def history_entries(data, files_at=None):
             e = release_entry(r, files_at)
         except (ValueError, TypeError):
             continue   # a draft or a record of another shape: left out, the rest stay
-        if files_at is None and (is_test_version(e['latest']) or (isinstance(r, dict) and r.get('prerelease'))):
-            continue   # a test build on a list of releases (a GitHub pre-release): only the test channel lists those
+        if files_at is None and is_test_version(e['latest']) and not FORK_RELEASES:
+            continue   # a test build on a list of releases: only the test channel lists those (fork setting: listed)
+        if files_at is None and isinstance(r, dict) and r.get('prerelease') and not FORK_RELEASES:
+            continue   # a GitHub pre-release: only the test channel lists those (fork setting: FORK_RELEASES lists them)
         out.append(e)
     if not out:
         raise ValueError('no release in the list')
@@ -654,6 +706,8 @@ def history_entries(data, files_at=None):
 def ask_test_releases():
     """[release_entry] of every test build on the site's test list, the newest first ([] when the list is empty or
     missing). Network errors and a list that makes no sense are the caller's to sort."""
+    if not test_feed():   # fork setting: no test list, nothing to ask
+        return []
     try:
         with net.open_url(test_feed(), CHECK_TIMEOUT, {'Accept': 'application/json'}) as r:
             data = json.loads(r.read(8 << 20).decode('utf-8'))
@@ -706,9 +760,10 @@ def linux_appimage_url(version, test):
     """The Linux AppImage of a version on the download host (website/publish_linux.py), '' before Linux builds existed:
     test builds since 2.0.0-rc.9, releases since 2.0.0."""
     first = '2.0.0-rc.9' if test else '2.0.0'
-    if not version or version_key(version) < version_key(first):
+    host = test_downloads() if test else downloads()
+    if not version or not host or version_key(version) < version_key(first):   # fork setting: no download host, no link
         return ''
-    return f'{test_downloads() if test else downloads()}/{version}/{appimage_name(version)}'
+    return f'{host}/{version}/{appimage_name(version)}'
 
 
 # ---- Linux: the AppImage updates itself (the module text, "On Linux") ------------------------------------------------
@@ -864,7 +919,8 @@ def list_releases(root=None):
         if linux:   # the entries' translator ids are the Windows build's; a version comes as its AppImage
             shaders, files = 'linux', linux_files(e['latest'], e.get('test'))
         out['releases'].append({'version': e['latest'], 'date': e['date'], 'notes': e['notes'], 'page': e['page'],
-                                **files, 'installed': installed, 'newest': i == 0, 'shaders': shaders, 'can_apply': apply,
+                                **files, 'installed': installed, 'newest': i == 0, 'shaders': shaders,
+                                'can_apply': apply and (linux or release_signed(files)),
                                 'test': bool(e.get('test')), 'linux_url': linux_appimage_url(e['latest'], e.get('test'))})
     out['status'] = 'listed'
     return out
