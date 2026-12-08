@@ -314,8 +314,10 @@
 # dlss_prebloom = 1
 # OoT: skinned characters (the hero's clothes, the big fish) get their own motion vectors from last frame's pose, so
 # DLSS stops smearing their textures. Ported from ShortFuse's NX2navi through Arnaud Couturier's fork; test build only,
-# off by default. With it on, new shader variants are translated (and cached) once. Read at start. docs/skin-motion.md
-# skin_motion = 0
+# on by default. If you see odd edges on moving characters or a slowdown, set skin_motion = 0 (the environment variable
+# REKARINA_SKIN_MOTION=0 overrides the ini). With it on, new shader variants are translated (and cached) once. Read at
+# start. docs/skin-motion.md
+# skin_motion = 1
 # With skin_motion: a part that turns more than this many degrees in one frame is checked against last frame's depth
 # (35, 45 or 60). Read at start.
 # motion_guard_degrees = 60

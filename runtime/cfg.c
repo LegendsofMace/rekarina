@@ -168,7 +168,7 @@ static const CfgMeta metas[] = {
     {"PLAIN_SCALER", "auto", "auto|0|1", LIVE},   // vk_dlaa.c plain_wanted, plain_dispatch
     {"DLAA", "0", "0|1", RESTART}, {"DLSS", "dlaa", "dlaa|quality|balanced|performance|ultra_performance", LIVE},
 #ifdef GAME_OOT
-    {"SKIN_MOTION", "0", "0|1", RESTART},   // docs/skin-motion.md: skinned draws get their own motion vectors (OoT)
+    {"SKIN_MOTION", "1", "0|1", RESTART},   // docs/skin-motion.md: skinned draws get their own motion vectors (OoT); on by default, 0 or REKARINA_SKIN_MOTION=0 turns it off
     {"MOTION_GUARD_DEGREES", "60", "35|45|60", RESTART},   // vk_skin_motion.inc: parts turning past this are depth-checked
     {"DLSS_PREBLOOM", "1", "0|1", RESTART},   // patches.c: checked reconstruction before the guest bloom
     {"DLSS_PREDOF", "0", "0|1", RESTART},     // patches.c: opt-in reconstruction before guest depth of field
