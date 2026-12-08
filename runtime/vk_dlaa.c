@@ -1377,6 +1377,8 @@ static void destroy_private_target(const VkCtx *c, struct PrivateBloomTarget *t)
     *t = (struct PrivateBloomTarget){0};
 }
 
+static void skin_pose_forget(const struct Size *e);   // REKARINA_SKIN_MOTION (end of file)
+
 static void free_size(struct Size *e) {
     const VkCtx *c = vk_ctx();
     vk_queue_lock(), vkDeviceWaitIdle(c->device), vk_queue_unlock();   // a third scene size: the evicted images may still be in flight
@@ -1400,6 +1402,7 @@ static void free_size(struct Size *e) {
         if (e->dist_view[i]) vkDestroyImageView(c->device, e->dist_view[i], NULL);
         if (e->dist[i]) vmaDestroyImage(c->vma, e->dist[i], e->dist_mem[i]);
     }
+    skin_pose_forget(e);   // REKARINA_SKIN_MOTION: last frame's view distances may be the views just destroyed
     if (e->feat && N.release) N.release(e->feat);
     memset(e, 0, sizeof *e);
 }
@@ -5628,6 +5631,12 @@ static void skin_pose_note(const struct Size *e, int zfit, float jx, float jy) {
     SKP.view = e->dist_view[e->dist_cur ^ 1];   // after mv_pass's flip: the one it just wrote
     SKP.history[0] = jx, SKP.history[1] = jy;
     SKP.history[2] = D.fg_cam.view_to_clip[11], SKP.history[3] = D.fg_cam.view_to_clip[15];
+}
+
+// free_size: forget last frame's view distances when they belong to the size being freed, so a size rebuilt at
+// the same w x h never hands mo_pose_depth a destroyed view.
+static void skin_pose_forget(const struct Size *e) {
+    if (SKP.view && (SKP.view == e->dist_view[0] || SKP.view == e->dist_view[1])) SKP.valid = 0, SKP.view = VK_NULL_HANDLE;
 }
 
 int vk_dlaa_pose_depth(uint64_t frame, uint32_t w, uint32_t h, VkDescriptorImageInfo *image, float history[4]) {
