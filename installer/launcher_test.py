@@ -181,6 +181,16 @@ class VersionTest(unittest.TestCase):
         self.assertFalse(update.is_test_version('2.0.0'))
         self.assertFalse(update.is_test_version('nightly'))
 
+    def test_fork_build_suffixes(self):
+        """A fork build with a non-prerelease suffix is not older than the bare same-number release."""
+        self.assertTrue(update.newer('2.0.10-foundation-2', '2.0.10-foundation-1'))
+        self.assertTrue(update.newer('2.0.10-foundation-2', '2.0.10-hdr-dlss-hud-test.1'))
+        self.assertFalse(update.newer('2.0.10', '2.0.10-foundation-2'))
+        self.assertFalse(update.newer('2.0.10', '2.0.10-foundation-1'))
+        self.assertTrue(update.newer('2.0.11', '2.0.10-foundation-2'))
+        self.assertTrue(update.newer('2.0.11-rc.1', '2.0.10-foundation-2'))
+        self.assertTrue(update.newer('2.0.0', '2.0.0-rc.3'))  # prerelease suffixes still lose to the release
+
 
 class CheckTest(Sandbox):
     def test_available_then_cached(self):

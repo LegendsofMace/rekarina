@@ -24,6 +24,36 @@ void cfg_set(const char *name, const char *value);
 // Bumped by every cfg_set. A consumer that keeps a parsed value compares this with the number it last saw (one atomic
 // load) and parses again when it changed.
 unsigned cfg_version(void);
+// Publish editable settings at the present boundary. Replay pins the resulting immutable view without taking set_lock.
+typedef struct CfgRenderState CfgRenderState;
+enum { CFG_HDR_RENODX_SCENE = 1, CFG_HDR_INPUT_BT709 = 2, CFG_HDR_INPUT_P3 = 4, CFG_HDR_RENODX_EFFECTS = 8 };
+typedef enum { CFG_TAA_DLSS, CFG_TAA_FSR3, CFG_TAA_FSR1, CFG_TAA_BILINEAR } CfgTaa;
+enum { CFG_RENDER_UPSCALER = 1, CFG_RENDER_FRAMEGEN_MOTION = 2, CFG_RENDER_INTERFACE_COVERAGE = 4 };
+typedef struct {
+    unsigned projection_revision, renodx_flags;
+    int dlaa, sharpness;
+    CfgTaa taa;
+    unsigned consumers;
+    int motion_mode, motion_models, motion_reverse_only;
+    char fsr_version[32];
+} CfgRenderValues;
+CfgTaa cfg_taa(void);
+void cfg_render_publish(void);
+// Resolves device-backed consumers against the same editable revision being published. The resolver must not edit cfg.
+void cfg_render_publish_present(unsigned (*resolve_consumers)(CfgTaa taa, int wanted));
+const CfgRenderState *cfg_render_acquire(void);
+const CfgRenderState *cfg_render_frame_acquire(void);
+void cfg_render_frame_begin(void);
+const CfgRenderState *cfg_render_retain(const CfgRenderState *state);
+void cfg_render_release(const CfgRenderState *state);
+const CfgRenderValues *cfg_render_values(void);
+const CfgRenderValues *cfg_render_values_of(const CfgRenderState *state);
+#ifdef GAME_OOT
+int cfg_scene_sharpness(int stock_scaler);
+#endif
+// Workers borrow their submitting thread's pinned state; the inline menu temporarily uses the editable view (NULL).
+const CfgRenderState *cfg_render_current(void);
+const CfgRenderState *cfg_render_use(const CfgRenderState *state);
 // 1 when the environment sets name: cfg_set cannot change what cfg_get returns (the menu greys the setting out).
 int cfg_from_env(const char *name);
 // 1 when the player set name (the environment or rekarina.ini), 0 when cfg_get gives a device profile's default or NULL.
@@ -43,6 +73,8 @@ int cfg_save_to(const char *path);
 int cfg_reset(const char *const *keys, int n);
 // 0 when the last cfg_save / cfg_save_to failed to write (the values stay set in memory, the next save tries again).
 int cfg_last_save_ok(void);
+// 1 when any restart-only setting (!CfgMeta.live) differs from its value at startup (or the last cfg_load).
+int cfg_restart_pending(void);
 // Every setting with a value, for a bug report ("Copy system info"): the rekarina.ini and cfg_set keys (name without
 // REKARINA_, upper case; from_env 0), then the known REKARINA_ variables the environment sets (from_env 1).
 void cfg_each_active(void (*cb)(const char *key, const char *value, int from_env, void *ctx), void *ctx);
