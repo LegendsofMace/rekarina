@@ -1979,18 +1979,21 @@ class RekarinaApp(App):
             title, colour, dot = 'ui.oot_home_nogame', DIM, 'dot-off'
         state = self.form().installed_state() if ready else None
         attention = False
+        rebuild_needed = False
         if state and state.get('release') and state['release'] != self.layout.release:
-            text, attention = self.cat('ui.oot_built_by_older', dest=dest, built=state['release'], version=self.layout.release), True
+            text, attention, rebuild_needed = self.cat('ui.oot_built_by_older', dest=dest, built=state['release'],
+                                                       version=self.layout.release), True, True
         problem = self.game_problem(Path(dest or '.')) if ready or self.forced_problem is not None else None
         if problem:   # what Play does about it is in start_game
-            text, attention = self.cat(problem[0], **problem[1]), True
+            text, attention, rebuild_needed = self.cat(problem[0], **problem[1]), True, False
         elif self.start_failure:
-            text, attention = self.cat('ui.oot_start_failed', reason=self.start_failure,
-                                       log=str(Path(dest or '.') / 'logs' / 'rekarina.log')), True
+            text, attention, rebuild_needed = self.cat('ui.oot_start_failed', reason=self.start_failure,
+                                                       log=str(Path(dest or '.') / 'logs' / 'rekarina.log')), True, False
         elif ready and self.last_run_failed():   # the game stopped with an error last time: say what to send
             text += '\n\n' + self.cat('ui.oot_report_after_crash')
         if attention:
-            title, colour, dot = 'ui.oot_home_attention', AMBER, 'dot-amber'
+            title, colour, dot = ('ui.oot_home_rebuild_needed' if rebuild_needed else 'ui.oot_home_attention',
+                                  AMBER, 'dot-amber')
         self.home_text.configure(text=text)
         self.home_title.configure(text=self.cat(title))
         self.home_status.configure(text=status)
