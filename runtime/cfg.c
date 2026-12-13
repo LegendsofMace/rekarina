@@ -18,6 +18,7 @@
 
 #include "cfg.h"
 #include "host.h"
+#include "motion_vectors.h"
 #include "platform/platform.h"
 
 // vk_texture.c VRAM_PRESSURE_DEFAULT: released textures are dropped above this share of the budget, which keeps a margin
