@@ -204,7 +204,7 @@ static const char *const known[] = {
     "MESH_GPL", "MESH_EMULATE", "MESH_EMU_BARRIER", "MESH_EMU_BATCH", "FG_PRESENT_QUEUE", "FG_ASYNC", "FG_PACING_LINES", "FG_PRESENT_TIMES", "FG_VERSION", "DIRTY_HOT", "DIRTY_CENSUS", "GPU_CLOCK", "MESH_EMU_OPT", "MESH_EMU_DEPTH", "MESH_EMU_COND", "MESH_WAIT_MS", "MESH_KEYS_DROP", "MESH_LIB_PREPARE", "MESH_COLD", "MESH_ALT_ONLY", "MESH_FS_AHEAD",
     "MENU_CURSOR", "MENU_CURSOR_LOG", "MENU_MOUSE_PATCH", "MENU_MOUSE_LOG", "MENU_TEST_DIR", "MENU_TEST_SET", "MIC", "MINIMAL_LAYOUT", "PAUSE_KEY", "PAUSE_TEST", "BG_PAUSE", "MIRROR_GAP", "MODS_DIR", "MODS_DISABLED", "MODS_ORDER", "MODS_REBUILD", "MOTION", "GYRO_CALIBRATION", "GYRO_BIAS", "PAD_FOLLOW", "PAD_DRIVER", "PAD_SPEAKER", "PAD_SPEAKER_VOLUME", "PAD_SPEAKER_GAIN", "PAD_SPEAKER_TRACE", "PAD_SPEAKER_VOICE", "PAD_SPEAKER_TARGET", "PAD_SPEAKER_COMPANION", "PAD_SPEAKER_MUSIC", "PAD_SPEAKER_PICKUP", "PAD_SPEAKER_HEALTH", "PAD_SPEAKER_ITEMS", "PAD_SPEAKER_CUES", "PAD_SPEAKER_MENU", "CURSOR_HIDE", "BG_MUTE", "MENU_SCRIPT", "KBM_OFF", "KEY_STATE", "MENU_GUIDE", "SCREENSHOT_KEY", "SCREENSHOT_OVERLAY", "TEST_FAULT", "TEST_RAM_MB", "TEST_RESIZE", "PIPE_AUTOSAVE", "REPORT_NO_OPEN", "NO_CRASH_BOX", "MOUSE_MODE", "MOUSE_DIRECT_PATCH", "MOUSE_SENS", "MOUSE_SENS_Y", "MOUSE_INVERT_Y", "MOUSE_RAW", "MOVIE_HOST", "MOVIE_PACE",
     "MVOBJ_ALL", "MVOBJ_BANKS", "MVOBJ_EQUAL", "MVOBJ_EXACT", "MVOBJ_EXEC", "MVOBJ_NOC4", "MVOBJ_ONLY", "MVOBJ_TIMES", "MVPREV_CHECK", "MVPREV_GROW", "MVPREV_SKIP", "MVPREV_TRUST", "MV_CHECK",
-    "MV_SURVEY",
+    "MV_SURVEY", "MOTION_VECTORS", "DLAA_REVERSE_ONLY",
     "NV_CACHE", "NV_CACHE_DIR", "NV_CACHE_ROLL_MB",            // vk_device.c vk_nvidia_cache_beside_exe
     "ONE_PER_CORE", "OPERATION_MODE", "OUTPUT_RES", "PAD_LAYOUT", "PASS_CRUMBS", "DRAW_CRUMBS", "PATCH_OUTPUT", "PATCH_SCENE", "PATCH_SCENE_PROJECTION", "PCSS", "PCSS_K", "PERF_OVERLAY", "VRAM_NOTICE", "PERF_SLOW_MS", "PIPELINE_CACHE", "PIPELINE_CACHE_LOAD", "PIPELINE_CACHE_KEEP", "WARM_APP_CACHE", "WARM_FRESH_CACHE", "WARM_STOP", "ENTRY_LIBRARIES", "ENTRY_TEXTURES", "SHADER_CACHE_FLUSH", "PIPELINE_CACHE_RESET_MB", "WARM_RECORD_STATE", "PIPE_SAVE_SAME", "PIPE_BINARY", "FAST_CORES", "CACHE_CORES", "PIPE_MEMO", "PIPE_PREBUILD", "PIPE_SKIP", "PIPE_SYNC", "PIPE_WAIT",
     "SEED_PREBUILD",   // vk_pipeline.c keys_seed
@@ -284,7 +284,7 @@ static const struct { const char *key, *section; } sections[] = {
     {"VK_DYN_VERTEX", "performance"}, {"VK_DYN_A2C", "performance"}, {"VK_SUBGROUP_PIN", "performance"},
     {"TRACE", "diagnostics"}, {"FLIGHT", "diagnostics"}, {"PASS_CRUMBS", "diagnostics"}, {"DRAW_CRUMBS", "diagnostics"}, {"FLIGHT_SPIKE_MS", "diagnostics"},
     {"WB_FENCE_LIMIT", "diagnostics"}, {"WB_MERGE", "diagnostics"}, {"WB_EXACT", "diagnostics"},
-    {"MV_SURVEY", "diagnostics"},
+    {"MV_SURVEY", "diagnostics"}, {"MOTION_VECTORS", "diagnostics"}, {"DLAA_REVERSE_ONLY", "diagnostics"},
 };
 
 // The settings the menu shows: the value in effect when the key is unset, and what the key accepts. The only place a
@@ -509,6 +509,8 @@ static const CfgMeta metas[] = {
     {"PASS_CRUMBS", "", "0|1", RESTART},
     {"DRAW_CRUMBS", "", "0|1|top", RESTART},   // vk_exec_draw.c draw marks; unset: the run after a lost device, on AMD   // vk_crumbs.c pass marks; unset: VK_AMD_buffer_marker only
     {"INPUT_RECORD", "", NULL, RESTART},
+    {"MOTION_VECTORS", "hybrid", "hybrid|camera|models|off", LIVE},   // typed render snapshots (cfg_render_publish_present)
+    {"DLAA_REVERSE_ONLY", "0", "0|1", LIVE},
 };
 
 static int is_known(const char *key) {
@@ -516,6 +518,12 @@ static int is_known(const char *key) {
         if (!strcmp(known[i], key)) return 1;
     return !strncmp(key, "CHEAT_", 6);   // cheats.c and the cheat patch sets (tools/cheats.py)
 }
+
+static char *boot_restart_vals[sizeof metas / sizeof *metas];
+static int boot_restart_ready;
+static const char *env_of(const char *key);   // below
+static void snapshot_restart_values(void);
+int cfg_restart_pending(void);
 
 static void clear(void) {
     for (int i = 0; i < n_entries; i++) free(entries[i].key), free(entries[i].value);
@@ -581,6 +589,39 @@ static const char *env_of(const char *key) {
     return env_trim(var, getenv(var));
 }
 
+static void snapshot_restart_values(void) {
+    plat_mutex_lock(&set_lock);
+    boot_skin_motion = cfg_bool(PREFIX "SKIN_MOTION");
+    for (size_t i = 0; i < sizeof metas / sizeof *metas; i++) {
+        free(boot_restart_vals[i]);
+        boot_restart_vals[i] = NULL;
+        if (metas[i].live) continue;
+        char full[80];
+        snprintf(full, sizeof full, PREFIX "%s", metas[i].key);
+        const char *v = cfg_get(full);
+        boot_restart_vals[i] = strdup(v && *v ? v : metas[i].def);
+    }
+    boot_restart_ready = 1;
+    plat_mutex_unlock(&set_lock);
+}
+
+int cfg_restart_pending(void) {
+    if (!boot_restart_ready) return 0;
+    plat_mutex_lock(&set_lock);
+    int pending = 0;
+    for (size_t i = 0; i < sizeof metas / sizeof *metas && !pending; i++) {
+        if (metas[i].live || env_of(metas[i].key)) continue;
+        char full[80];
+        snprintf(full, sizeof full, PREFIX "%s", metas[i].key);
+        const char *v = cfg_get(full);
+        const char *cur = v && *v ? v : metas[i].def;
+        const char *was = boot_restart_vals[i] ? boot_restart_vals[i] : metas[i].def;
+        if (strcmp(cur, was)) pending = 1;
+    }
+    plat_mutex_unlock(&set_lock);
+    return pending;
+}
+
 const char *cfg_env(const char *name) {
     const char *k = key_of(name);
     return k ? env_of(k) : getenv(name);
@@ -635,7 +676,10 @@ int cfg_load(const char *path) {
     clear();
     uint64_t size = 0;
     uint8_t *data = plat_file_read(path, &size);
-    if (!data) return 0;
+    if (!data) {
+        snapshot_restart_values();
+        return 0;
+    }
     char *p = (char *)data;
     if (size >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3)) p += 3;   // editors add a BOM
     for (int line = 1; *p; line++) {
@@ -655,6 +699,7 @@ int cfg_load(const char *path) {
     }
     free(data);
     migrate();
+    snapshot_restart_values();
     return 1;
 }
 
@@ -1208,6 +1253,7 @@ void cfg_init(void) {
     if (profile_of())
         rt_log("cfg: device profile %s: defaults for the keys " RT_INI_FILE " does not set (REKARINA_DEVICE_PROFILE=desktop "
                "turns it off)", profile_of() == 1 ? "Steam Deck" : "Windows handheld");
+    snapshot_restart_values();
     cfg_render_publish();
     cfg_render_frame_begin();
 }
