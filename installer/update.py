@@ -251,11 +251,30 @@ def is_test_version(text):
     return bool(key) and key[-2] == 0
 
 
+# Suffixes that lead to a numbered release: the bare release is newer. Other suffixes (fork builds such as
+# -foundation-N) keep their own order by version_key and are not superseded by that bare release.
+_PRERELEASE_SUFFIX = re.compile(r'^-(?:rc|alpha|beta|dev)(?:[.-]|$)', re.I)
+
+
+def _version_suffix(text):
+    m = re.match(r'\s*[vV]?\d+(?:\.\d+)*(-[0-9A-Za-z.-]*)?', text or '')
+    return (m.group(1) or '') if m else ''
+
+
 def newer(candidate, current):
     """True when version text candidate is a later release than current (1.0 equals 1.0.0; a test build comes before
-    its release; no version is never newer)."""
+    its release; no version is never newer). A bare same-number release is not newer than a fork build suffix
+    (-foundation-N and the like); -rc/-alpha/-beta/-dev still lose to their release."""
     a, b = version_key(candidate), version_key(current)
-    return bool(a) and a > b
+    if not a or a <= b:
+        return False
+    # Same leading numbers: bare 2.0.10 must not beat 2.0.10-foundation-2 (fork setting), while bare 2.0.0 still
+    # beats 2.0.0-rc.3.
+    cand_suf, cur_suf = _version_suffix(candidate), _version_suffix(current)
+    if (not cand_suf and cur_suf and parse_version(candidate) == parse_version(current)
+            and not _PRERELEASE_SUFFIX.match(cur_suf)):
+        return False
+    return True
 
 
 def under_recomplauncher():
